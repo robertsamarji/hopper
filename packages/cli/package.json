@@ -1,0 +1,40 @@
+{
+  "name": "@hopper/cli",
+  "version": "0.1.0",
+  "description": "CLI for hopper",
+  "license": "MIT",
+  "author": "",
+  "bin": {
+    "hopper": "./dist/index.js"
+  },
+  "type": "module",
+  "scripts": {
+    "postinstall": "bunli generate",
+    "dev": "bun run src/index.ts",
+    "build": "bunli build",
+    "test": "bun test",
+    "typecheck": "tsgo --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@bunli/core": "latest",
+    "@hopper/core": "workspace:^",
+    "@hopper/utils": "workspace:^"
+  },
+  "devDependencies": {
+    "@bunli/test": "latest",
+    "@tsconfig/bun": "1.0.10",
+    "@types/bun": "latest",
+    "bunli": "latest",
+    "typescript": "^5.0.0"
+  },
+  "bunli": {
+    "entry": "./src/index.ts",
+    "outDir": "./dist",
+    "external": [
+      "@bunli/core",
+      "@hopper/core",
+      "@hopper/utils"
+    ]
+  }
+}

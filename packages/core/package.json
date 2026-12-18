@@ -1,0 +1,33 @@
+{
+  "name": "@hopper/core",
+  "version": "0.1.0",
+  "description": "Core functionality for hopper",
+  "license": "MIT",
+  "author": "",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts && bun run tsgo",
+    "test": "bun test",
+    "typecheck": "tsgo --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@bunli/core": "latest",
+    "@hopper/utils": "workspace:^",
+    "zod": "^3.22.0"
+  },
+  "devDependencies": {
+    "@bunli/test": "latest",
+    "@tsconfig/bun": "1.0.10",
+    "@types/bun": "latest",
+    "typescript": "^5.0.0"
+  }
+}

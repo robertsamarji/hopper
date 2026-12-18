@@ -1,0 +1,30 @@
+{
+  "name": "hopper",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A CLI built with Bunli",
+  "author": "",
+  "workspaces": [
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "postinstall": "bunli generate",
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "clean": "turbo run clean && rm -rf node_modules",
+    "changeset": "changeset",
+    "version": "changeset version",
+    "release": "turbo run build && changeset publish"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.27.0",
+    "@tsconfig/bun": "1.0.10",
+    "@types/bun": "latest",
+    "turbo": "latest",
+    "typescript": "^5.0.0"
+  }
+}
