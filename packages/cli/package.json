@@ -9,7 +9,6 @@
   },
   "type": "module",
   "scripts": {
-    "postinstall": "bunli generate",
     "dev": "bun run src/index.ts",
     "build": "bunli build",
     "test": "bun test",
@@ -25,6 +24,7 @@
     "@bunli/test": "latest",
     "@tsconfig/bun": "1.0.10",
     "@types/bun": "latest",
+    "@types/node": "^26.6.12",
     "bunli": "latest",
     "typescript": "^5.0.0"
   },

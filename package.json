@@ -15,16 +15,29 @@
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
+    "rules:sync": "bun scripts/sync-rules.ts",
+    "rules:check": "bun scripts/sync-rules.ts --check",
     "clean": "turbo run clean && rm -rf node_modules",
     "changeset": "changeset",
     "version": "changeset version",
-    "release": "turbo run build && changeset publish"
+    "release": "turbo run build && changeset publish",
+    "check": "ultracite check",
+    "fix": "ultracite fix"
   },
   "devDependencies": {
+    "@bunli/core": "latest",
     "@changesets/cli": "^2.27.0",
     "@tsconfig/bun": "1.0.10",
     "@types/bun": "latest",
+    "@types/node": "^26.6.12",
+    "bunli": "latest",
+    "eslint-plugin-github": "6.1.2",
+    "eslint-plugin-tsdoc": "^0.5.4",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2008",
     "turbo": "latest",
-    "typescript": "^5.0.0"
+    "typescript": "^5.0.0",
+    "ultracite": "8.3.2"
   }
 }
