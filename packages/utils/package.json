@@ -15,9 +15,9 @@
     }
   },
   "scripts": {
-    "build": "bun scripts/build.ts && bun run tsgo",
-    "test": "bun test",
-    "typecheck": "tsgo --noEmit",
+    "build": "bun scripts/build.ts && tsc --emitDeclarationOnly",
+    "test": "bun test --pass-with-no-tests",
+    "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
   "devDependencies": {

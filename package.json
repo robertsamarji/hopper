@@ -2,8 +2,7 @@
   "name": "hopper",
   "version": "0.0.0",
   "private": true,
-  "description": "A CLI built with Bunli",
-  "packageManager": "bun@1.4.4",
+  "description": "Run configurable sequences of shell commands and AI agent prompts against GitHub issues",
   "author": "",
   "workspaces": [
     "packages/*"
@@ -13,6 +12,9 @@
     "postinstall": "bunli generate",
     "dev": "turbo run dev",
     "build": "turbo run build",
+    "build:binary": "bun packages/cli/scripts/compile.ts",
+    "link": "bun link --cwd=packages/cli",
+    "unlink": "bun unlink --cwd=packages/cli",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
@@ -21,7 +23,6 @@
     "clean": "turbo run clean && rm -rf node_modules",
     "changeset": "changeset",
     "version": "changeset version",
-    "release": "turbo run build && changeset publish",
     "check": "ultracite check",
     "fix": "ultracite fix"
   },
@@ -40,5 +41,6 @@
     "turbo": "latest",
     "typescript": "^5.0.0",
     "ultracite": "8.3.2"
-  }
+  },
+  "packageManager": "bun@1.4.4"
 }

@@ -7,6 +7,7 @@
     "declarationMap": true,
     "composite": true,
     "noEmit": false,
+    "emitDeclarationOnly": true,
     "types": ["bun", "node"]
   },
   "include": ["src/**/*"],

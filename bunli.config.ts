@@ -1,23 +1,25 @@
 import { defineConfig } from "@bunli/core";
 
+import cliPkg from "./packages/cli/package.json" with { type: "json" };
+
 export default defineConfig({
   name: "hopper",
-  version: "0.1.0",
-  description: "A CLI built with Bunli",
+  version: cliPkg.version,
+  description: cliPkg.description,
 
   commands: {
-    directory: "./packages/core/src/commands",
+    entry: "./packages/cli/src/index.ts",
   },
 
   plugins: [],
 
   build: {
-    entry: "./packages/core/src/index.ts",
-    outdir: "./packages/core/dist",
-    targets: ["darwin-arm64", "darwin-x64", "linux-x64", "windows-x64"],
+    entry: "./packages/cli/src/index.ts",
+    outdir: "./packages/cli/dist",
+    targets: ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"],
     minify: true,
     compress: true,
-    sourcemap: true,
+    sourcemap: false,
   },
 
   dev: {

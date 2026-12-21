@@ -4,37 +4,18 @@
 import type { Command, CLI, GeneratedOptionMeta, RegisteredCommands, CommandOptions, GeneratedCommandMeta } from '@bunli/core'
 import { createGeneratedHelpers, registerGeneratedStore } from '@bunli/core'
 
-import Analyze from '../packages/core/src/commands/analyze.js'
-import Process from '../packages/core/src/commands/process.js'
+
 
 // Narrow list of command names to avoid typeof-cycles in types
-const names = ['analyze', 'process'] as const
+const names = [] as const
 type GeneratedNames = typeof names[number]
 
 const modules: Record<GeneratedNames, Command<any>> = {
-  'analyze': Analyze,
-  'process': Process
+
 } as const
 
 const metadata: Record<GeneratedNames, GeneratedCommandMeta> = {
-  'analyze': {
-      name: 'analyze',
-      description: 'Analyze files and generate reports',
-      options: {
-        'detailed': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'Show detailed analysis', short: 'd', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":348,"end":353,"loc":{"start":{"line":11,"column":41,"index":348},"end":{"line":11,"column":46,"index":353}},"value":false}}]}, validator: '(val) => true' }
-      },
-      path: './packages/core/src/commands/analyze'
-    },
-  'process': {
-      name: 'process',
-      description: 'Process input files',
-      options: {
-        'output': { type: 'z.string.optional', required: false, hasDefault: false, description: 'Output directory', short: 'o', fileType: 'directory', schema: {"type":"zod","method":"optional","args":[]}, validator: '(val) => true' },
-        'format': { type: 'z.enum.default', required: true, hasDefault: true, default: "json", description: 'Output format', short: 'f', enumValues: ["json","yaml","text"], schema: {"type":"zod","method":"default","args":[{"type":"literal","value":"json"}]}, validator: '(val) => true' },
-        'verbose': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'Verbose output', short: 'v', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":562,"end":567,"loc":{"start":{"line":19,"column":40,"index":562},"end":{"line":19,"column":45,"index":567}},"value":false}}]}, validator: '(val) => true' }
-      },
-      path: './packages/core/src/commands/process'
-    }
+
 } as const
 
 export const generated = registerGeneratedStore(createGeneratedHelpers(modules, metadata))
