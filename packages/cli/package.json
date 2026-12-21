@@ -1,18 +1,19 @@
 {
   "name": "@hopper/cli",
   "version": "0.1.0",
-  "description": "CLI for hopper",
+  "description": "Run configurable sequences of shell commands and AI agent prompts against GitHub issues",
   "license": "MIT",
   "author": "",
   "bin": {
-    "hopper": "./dist/index.js"
+    "hopper": "./src/index.ts"
   },
   "type": "module",
   "scripts": {
-    "dev": "bun run src/index.ts",
-    "build": "bunli build",
+    "dev": "bun --no-env-file run src/index.ts",
+    "build": "bun scripts/build.ts",
+    "build:binary": "bun scripts/compile.ts",
     "test": "bun test",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
   "dependencies": {
@@ -27,14 +28,5 @@
     "@types/node": "^26.6.12",
     "bunli": "latest",
     "typescript": "^5.0.0"
-  },
-  "bunli": {
-    "entry": "./src/index.ts",
-    "outDir": "./dist",
-    "external": [
-      "@bunli/core",
-      "@hopper/core",
-      "@hopper/utils"
-    ]
   }
 }

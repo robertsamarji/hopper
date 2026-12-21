@@ -1,19 +1,17 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 import { createCLI } from "@bunli/core";
-import { processCommand, analyzeCommand } from "@hopper/core";
+import { HOPPER_CLI_NAME } from "@hopper/core";
 import { logger } from "@hopper/utils";
 
+import pkg from "../package.json" with { type: "json" };
+
 const cli = await createCLI({
-  name: "hopper",
-  version: "0.1.0",
-  description: "A CLI built with Bunli",
+  name: HOPPER_CLI_NAME,
+  version: pkg.version,
+  description: pkg.description,
+  plugins: [],
 });
 
-// Add commands
-cli.command(processCommand);
-cli.command(analyzeCommand);
-
-// Run CLI
 try {
   await cli.run();
 } catch (error) {

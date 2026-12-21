@@ -1,13 +1,20 @@
-export function formatTable(data: Record<string, any>[]): string {
-  if (data.length === 0) return "";
+export type TableCellValue = string | number | boolean | null | undefined;
 
-  const headers = Object.keys(data[0]);
+export const formatTable = (data: Record<string, TableCellValue>[]): string => {
+  const [firstRow] = data;
+
+  if (firstRow === undefined) {
+    return "";
+  }
+
+  const headers = Object.keys(firstRow);
   const rows = data.map((item) => headers.map((h) => String(item[h] ?? "")));
 
   // Calculate column widths
   const widths = headers.map((h, i) => {
     const headerWidth = h.length;
-    const maxDataWidth = Math.max(...rows.map((r) => r[i].length));
+    const maxDataWidth = Math.max(...rows.map((r) => (r[i] ?? "").length));
+
     return Math.max(headerWidth, maxDataWidth);
   });
 
@@ -15,13 +22,15 @@ export function formatTable(data: Record<string, any>[]): string {
   const lines: string[] = [];
 
   // Header
-  lines.push(headers.map((h, i) => h.padEnd(widths[i])).join("  "));
-  lines.push(widths.map((w) => "-".repeat(w)).join("  "));
+  lines.push(
+    headers.map((h, i) => h.padEnd(widths[i] ?? 0)).join("  "),
+    widths.map((w) => "-".repeat(w)).join("  ")
+  );
 
   // Rows
   for (const row of rows) {
-    lines.push(row.map((cell, i) => cell.padEnd(widths[i])).join("  "));
+    lines.push(row.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join("  "));
   }
 
   return lines.join("\\n");
-}
+};
