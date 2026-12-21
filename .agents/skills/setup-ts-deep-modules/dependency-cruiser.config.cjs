@@ -16,6 +16,7 @@ const PACKAGES_ROOT = "src/packages";
 
 // --- derived patterns (no need to edit) -------------------------------------
 const R = PACKAGES_ROOT;
+
 /**
  * A package's private internals: anything nested inside a package subfolder.
  * The package's root files are its entry points and are NOT matched here:
@@ -31,7 +32,8 @@ module.exports = {
       comment:
         "App/root code may import a package's entry points (its root files), but nothing inside its subfolders.",
       severity: "error",
-      from: { pathNot: `^${R}/` }, // importer is NOT inside any package
+      // importer is NOT inside any package
+      from: { pathNot: `^${R}/` },
       to: { path: PACKAGE_INTERNALS },
     },
     {
@@ -43,7 +45,8 @@ module.exports = {
       from: { path: `^${R}/([^/]+)/`, pathNot: `^${R}/[^/]+/tests/` },
       to: {
         path: PACKAGE_INTERNALS,
-        pathNot: `^${R}/$1/`, // same package → intra-package freedom
+        // same package → intra-package freedom
+        pathNot: `^${R}/$1/`,
       },
     },
     {
@@ -51,10 +54,12 @@ module.exports = {
       comment:
         "A package's tests exercise it through its entry points like everyone else: they may import any package's entry points and their own tests/ fixtures, but never any package's internals, not even their own.",
       severity: "error",
-      from: { path: `^${R}/([^/]+)/tests/` }, // a test file, in package $1
+      // a test file, in package $1
+      from: { path: `^${R}/([^/]+)/tests/` },
       to: {
         path: PACKAGE_INTERNALS,
-        pathNot: `^${R}/$1/tests/`, // own tests/ fixtures → allowed
+        // own tests/ fixtures → allowed
+        pathNot: `^${R}/$1/tests/`,
       },
     },
     {
@@ -62,12 +67,13 @@ module.exports = {
       comment:
         "A package's tests/ folder is reachable only from tests: nothing else may import fixtures.",
       severity: "error",
-      from: { pathNot: `^${R}/[^/]+/tests/` }, // importer is not itself a test
+      // importer is not itself a test
+      from: { pathNot: `^${R}/[^/]+/tests/` },
       to: { path: `^${R}/[^/]+/tests/` },
     },
     {
       name: "no-circular",
-      comment: "No dependency cycles. Scope to `^${R}/` if you want to allow cycles outside packages.",
+      comment: `No dependency cycles. Scope to \`^${R}/\` if you want to allow cycles outside packages.`,
       severity: "error",
       from: {},
       to: { circular: true, viaOnly: { dependencyTypesNot: ["type-only"] } },

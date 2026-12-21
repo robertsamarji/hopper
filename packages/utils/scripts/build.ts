@@ -3,6 +3,7 @@ import { $ } from "bun";
 
 // Clean dist directory
 await $`rm -rf dist`;
+
 await $`mkdir -p dist`;
 
 // Build TypeScript files

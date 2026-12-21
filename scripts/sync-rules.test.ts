@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+
 import {
   flattenRuleFilename,
   isGeneratedRuleFile,
@@ -14,31 +22,33 @@ import {
 
 const tempDirs: string[] = [];
 
-async function makeWorkspace(): Promise<{
+const makeWorkspace = async (): Promise<{
   root: string;
   sourceDir: string;
   targetDir: string;
-}> {
+}> => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hopper-sync-rules-"));
   tempDirs.push(root);
   const sourceDir = path.join(root, ".cursor", "rules");
   const targetDir = path.join(root, ".agents", "rules");
   await mkdir(sourceDir, { recursive: true });
-  return { root, sourceDir, targetDir };
-}
 
-async function writeText(filePath: string, content: string): Promise<void> {
+  return { root, sourceDir, targetDir };
+};
+
+const writeText = async (filePath: string, content: string): Promise<void> => {
   await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(filePath, content, "utf8");
-}
+  await writeFile(filePath, content, "utf-8");
+};
 
 afterEach(async () => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) {
+  const dirsToRemove = tempDirs.splice(0);
+
+  await Promise.all(
+    dirsToRemove.map(async (dir) => {
       await rm(dir, { recursive: true, force: true });
-    }
-  }
+    })
+  );
 });
 
 describe("translateRuleContent", () => {
@@ -82,7 +92,8 @@ describe("translateRuleContent", () => {
     expect(Bun.YAML.parse(rawFrontmatter ?? "")).toEqual({
       trigger: "glob",
       globs: "**/*.tsx,**/*.ts",
-      description: "TypeScript optional vs null conventions — when to use T | null.",
+      description:
+        "TypeScript optional vs null conventions — when to use T | null.",
     });
   });
 
@@ -158,15 +169,15 @@ describe("syncRules", () => {
 
     await writeText(
       path.join(sourceDir, "frontend", "react.mdc"),
-      "---\nglobs: **/*.tsx\n---\n# React\n",
+      "---\nglobs: **/*.tsx\n---\n# React\n"
     );
     await writeText(
       path.join(sourceDir, "old.mdc"),
-      "---\nalwaysApply: true\n---\n# Old\n",
+      "---\nalwaysApply: true\n---\n# Old\n"
     );
     await writeText(
       path.join(targetDir, "hand-authored.md"),
-      "---\ntrigger: always_on\n---\n# Hand-authored rule\n",
+      "---\ntrigger: always_on\n---\n# Hand-authored rule\n"
     );
 
     const first = await syncRules({ sourceDir, targetDir });
@@ -177,7 +188,12 @@ describe("syncRules", () => {
     // Remove old.mdc and verify stale pruning leaves hand-authored.md intact
     await rm(path.join(sourceDir, "old.mdc"));
 
-    const checkAfterDelete = await syncRules({ sourceDir, targetDir, check: true });
+    const checkAfterDelete = await syncRules({
+      sourceDir,
+      targetDir,
+      check: true,
+    });
+
     expect(checkAfterDelete.ok).toBe(false);
     expect(checkAfterDelete.deleted).toEqual(["old.md"]);
 
@@ -186,11 +202,18 @@ describe("syncRules", () => {
     expect(second.deleted).toEqual(["old.md"]);
     expect(second.unchanged).toEqual(["frontend-react.md"]);
 
-    const files = (await readdir(targetDir)).sort();
+    const files = await readdir(targetDir);
+    files.sort();
     expect(files).toEqual(["frontend-react.md", "hand-authored.md"]);
 
-    const handAuthored = await readFile(path.join(targetDir, "hand-authored.md"), "utf8");
-    expect(handAuthored).toBe("---\ntrigger: always_on\n---\n# Hand-authored rule\n");
+    const handAuthored = await readFile(
+      path.join(targetDir, "hand-authored.md"),
+      "utf-8"
+    );
+
+    expect(handAuthored).toBe(
+      "---\ntrigger: always_on\n---\n# Hand-authored rule\n"
+    );
 
     const cleanCheck = await syncRules({ sourceDir, targetDir, check: true });
     expect(cleanCheck.ok).toBe(true);
@@ -201,11 +224,11 @@ describe("syncRules", () => {
 
     await writeText(
       path.join(sourceDir, "frontend", "react.mdc"),
-      "---\nalwaysApply: true\n---\n# Nested\n",
+      "---\nalwaysApply: true\n---\n# Nested\n"
     );
     await writeText(
       path.join(sourceDir, "frontend-react.mdc"),
-      "---\nalwaysApply: true\n---\n# Flat\n",
+      "---\nalwaysApply: true\n---\n# Flat\n"
     );
 
     const result = await syncRules({ sourceDir, targetDir });
@@ -218,18 +241,24 @@ describe("syncRules", () => {
 
     await writeText(
       path.join(sourceDir, "typescript.mdc"),
-      "---\nglobs: **/*.ts\n---\n# Generated\n",
+      "---\nglobs: **/*.ts\n---\n# Generated\n"
     );
     await writeText(
       path.join(targetDir, "typescript.md"),
-      "---\ntrigger: always_on\n---\n# Hand-authored\n",
+      "---\ntrigger: always_on\n---\n# Hand-authored\n"
     );
 
     const result = await syncRules({ sourceDir, targetDir });
     expect(result.ok).toBe(false);
-    expect(result.errors.some((err) => err.includes("hand-authored"))).toBe(true);
+    expect(result.errors.some((err) => err.includes("hand-authored"))).toBe(
+      true
+    );
 
-    const unchanged = await readFile(path.join(targetDir, "typescript.md"), "utf8");
+    const unchanged = await readFile(
+      path.join(targetDir, "typescript.md"),
+      "utf-8"
+    );
+
     expect(unchanged).toBe("---\ntrigger: always_on\n---\n# Hand-authored\n");
   });
 
@@ -238,24 +267,28 @@ describe("syncRules", () => {
 
     await writeText(
       path.join(sourceDir, "small.mdc"),
-      "---\nalwaysApply: true\n---\n# Small\n",
+      "---\nalwaysApply: true\n---\n# Small\n"
     );
     await writeText(
       path.join(sourceDir, "huge.mdc"),
-      `---\nalwaysApply: true\n---\n${"é".repeat(12_100)}\n`,
+      `---\nalwaysApply: true\n---\n${"é".repeat(12_100)}\n`
     );
 
     const result = await syncRules({ sourceDir, targetDir });
     expect(result.ok).toBe(false);
-    expect(result.errors.some((err) => err.includes(`${MAX_RULE_BYTES}-byte`))).toBe(true);
+    expect(
+      result.errors.some((err) => err.includes(`${MAX_RULE_BYTES}-byte`))
+    ).toBe(true);
 
     // Atomic preflight: small.md was not written either
     let exists = true;
+
     try {
       await readdir(targetDir);
     } catch {
       exists = false;
     }
+
     expect(exists).toBe(false);
   });
 });
