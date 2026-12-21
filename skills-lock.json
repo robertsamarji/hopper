@@ -7,6 +7,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "bunli": {
+      "commit": "be8dd4a488aa4becb25ed7a327b48800892871b8",
+      "computedHash": "d96d8b833e947dfd37f7aad164f9693cdb08cc7537584c9758ded73124fb91bd",
+      "skillPath": "skills/bunli/SKILL.md",
+      "source": "AryaLabsHQ/bunli",
+      "sourceType": "github"
+    },
     "claude-handoff": {
       "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
       "computedHash": "e903af941877ac195671a1eff550ba42266f5f5a4028ebeae4cd1fec82b88dd4",
@@ -118,6 +125,13 @@
       "skillPath": "skills/misc/migrate-to-shoehorn/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
+    },
+    "opentui": {
+      "computedHash": "8cae629490ad7f0283ad00a16c6a1e5ae37599704f0a4d86dbd3d30f57f6fe3b",
+      "source": "opentui.com",
+      "sourceType": "well-known",
+      "sourceUrl": "https://opentui.com",
+      "wellKnownDigest": "sha256:1af9bb14517ad5faa2843ff477739b2a1b85aa6bd5ff89bbaf1f45b89e661d5c"
     },
     "perfect-docs": {
       "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
