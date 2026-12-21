@@ -61,3 +61,42 @@ export type {
   RepoProbeTarget,
   ValidateGitHubTokenOptions,
 } from "./github-validation.ts";
+
+export {
+  checkAgyAuthStatus,
+  detectAgyCli,
+  detectExternalClis,
+  detectGhCli,
+} from "./external-cli.ts";
+
+export type {
+  AgyAuthStatus,
+  AgyCliStatus,
+  AgyProcessOptions,
+  AgyProcessResult,
+  AgyProcessRunner,
+  BinaryLookup,
+  CheckAgyAuthStatusOptions,
+  DetectAgyCliOptions,
+  DetectExternalClisOptions,
+  DetectGhCliOptions,
+  ExternalCliDetectionResult,
+  FileExistsCheck,
+  GhCliStatus,
+} from "./external-cli.ts";
+
+export { executeSetup, parseSetupMode, runSetup } from "./setup.ts";
+
+export type {
+  InteractiveProcessRunner,
+  SetupFlagInput,
+  SetupMode,
+  SetupModeParseResult,
+  SetupPrompt,
+  SetupResult,
+  SetupRunOptions,
+  SetupSpinner,
+  SetupSpinnerFactory,
+} from "./setup.ts";
+
+export { setupCommand } from "./commands/setup.ts";
