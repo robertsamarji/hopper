@@ -100,3 +100,78 @@ export type {
 } from "./setup.ts";
 
 export { setupCommand } from "./commands/setup.ts";
+
+export {
+  HOPPER_GITHUB_REPO,
+  HOPPER_RELEASES_BASE_URL,
+  isStandaloneBinary,
+  resolveCacheDir,
+  resolveDataDir,
+  resolveUpdateCheckCachePath,
+} from "./runtime.ts";
+
+export type { XdgPathOptions } from "./runtime.ts";
+
+export {
+  BACKGROUND_REFRESH_TIMEOUT_MS,
+  formatUpdateNotice,
+  INTERNAL_UPDATE_CHECK_ENV,
+  isCacheStale,
+  isNewerStableVersion,
+  isStableSemver,
+  isValidSemver,
+  normalizeVersion,
+  readUpdateCheckCacheSync,
+  refreshUpdateCheckCache,
+  resolveLatestStableVersion,
+  runPeriodicUpdateCheck,
+  shouldSuppressUpdateCheck,
+  UPDATE_CHECK_TTL_MS,
+  UpdateCheckCacheSchema,
+  writeUpdateCheckCache,
+} from "./update-check.ts";
+
+export type {
+  BackgroundRefreshSpawner,
+  FetchFn,
+  PeriodicUpdateCheckOptions,
+  PeriodicUpdateCheckResult,
+  RefreshUpdateCheckCacheOptions,
+  ResolveLatestStableVersionOptions,
+  UpdateCheckCache,
+  UpdateCheckSuppressionOptions,
+} from "./update-check.ts";
+
+export {
+  executeUpgrade,
+  parseChecksumForAsset,
+  parseUpgradeMode,
+  resolveArchiveFilename,
+  runUpgrade,
+} from "./upgrade.ts";
+
+export type {
+  UpgradeFlagInput,
+  UpgradeMode,
+  UpgradeModeParseResult,
+  UpgradeResult,
+  UpgradeRunOptions,
+} from "./upgrade.ts";
+
+export {
+  executeUninstall,
+  parseUninstallMode,
+  runUninstall,
+} from "./uninstall.ts";
+
+export type {
+  UninstallFlagInput,
+  UninstallMode,
+  UninstallPrompt,
+  UninstallResult,
+  UninstallRunOptions,
+} from "./uninstall.ts";
+
+export { createUpgradeCommand } from "./commands/upgrade.ts";
+
+export { uninstallCommand } from "./commands/uninstall.ts";

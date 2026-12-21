@@ -1,0 +1,111 @@
+import os from "node:os";
+import path from "node:path";
+
+import { z } from "zod";
+
+export const HOPPER_GITHUB_REPO = "robertsamarji/hopper";
+export const HOPPER_RELEASES_BASE_URL = `https://github.com/${HOPPER_GITHUB_REPO}/releases`;
+
+export const EXIT_OK = 0;
+export const EXIT_FAILURE = 1;
+export const EXIT_CANCELLED = 130;
+
+export const PERMISSION_ERROR_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
+
+export const NodeErrnoSchema = z.object({
+  code: z.string(),
+});
+
+const BUNFS_PREFIX = "/$bunfs/";
+
+export interface XdgPathOptions {
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}
+
+export interface LinkedAbortController {
+  controller: AbortController;
+  dispose: () => void;
+}
+
+export const isStandaloneBinary = (bunMain: string = Bun.main): boolean =>
+  bunMain.startsWith(BUNFS_PREFIX);
+
+const resolveXdgSubdir = (
+  envKey: "XDG_CACHE_HOME" | "XDG_DATA_HOME",
+  fallbackSegments: readonly string[],
+  options: XdgPathOptions = {}
+): string => {
+  const env = options.env ?? process.env;
+  const xdgBase = env[envKey];
+
+  if (xdgBase !== undefined && xdgBase.length > 0 && path.isAbsolute(xdgBase)) {
+    return path.join(xdgBase, "hopper");
+  }
+
+  const homeDir = options.homeDir ?? os.homedir();
+
+  return path.join(homeDir, ...fallbackSegments, "hopper");
+};
+
+export const resolveCacheDir = (options: XdgPathOptions = {}): string =>
+  resolveXdgSubdir("XDG_CACHE_HOME", [".cache"], options);
+
+export const resolveDataDir = (options: XdgPathOptions = {}): string =>
+  resolveXdgSubdir("XDG_DATA_HOME", [".local", "share"], options);
+
+export const resolveUpdateCheckCachePath = (
+  options: XdgPathOptions = {}
+): string => path.join(resolveCacheDir(options), "update-check.json");
+
+export const defaultStdout = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
+export const defaultStderr = (line: string): void => {
+  process.stderr.write(`${line}\n`);
+};
+
+export const createLinkedAbortController = (
+  externalSignal?: AbortSignal
+): LinkedAbortController => {
+  const controller = new AbortController();
+
+  const onAbort = (): void => {
+    controller.abort();
+  };
+
+  if (externalSignal !== undefined) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
+  process.on("SIGINT", onAbort);
+
+  return {
+    controller,
+    dispose: () => {
+      process.off("SIGINT", onAbort);
+      externalSignal?.removeEventListener("abort", onAbort);
+    },
+  };
+};
+
+export const getErrnoCodeFromError = (error: Error): string | null => {
+  const directErrno = NodeErrnoSchema.safeParse(error);
+
+  if (directErrno.success) {
+    return directErrno.data.code;
+  }
+
+  const causeErrno = NodeErrnoSchema.safeParse(error.cause);
+
+  if (causeErrno.success) {
+    return causeErrno.data.code;
+  }
+
+  return null;
+};

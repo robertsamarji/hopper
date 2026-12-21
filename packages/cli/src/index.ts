@@ -1,9 +1,32 @@
 #!/usr/bin/env -S bun --no-env-file
 import { createCLI } from "@bunli/core";
-import { HOPPER_CLI_NAME, setupCommand } from "@hopper/core";
+import {
+  createUpgradeCommand,
+  HOPPER_CLI_NAME,
+  INTERNAL_UPDATE_CHECK_ENV,
+  refreshUpdateCheckCache,
+  runPeriodicUpdateCheck,
+  setupCommand,
+  uninstallCommand,
+} from "@hopper/core";
 import { logger } from "@hopper/utils";
 
 import pkg from "../package.json" with { type: "json" };
+
+if (process.env[INTERNAL_UPDATE_CHECK_ENV] === "1") {
+  await refreshUpdateCheckCache();
+  process.exit(0);
+}
+
+const getInvokedCommandName = (argv: readonly string[]): string | undefined => {
+  for (const arg of argv) {
+    if (!arg.startsWith("-")) {
+      return arg;
+    }
+  }
+
+  return undefined;
+};
 
 const cli = await createCLI({
   name: HOPPER_CLI_NAME,
@@ -14,9 +37,22 @@ const cli = await createCLI({
 
 cli.command(setupCommand);
 
+cli.command(createUpgradeCommand(pkg.version));
+
+cli.command(uninstallCommand);
+
 try {
   await cli.run();
 } catch (error) {
   logger.error("CLI failed:", error);
   process.exit(1);
+}
+
+const updateCheck = runPeriodicUpdateCheck({
+  currentVersion: pkg.version,
+  commandName: getInvokedCommandName(process.argv.slice(2)),
+});
+
+if (updateCheck.notice !== null) {
+  process.stderr.write(`${updateCheck.notice}\n`);
 }
