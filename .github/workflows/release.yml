@@ -1,0 +1,260 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-version:
+    name: Verify tag matches CLI version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Verify tag matches packages/cli/package.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(bun -e 'import pkg from "./packages/cli/package.json" with { type: "json" }; console.log(pkg.version);')"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag ${GITHUB_REF_NAME} (version ${TAG_VERSION}) does not match packages/cli/package.json version (${PKG_VERSION})." >&2
+            exit 1
+          fi
+          echo "Verified tag ${GITHUB_REF_NAME} matches packages/cli/package.json (${PKG_VERSION})."
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: [verify-version]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-latest
+            target: darwin-arm64
+            cross_target: darwin-x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Compile primary target (${{ matrix.target }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run build:binary --target "${{ matrix.target }}" --outfile "release-stage/${{ matrix.target }}/hopper"
+
+      - name: Cross-compile darwin-x64 baseline binary
+        if: matrix.cross_target != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --os darwin --cpu x64
+          bun run build:binary --target "${{ matrix.cross_target }}" --outfile "release-stage/${{ matrix.cross_target }}/hopper"
+
+      - name: Sign and notarize macOS binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_DEVELOPER_CERTIFICATE_P12: ${{ secrets.APPLE_DEVELOPER_CERTIFICATE_P12 }}
+          APPLE_DEVELOPER_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+
+          for secret_name in \
+            APPLE_DEVELOPER_CERTIFICATE_P12 \
+            APPLE_DEVELOPER_CERTIFICATE_PASSWORD \
+            APPLE_SIGNING_IDENTITY \
+            APPLE_NOTARY_KEY \
+            APPLE_NOTARY_KEY_ID \
+            APPLE_NOTARY_ISSUER_ID; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "Missing required Apple signing/notarization secret: ${secret_name}" >&2
+              exit 1
+            fi
+          done
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/hopper-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+          CERT_PATH="${RUNNER_TEMP}/certificate.p12"
+          NOTARY_KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+
+          printf '%s' "$APPLE_DEVELOPER_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$APPLE_NOTARY_KEY" | base64 --decode > "$NOTARY_KEY_PATH"
+          chmod 600 "$CERT_PATH" "$NOTARY_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" \
+            -P "$APPLE_DEVELOPER_CERTIFICATE_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          security set-key-partition-list \
+            -S apple-tool:,apple: \
+            -k "$KEYCHAIN_PASSWORD" \
+            "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+          for target in darwin-arm64 darwin-x64; do
+            BIN="release-stage/${target}/hopper"
+            ZIP="${RUNNER_TEMP}/hopper-${target}.zip"
+
+            codesign \
+              --force \
+              --options runtime \
+              --timestamp \
+              --entitlements packages/cli/entitlements.plist \
+              --sign "$APPLE_SIGNING_IDENTITY" \
+              "$BIN"
+
+            codesign --verify --strict --verbose=2 "$BIN"
+
+            ditto -c -k --sequesterRsrc --keepParent "$BIN" "$ZIP"
+
+            NOTARY_RESULT="$(xcrun notarytool submit "$ZIP" \
+              --key "$NOTARY_KEY_PATH" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --output-format json \
+              --wait)"
+            echo "$NOTARY_RESULT"
+            NOTARY_STATUS="$(printf '%s' "$NOTARY_RESULT" | jq -r '.status // empty')"
+            if [ "$NOTARY_STATUS" != "Accepted" ]; then
+              echo "Apple notarization failed for ${target} (status: ${NOTARY_STATUS:-unknown})." >&2
+              exit 1
+            fi
+          done
+
+      - name: Clean up temporary signing keychain and credentials
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          security delete-keychain "${RUNNER_TEMP}/hopper-signing.keychain-db" || true
+          rm -f \
+            "${RUNNER_TEMP}/certificate.p12" \
+            "${RUNNER_TEMP}/AuthKey.p8" \
+            "${RUNNER_TEMP}/hopper-darwin-arm64.zip" \
+            "${RUNNER_TEMP}/hopper-darwin-x64.zip"
+
+      - name: Smoke-test Linux binary
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "./release-stage/${{ matrix.target }}/hopper" --version
+          "./release-stage/${{ matrix.target }}/hopper" --help
+
+      - name: Smoke-test macOS binaries (native arm64 and Rosetta 2 x64)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./release-stage/darwin-arm64/hopper --version
+          ./release-stage/darwin-arm64/hopper --help
+          arch -x86_64 ./release-stage/darwin-x64/hopper --version
+          arch -x86_64 ./release-stage/darwin-x64/hopper --help
+
+      - name: Package release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/hopper-${{ matrix.target }}.tar.gz" -C "release-stage/${{ matrix.target }}" hopper
+          if [ -n "${{ matrix.cross_target }}" ]; then
+            tar -czf "release-artifacts/hopper-${{ matrix.cross_target }}.tar.gz" -C "release-stage/${{ matrix.cross_target }}" hopper
+          fi
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-artifacts/hopper-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify-version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Verify archives and generate SHA-256 checksums.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          ARCHIVES=(
+            hopper-darwin-arm64.tar.gz
+            hopper-darwin-x64.tar.gz
+            hopper-linux-x64.tar.gz
+            hopper-linux-arm64.tar.gz
+          )
+          for archive in "${ARCHIVES[@]}"; do
+            if [ ! -f "$archive" ]; then
+              echo "Missing expected release archive: ${archive}" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${ARCHIVES[@]}" > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          RELEASE_ARGS=(
+            --repo "$GH_REPO"
+            --title "$TAG"
+            --generate-notes
+          )
+          if [[ "$TAG" == *-* ]]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+          gh release create "$TAG" "${RELEASE_ARGS[@]}" \
+            release-artifacts/hopper-darwin-arm64.tar.gz \
+            release-artifacts/hopper-darwin-x64.tar.gz \
+            release-artifacts/hopper-linux-x64.tar.gz \
+            release-artifacts/hopper-linux-arm64.tar.gz \
+            release-artifacts/checksums.txt
