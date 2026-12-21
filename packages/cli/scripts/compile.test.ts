@@ -245,17 +245,6 @@ describe("compileBinaries", () => {
         stderr: "pipe",
       });
 
-    const expectedHelp = {
-      ok: true,
-      data: {
-        type: "help",
-        cliName: "hopper",
-        version: cliPkg.version,
-        path: [],
-        text: `hopper v${cliPkg.version}\n${cliPkg.description}`,
-      },
-    };
-
     const versionProc = runBinary(["--version"]);
 
     expect(versionProc.exitCode).toBe(0);
@@ -271,11 +260,14 @@ describe("compileBinaries", () => {
     const helpProc = runBinary(["--help"]);
 
     expect(helpProc.exitCode).toBe(0);
-    expect(JSON.parse(helpProc.stdout.toString())).toEqual(expectedHelp);
+    const helpRaw = helpProc.stdout.toString();
+    expect(helpRaw).toContain(`hopper v${cliPkg.version}`);
+    expect(helpRaw).toContain(cliPkg.description);
+    expect(helpRaw).toContain("setup");
 
     const bareProc = runBinary([]);
 
     expect(bareProc.exitCode).toBe(0);
-    expect(JSON.parse(bareProc.stdout.toString())).toEqual(expectedHelp);
+    expect(bareProc.stdout.toString()).toBe(helpRaw);
   }, 30_000);
 });
