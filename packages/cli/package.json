@@ -13,7 +13,7 @@
     "build": "bun scripts/build.ts",
     "build:binary": "bun scripts/compile.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "clean": "rm -rf dist"
   },
   "dependencies": {
@@ -23,10 +23,10 @@
   },
   "devDependencies": {
     "@bunli/test": "latest",
-    "@tsconfig/bun": "1.0.10",
+    "@tsconfig/bun": "1.0.12",
     "@types/bun": "latest",
     "@types/node": "^26.6.12",
     "bunli": "latest",
-    "typescript": "^5.0.0"
+    "typescript": "^7.1.2"
   }
 }

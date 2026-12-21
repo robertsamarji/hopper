@@ -1,4 +1,4 @@
-import { defineConfig } from "oxfmt";
+import { defineConfig } from "ultracite/bun";
 import ultracite from "ultracite/oxfmt";
 
 export default defineConfig({

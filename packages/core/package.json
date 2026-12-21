@@ -17,7 +17,7 @@
   "scripts": {
     "build": "bun scripts/build.ts && tsc --emitDeclarationOnly",
     "test": "bun test --pass-with-no-tests",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "clean": "rm -rf dist"
   },
   "dependencies": {
@@ -27,8 +27,8 @@
   },
   "devDependencies": {
     "@bunli/test": "latest",
-    "@tsconfig/bun": "1.0.10",
+    "@tsconfig/bun": "1.0.12",
     "@types/bun": "latest",
-    "typescript": "^5.0.0"
+    "typescript": "^7.1.2"
   }
 }

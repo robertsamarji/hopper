@@ -16,8 +16,8 @@
     "link": "bun link --cwd=packages/cli",
     "unlink": "bun unlink --cwd=packages/cli",
     "test": "turbo run test",
-    "typecheck": "turbo run typecheck",
-    "lint": "turbo run lint",
+    "typecheck": "bun check --no-script .",
+    "lint": "bun lint",
     "rules:sync": "bun scripts/sync-rules.ts",
     "rules:check": "bun scripts/sync-rules.ts --check",
     "clean": "turbo run clean && rm -rf node_modules",
@@ -29,18 +29,15 @@
   "devDependencies": {
     "@bunli/core": "latest",
     "@changesets/cli": "^2.27.0",
-    "@tsconfig/bun": "1.0.10",
+    "@tsconfig/bun": "1.0.12",
     "@types/bun": "latest",
     "@types/node": "^26.6.12",
     "bunli": "latest",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-tsdoc": "^0.5.4",
-    "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "oxlint-tsgolint": "^7.0.2008",
     "turbo": "latest",
-    "typescript": "^5.0.0",
-    "ultracite": "8.3.2"
+    "typescript": "^7.1.2",
+    "ultracite": "8.4.0"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.5.0"
 }

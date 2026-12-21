@@ -1,6 +1,6 @@
 # Hopper
 
-Hopper is a CLI tool (named after Grace Hopper) that runs a configurable sequence of shell commands and AI agent prompts against GitHub issues and their sub-issues.
+Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelines** of shell commands and AI agent prompts against GitHub issues and their sub-issues.
 
 ## Language
 
@@ -17,7 +17,7 @@ The user-level store where **Setup** persists Hopper secrets across projects.
 _Avoid_: Config file, env file
 
 **Pipeline**:
-The ordered sequence of **Steps** declared for a project to work a GitHub issue.
+A named ordered sequence of **Steps** that a project declares for working GitHub issues.
 _Avoid_: Workflow, script
 
 **Step**:
