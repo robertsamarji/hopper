@@ -354,11 +354,30 @@ export type {
   RunAgyPromptTurnOptions,
 } from "./agy-runner.ts";
 
+export {
+  DEFAULT_COMMAND_KILL_GRACE_PERIOD_MS,
+  defaultShellCommandProcessRunner,
+  formatTriggerCommandXml,
+  runShellCommand,
+  truncateOutputTail,
+} from "./command-runner.ts";
+
+export type {
+  CommandExecutionResult,
+  RunShellCommandOptions,
+  ShellCommandProcessOptions,
+  ShellCommandProcessResult,
+  ShellCommandProcessRunner,
+} from "./command-runner.ts";
+
 export { runPipeline } from "./pipeline-runner.ts";
 
 export type {
+  CompletedCommandStepResult,
   CompletedPromptStepResult,
+  CompletedStepResult,
   GitHubIssueContextFetcher,
+  OutcomeHandlerBranch,
   RunPipelineFailure,
   RunPipelineOptions,
   RunPipelineResult,
