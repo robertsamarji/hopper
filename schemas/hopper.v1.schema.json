@@ -1,0 +1,1858 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "pattern": "^\\S(?:.*\\S)?$"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "defaultPipeline": {
+      "type": "string",
+      "pattern": "^\\S(?:.*\\S)?$"
+    },
+    "flow": {
+      "type": "object",
+      "properties": {
+        "includeLabels": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "all"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "match-all"
+                },
+                "labels": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^\\S(?:.*\\S)?$"
+                  }
+                }
+              },
+              "required": [
+                "mode",
+                "labels"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "match-any"
+                },
+                "labels": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^\\S(?:.*\\S)?$"
+                  }
+                }
+              },
+              "required": [
+                "mode",
+                "labels"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "excludeLabels": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "none"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "any"
+                },
+                "labels": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^\\S(?:.*\\S)?$"
+                  }
+                }
+              },
+              "required": [
+                "mode",
+                "labels"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "skipParentIssues": {
+          "type": "boolean"
+        },
+        "excludeIssueTypes": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "none"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "any"
+                },
+                "types": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^\\S(?:.*\\S)?$"
+                  }
+                }
+              },
+              "required": [
+                "mode",
+                "types"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "includeLabels",
+        "excludeLabels",
+        "skipParentIssues",
+        "excludeIssueTypes"
+      ],
+      "additionalProperties": false
+    },
+    "pipelines": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^\\S(?:.*\\S)?$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "conversation": {
+                "type": "string",
+                "const": "isolated"
+              },
+              "steps": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^\\S(?:.*\\S)?$"
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "prompt"
+                        },
+                        "model": {
+                          "type": "string",
+                          "pattern": "^\\S(?:.*\\S)?$"
+                        },
+                        "permissions": {
+                          "type": "string",
+                          "enum": [
+                            "plan",
+                            "accept-edits",
+                            "auto",
+                            "dangerously-skip"
+                          ]
+                        },
+                        "timeoutSeconds": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "prompt": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string",
+                                  "const": "inline"
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "required": [
+                                "source",
+                                "text"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string",
+                                  "const": "file"
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                }
+                              },
+                              "required": [
+                                "source",
+                                "path"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "addToContext": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "none"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "summarize"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "model",
+                                "timeoutSeconds"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "type",
+                        "model",
+                        "permissions",
+                        "timeoutSeconds",
+                        "prompt",
+                        "addToContext"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^\\S(?:.*\\S)?$"
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "command"
+                        },
+                        "command": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        "timeoutSeconds": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "addToContext": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "none"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "basic"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "full"
+                                },
+                                "maxOutputChars": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "maxOutputChars"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "onSuccess": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "continue"
+                                }
+                              },
+                              "required": [
+                                "action"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "stop"
+                                },
+                                "outcome": {
+                                  "type": "string",
+                                  "enum": [
+                                    "success",
+                                    "fail"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "outcome"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "jump"
+                                },
+                                "target": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "maxJumps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "target",
+                                "maxJumps"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "prompt"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "permissions": {
+                                  "type": "string",
+                                  "enum": [
+                                    "plan",
+                                    "accept-edits",
+                                    "auto",
+                                    "dangerously-skip"
+                                  ]
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "prompt": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "inline"
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "file"
+                                        },
+                                        "path": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "path"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxOutputChars": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "model",
+                                "permissions",
+                                "timeoutSeconds",
+                                "prompt",
+                                "maxOutputChars",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "command"
+                                },
+                                "command": {
+                                  "type": "string",
+                                  "pattern": "\\S"
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "command",
+                                "timeoutSeconds",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "onFail": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "retry"
+                                },
+                                "maxRetries": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "maxRetries"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "stop"
+                                },
+                                "outcome": {
+                                  "type": "string",
+                                  "enum": [
+                                    "success",
+                                    "fail"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "outcome"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "jump"
+                                },
+                                "target": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "maxJumps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "target",
+                                "maxJumps"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "prompt"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "permissions": {
+                                  "type": "string",
+                                  "enum": [
+                                    "plan",
+                                    "accept-edits",
+                                    "auto",
+                                    "dangerously-skip"
+                                  ]
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "prompt": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "inline"
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "file"
+                                        },
+                                        "path": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "path"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxOutputChars": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "retry"
+                                        },
+                                        "maxRetries": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "maxRetries"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "model",
+                                "permissions",
+                                "timeoutSeconds",
+                                "prompt",
+                                "maxOutputChars",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "command"
+                                },
+                                "command": {
+                                  "type": "string",
+                                  "pattern": "\\S"
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "retry"
+                                        },
+                                        "maxRetries": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "maxRetries"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "command",
+                                "timeoutSeconds",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "type",
+                        "command",
+                        "timeoutSeconds",
+                        "addToContext",
+                        "onSuccess",
+                        "onFail"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "conversation",
+              "steps"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "conversation": {
+                "type": "string",
+                "const": "shared"
+              },
+              "steps": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^\\S(?:.*\\S)?$"
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "prompt"
+                        },
+                        "model": {
+                          "type": "string",
+                          "pattern": "^\\S(?:.*\\S)?$"
+                        },
+                        "permissions": {
+                          "type": "string",
+                          "enum": [
+                            "plan",
+                            "accept-edits",
+                            "auto",
+                            "dangerously-skip"
+                          ]
+                        },
+                        "timeoutSeconds": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "prompt": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string",
+                                  "const": "inline"
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "required": [
+                                "source",
+                                "text"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string",
+                                  "const": "file"
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                }
+                              },
+                              "required": [
+                                "source",
+                                "path"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "type",
+                        "model",
+                        "permissions",
+                        "timeoutSeconds",
+                        "prompt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^\\S(?:.*\\S)?$"
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "command"
+                        },
+                        "command": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        "timeoutSeconds": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "addToContext": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "none"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "basic"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "full"
+                                },
+                                "maxOutputChars": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "maxOutputChars"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "onSuccess": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "continue"
+                                }
+                              },
+                              "required": [
+                                "action"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "stop"
+                                },
+                                "outcome": {
+                                  "type": "string",
+                                  "enum": [
+                                    "success",
+                                    "fail"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "outcome"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "jump"
+                                },
+                                "target": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "maxJumps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "target",
+                                "maxJumps"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "prompt"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "permissions": {
+                                  "type": "string",
+                                  "enum": [
+                                    "plan",
+                                    "accept-edits",
+                                    "auto",
+                                    "dangerously-skip"
+                                  ]
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "prompt": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "inline"
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "file"
+                                        },
+                                        "path": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "path"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxOutputChars": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "model",
+                                "permissions",
+                                "timeoutSeconds",
+                                "prompt",
+                                "maxOutputChars",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "command"
+                                },
+                                "command": {
+                                  "type": "string",
+                                  "pattern": "\\S"
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "command",
+                                "timeoutSeconds",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "onFail": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "retry"
+                                },
+                                "maxRetries": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "maxRetries"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "stop"
+                                },
+                                "outcome": {
+                                  "type": "string",
+                                  "enum": [
+                                    "success",
+                                    "fail"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "outcome"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "jump"
+                                },
+                                "target": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "maxJumps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "target",
+                                "maxJumps"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "prompt"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "permissions": {
+                                  "type": "string",
+                                  "enum": [
+                                    "plan",
+                                    "accept-edits",
+                                    "auto",
+                                    "dangerously-skip"
+                                  ]
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "prompt": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "inline"
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "source": {
+                                          "type": "string",
+                                          "const": "file"
+                                        },
+                                        "path": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "source",
+                                        "path"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "maxOutputChars": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "retry"
+                                        },
+                                        "maxRetries": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "maxRetries"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "model",
+                                "permissions",
+                                "timeoutSeconds",
+                                "prompt",
+                                "maxOutputChars",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "action": {
+                                  "type": "string",
+                                  "const": "command"
+                                },
+                                "command": {
+                                  "type": "string",
+                                  "pattern": "\\S"
+                                },
+                                "timeoutSeconds": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "then": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "continue"
+                                        }
+                                      },
+                                      "required": [
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "stop"
+                                        },
+                                        "outcome": {
+                                          "type": "string",
+                                          "enum": [
+                                            "success",
+                                            "fail"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "outcome"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "jump"
+                                        },
+                                        "target": {
+                                          "type": "string",
+                                          "pattern": "^\\S(?:.*\\S)?$"
+                                        },
+                                        "maxJumps": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "target",
+                                        "maxJumps"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "action": {
+                                          "type": "string",
+                                          "const": "retry"
+                                        },
+                                        "maxRetries": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": [
+                                        "action",
+                                        "maxRetries"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "action",
+                                "command",
+                                "timeoutSeconds",
+                                "then"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "type",
+                        "command",
+                        "timeoutSeconds",
+                        "addToContext",
+                        "onSuccess",
+                        "onFail"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "conversation",
+              "steps"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "version",
+    "defaultPipeline",
+    "flow",
+    "pipelines"
+  ],
+  "additionalProperties": false
+}

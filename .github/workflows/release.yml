@@ -33,6 +33,12 @@ jobs:
           fi
           echo "Verified tag ${GITHUB_REF_NAME} matches packages/cli/package.json (${PKG_VERSION})."
 
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify Hopper Config JSON Schema is up to date
+        run: bun run schema:check
+
   build:
     name: Build (${{ matrix.target }})
     needs: [verify-version]
@@ -238,6 +244,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all release archives
         uses: actions/download-artifact@v4
         with:
@@ -281,9 +290,14 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             RELEASE_ARGS+=(--prerelease)
           fi
+          if [ ! -f schemas/hopper.v1.schema.json ]; then
+            echo "Missing expected JSON Schema file: schemas/hopper.v1.schema.json" >&2
+            exit 1
+          fi
           gh release create "$TAG" "${RELEASE_ARGS[@]}" \
             release-artifacts/hopper-darwin-arm64.tar.gz \
             release-artifacts/hopper-darwin-x64.tar.gz \
             release-artifacts/hopper-linux-x64.tar.gz \
             release-artifacts/hopper-linux-arm64.tar.gz \
-            release-artifacts/checksums.txt
+            release-artifacts/checksums.txt \
+            schemas/hopper.v1.schema.json

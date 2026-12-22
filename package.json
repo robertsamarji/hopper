@@ -20,6 +20,8 @@
     "lint": "bun lint",
     "rules:sync": "bun scripts/sync-rules.ts",
     "rules:check": "bun scripts/sync-rules.ts --check",
+    "schema:generate": "bun scripts/generate-schema.ts",
+    "schema:check": "bun scripts/generate-schema.ts --check",
     "clean": "turbo run clean && rm -rf node_modules",
     "changeset": "changeset",
     "version": "changeset version",

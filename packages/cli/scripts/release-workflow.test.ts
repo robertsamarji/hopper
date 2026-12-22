@@ -81,17 +81,18 @@ const requireJob = (workflow: ReleaseWorkflow, name: string): WorkflowJob => {
 };
 
 describe("GitHub Actions release workflow", () => {
-  it("triggers on v* tag pushes and validates tag against packages/cli/package.json version", async () => {
+  it("triggers on v* tag pushes, validates tag against packages/cli/package.json version, and checks schema drift", async () => {
     const { parsed } = await parseWorkflow();
 
     expect(parsed.on?.push?.tags).toContain("v*");
 
-    const allScripts = Object.values(parsed.jobs ?? {})
-      .map((job) => collectJobRunScripts(job))
-      .join("\n");
+    const verifyJob = requireJob(parsed, "verify-version");
+    const verifyScripts = collectJobRunScripts(verifyJob);
 
-    expect(allScripts).toContain("packages/cli/package.json");
-    expect(allScripts).toContain("GITHUB_REF_NAME");
+    expect(verifyScripts).toContain("packages/cli/package.json");
+    expect(verifyScripts).toContain("GITHUB_REF_NAME");
+    expect(verifyScripts).toContain("bun install --frozen-lockfile");
+    expect(verifyScripts).toContain("bun run schema:check");
   });
 
   it("defines the 3-runner build matrix covering all four targets and darwin-x64 cross-install", async () => {
@@ -189,7 +190,7 @@ describe("GitHub Actions release workflow", () => {
     expect(plist).not.toContain("com.apple.security.get-task-allow");
   });
 
-  it("publishes all four archives with checksums.txt, auto-generated notes, and prerelease detection", async () => {
+  it("publishes all four archives, checksums.txt, and hopper.v1.schema.json with auto-generated notes and prerelease detection", async () => {
     const { parsed } = await parseWorkflow();
     const publishJob = requireJob(parsed, "publish");
 
@@ -206,6 +207,12 @@ describe("GitHub Actions release workflow", () => {
 
     expect(needs).toContain("build");
 
+    const hasCheckout = (publishJob.steps ?? []).some(
+      (step) => step.uses?.startsWith("actions/checkout@") === true
+    );
+
+    expect(hasCheckout).toBe(true);
+
     const publishScripts = collectJobRunScripts(publishJob);
     expect(publishScripts).toContain("hopper-darwin-arm64.tar.gz");
     expect(publishScripts).toContain("hopper-darwin-x64.tar.gz");
@@ -213,6 +220,7 @@ describe("GitHub Actions release workflow", () => {
     expect(publishScripts).toContain("hopper-linux-arm64.tar.gz");
     expect(publishScripts).toContain("sha256sum");
     expect(publishScripts).toContain("checksums.txt");
+    expect(publishScripts).toContain("schemas/hopper.v1.schema.json");
     expect(publishScripts).toContain("gh release create");
     expect(publishScripts).toContain("--repo");
     expect(publishScripts).toContain("--generate-notes");
