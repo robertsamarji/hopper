@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const DEFAULT_AGY_TIMEOUT_MS = 15_000;
+export const DEFAULT_AGY_TIMEOUT_MS = 15_000;
 
 const AGY_INSTALL_COMMAND =
   "curl -fsSL https://antigravity.google/cli/install.sh | bash";
@@ -85,7 +85,7 @@ const defaultFileExists: FileExistsCheck = async (filePath) => {
   }
 };
 
-const defaultAgyProcessRunner: AgyProcessRunner = async (
+export const defaultAgyProcessRunner: AgyProcessRunner = async (
   args,
   { env, timeoutMs }
 ): Promise<AgyProcessResult> => {

@@ -92,12 +92,21 @@ const InspectableFlowFilterSchema = z.looseObject({
   excludeIssueTypes: OptionalJsonInputSchema,
 });
 
-export type HopperConfigValidationPhase = "discovery" | "parse" | "schema";
+export type HopperConfigValidationPhase =
+  | "discovery"
+  | "parse"
+  | "schema"
+  | "pipeline-selection"
+  | "filesystem"
+  | "agy";
 
 const PHASE_LABELS: Record<HopperConfigValidationPhase, string> = {
   discovery: "Phase 1 (Discovery & Read)",
   parse: "Phase 2 (JSON Parse & Version Gate)",
   schema: "Phase 3 (Static Schema & Referential Integrity)",
+  "pipeline-selection": "Pipeline Selection Gate",
+  filesystem: "Phase 4 (Local Filesystem Preflight)",
+  agy: "Phase 5 (Live agy Preflight)",
 };
 
 const PHASE_HINTS: Record<HopperConfigValidationPhase, string> = {
@@ -107,6 +116,11 @@ const PHASE_HINTS: Record<HopperConfigValidationPhase, string> = {
     'Ensure `hopper.json` is valid strict JSON (no comments or trailing commas) with a top-level object containing `"version": 1`.',
   schema:
     "Fix the listed `hopper.json` fields and verify all pipeline, step, jump target, prompt path, and Flow Filter references.",
+  "pipeline-selection":
+    "Pass a declared pipeline name to `--pipeline <name>` or omit it to use `defaultPipeline`.",
+  filesystem:
+    "Ensure every referenced prompt file exists inside the project root as a regular, non-empty UTF-8 file.",
+  agy: "Verify `agy` is installed on PATH, signed in (`agy login --status`), and can list models (`agy models`).",
 };
 
 export interface HopperConfigLocation {
@@ -127,6 +141,7 @@ export interface HopperConfigValidationFailure {
   configPath: string;
   projectRoot: string;
   issues: [HopperConfigValidationIssue, ...HopperConfigValidationIssue[]];
+  hint?: string;
   exitCode: 1;
 }
 
@@ -145,19 +160,30 @@ export interface LoadHopperConfigOptions {
   cwd?: string;
 }
 
-const createFailure = (
+export const createHopperConfigValidationFailure = (
   phase: HopperConfigValidationPhase,
   location: HopperConfigLocation,
-  issues: [HopperConfigValidationIssue, ...HopperConfigValidationIssue[]]
-): HopperConfigValidationFailure => ({
-  ok: false,
-  phase,
-  phaseLabel: PHASE_LABELS[phase],
-  configPath: location.configPath,
-  projectRoot: location.projectRoot,
-  issues,
-  exitCode: 1,
-});
+  issues: [HopperConfigValidationIssue, ...HopperConfigValidationIssue[]],
+  hint?: string
+): HopperConfigValidationFailure => {
+  const failure: HopperConfigValidationFailure = {
+    ok: false,
+    phase,
+    phaseLabel: PHASE_LABELS[phase],
+    configPath: location.configPath,
+    projectRoot: location.projectRoot,
+    issues,
+    exitCode: 1,
+  };
+
+  if (hint !== undefined) {
+    failure.hint = hint;
+  }
+
+  return failure;
+};
+
+const createFailure = createHopperConfigValidationFailure;
 
 export const formatConfigJsonPath = (
   segments: readonly PropertyKey[]
@@ -206,7 +232,7 @@ export const formatHopperConfigValidationReport = (
     }
   }
 
-  lines.push("", `Hint: ${PHASE_HINTS[failure.phase]}`);
+  lines.push("", `Hint: ${failure.hint ?? PHASE_HINTS[failure.phase]}`);
 
   return lines.join("\n");
 };

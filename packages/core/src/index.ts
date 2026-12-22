@@ -264,3 +264,27 @@ export type {
   JsonInput,
   LoadHopperConfigOptions,
 } from "./hopper-config.ts";
+
+export {
+  parseAgyModelsOutput,
+  runAgyPreflight,
+  runPromptFilesystemPreflight,
+  selectHopperPipeline,
+  validateHopperStartup,
+} from "./hopper-config-preflight.ts";
+
+export type {
+  AgyPreflightResult,
+  AgyPreflightSuccess,
+  HopperStartupValidationOptions,
+  HopperStartupValidationResult,
+  HopperStartupValidationSuccess,
+  ParseAgyModelsResult,
+  PipelineSelectionResult,
+  PipelineSelectionSuccess,
+  PromptFilesystemAdapter,
+  PromptFilesystemPreflightOptions,
+  PromptFilesystemPreflightResult,
+  PromptFilesystemPreflightSuccess,
+  RunAgyPreflightOptions,
+} from "./hopper-config-preflight.ts";
