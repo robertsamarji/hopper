@@ -1,6 +1,6 @@
 {
   "name": "@hopper/cli",
-  "version": "0.1.0",
+  "version": "0.1.0-rc.3",
   "description": "Run configurable sequences of shell commands and AI agent prompts against GitHub issues",
   "license": "MIT",
   "author": "",

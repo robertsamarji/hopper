@@ -20,7 +20,7 @@
     },
     "packages/cli": {
       "name": "@hopper/cli",
-      "version": "0.1.0",
+      "version": "0.1.0-rc.3",
       "bin": {
         "hopper": "./src/index.ts",
       },
@@ -40,7 +40,7 @@
     },
     "packages/core": {
       "name": "@hopper/core",
-      "version": "0.1.0",
+      "version": "0.1.0-rc.3",
       "dependencies": {
         "@bunli/core": "latest",
         "@hopper/utils": "workspace:^",
@@ -55,7 +55,7 @@
     },
     "packages/utils": {
       "name": "@hopper/utils",
-      "version": "0.1.0",
+      "version": "0.1.0-rc.3",
       "devDependencies": {
         "@tsconfig/bun": "1.0.12",
         "@types/bun": "latest",
