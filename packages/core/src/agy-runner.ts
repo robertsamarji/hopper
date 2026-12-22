@@ -4,6 +4,7 @@ import type { AgyProcessResult } from "./external-cli.ts";
 import { buildGitHubChildEnv, redactSensitiveTokens } from "./github-auth.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { PromptPermissions } from "./hopper-config-schema.ts";
+import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
 const LINE_SPLIT_PATTERN = /\r?\n/u;
 const AGY_ERROR_PREFIX = "AGY_ERROR:";
@@ -59,6 +60,17 @@ export interface RunAgyPromptTurnOptions extends BuildAgyPromptArgsOptions {
   onStderr?: (stderr: string) => void;
 }
 
+export interface RunAgySummarizationTurnOptions {
+  conversationId: string;
+  model: string;
+  timeoutSeconds: number;
+  cwd: string;
+  auth: ResolvedGitHubAuth;
+  env?: NodeJS.ProcessEnv;
+  runProcess?: AgyPromptProcessRunner;
+  onStderr?: (stderr: string) => void;
+}
+
 export interface AgyPromptTurnSuccess {
   ok: true;
   conversationId: string;
@@ -71,7 +83,8 @@ export interface AgyPromptTurnSuccess {
 export type AgyPromptTurnFailureKind =
   | "spawn-error"
   | "malformed-json"
-  | "agy-error";
+  | "agy-error"
+  | "empty-response";
 
 export interface AgyPromptTurnFailure {
   ok: false;
@@ -423,4 +436,46 @@ export const runAgyPromptTurn = async (
     processResult.stdout,
     redactedStderr
   );
+};
+
+export const runAgySummarizationTurn = async (
+  options: RunAgySummarizationTurnOptions
+): Promise<AgyPromptTurnResult> => {
+  const result = await runAgyPromptTurn({
+    model: options.model,
+    permissions: "plan",
+    timeoutSeconds: options.timeoutSeconds,
+    conversationId: options.conversationId,
+    stdin: HOPPER_STEP_SUMMARIZATION_PROMPT,
+    cwd: options.cwd,
+    auth: options.auth,
+    env: options.env,
+    runProcess: options.runProcess,
+    onStderr: options.onStderr,
+  });
+
+  if (!result.ok) {
+    return result;
+  }
+
+  const trimmedResponse = result.response.trim();
+
+  if (trimmedResponse.length === 0) {
+    return {
+      ok: false,
+      kind: "empty-response",
+      message: "`agy` summarization turn succeeded with an empty response.",
+      exitCode: 0,
+      status: "SUCCESS",
+      finishedReason: null,
+      agyError: null,
+      stdout: "",
+      stderr: result.stderr,
+    };
+  }
+
+  return {
+    ...result,
+    response: trimmedResponse,
+  };
 };

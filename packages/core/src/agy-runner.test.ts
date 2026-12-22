@@ -5,6 +5,7 @@ import {
   mapPermissionsToAgyFlags,
   parseAgyErrorFromStderr,
   runAgyPromptTurn,
+  runAgySummarizationTurn,
 } from "./agy-runner.ts";
 import type {
   AgyPromptProcessOptions,
@@ -12,6 +13,7 @@ import type {
 } from "./agy-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { PromptPermissions } from "./hopper-config-schema.ts";
+import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
 const TOKEN_AUTH: ResolvedGitHubAuth = {
   kind: "token",
@@ -382,6 +384,112 @@ describe("runAgyPromptTurn", () => {
       expect(result.kind).toBe("spawn-error");
       expect(result.exitCode).toBeNull();
       expect(result.message).toContain("ENOENT: agy not found");
+    }
+  });
+});
+
+describe("runAgySummarizationTurn", () => {
+  it("runs a read-only --mode plan follow-up on the step conversation_id with the built-in handoff prompt", async () => {
+    let capturedArgs: string[] = [];
+    let capturedOptions: AgyPromptProcessOptions | undefined;
+
+    const runProcess: AgyPromptProcessRunner = async (args, options) => {
+      capturedArgs = args;
+      capturedOptions = options;
+
+      return await Promise.resolve({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-step-1",
+          status: "SUCCESS",
+          response: "  Updated parser and verified tests.  \n",
+        }),
+        stderr: "",
+      });
+    };
+
+    const result = await runAgySummarizationTurn({
+      conversationId: "conv-step-1",
+      model: "gemini-helium-low",
+      timeoutSeconds: 120,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess,
+    });
+
+    expect(capturedArgs).toContain("--conversation");
+    expect(capturedArgs).toContain("conv-step-1");
+    expect(capturedArgs).toContain("--input-format");
+    expect(capturedArgs).toContain("text");
+    expect(capturedArgs).toContain("--output-format");
+    expect(capturedArgs).toContain("json");
+    expect(capturedArgs).toContain("--disable-slash-commands");
+    expect(capturedArgs).toContain("--mode");
+    expect(capturedArgs).toContain("plan");
+    expect(capturedArgs).toContain("--model");
+    expect(capturedArgs).toContain("gemini-helium-low");
+    expect(capturedArgs).toContain("--print-timeout");
+    expect(capturedArgs).toContain("120s");
+    expect(capturedOptions?.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("conv-step-1");
+      expect(result.response).toBe("Updated parser and verified tests.");
+    }
+  });
+
+  it("fails fast with empty-response when trimmed summarization response is blank", async () => {
+    const result = await runAgySummarizationTurn({
+      conversationId: "conv-step-1",
+      model: "gemini-helium-low",
+      timeoutSeconds: 120,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-step-1",
+          status: "SUCCESS",
+          response: "   \n\t  ",
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("empty-response");
+      expect(result.message).toContain("empty response");
+    }
+  });
+
+  it("fails fast when the 3-part agy success check fails during summarization", async () => {
+    const result = await runAgySummarizationTurn({
+      conversationId: "conv-step-1",
+      model: "gemini-helium-low",
+      timeoutSeconds: 120,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-step-1",
+          status: "SUCCESS",
+          finished_reason: "MAX_TURNS",
+          response: "Partial summary",
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.finishedReason).toBe("MAX_TURNS");
     }
   });
 });

@@ -18,6 +18,7 @@ import type {
   SharedPipeline,
 } from "./hopper-config-schema.ts";
 import { runPipeline } from "./pipeline-runner.ts";
+import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
 const TEST_REPO = { owner: "robertsamarji", repo: "hopper" };
 
@@ -1209,5 +1210,701 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       '<hopper-trigger-command status="failed" exit-code="1">'
     );
     expect(agyCalls[1]?.options.stdin).toContain("Fix #44");
+  });
+});
+
+describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
+  it("summarizes isolated prompt steps via --mode plan follow-up (including the last step) and forwards chronological Run Context", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Plan",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 180,
+          prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 90,
+          },
+        },
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 600,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 120,
+          },
+        },
+      ],
+    };
+
+    const agyCalls: RecordedAgyCall[] = [];
+
+    const responses = [
+      {
+        conversation_id: "conv-plan",
+        status: "SUCCESS",
+        response: "Planned work.",
+      },
+      {
+        conversation_id: "conv-plan",
+        status: "SUCCESS",
+        response: "  Summary: designed Run Context module.  ",
+      },
+      {
+        conversation_id: "conv-impl",
+        status: "SUCCESS",
+        response: "Implemented work.",
+      },
+      {
+        conversation_id: "conv-impl",
+        status: "SUCCESS",
+        response: "Summary: implemented and verified #44.",
+      },
+    ];
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(true),
+      runAgyProcess: async (args, options) => {
+        const callIndex = agyCalls.length;
+        agyCalls.push({ args, options });
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify(responses[callIndex]),
+          stderr: "",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(agyCalls).toHaveLength(4);
+
+    // Turn 1: Plan prompt (no <hopper-run-context> yet)
+    expect(agyCalls[0]?.options.stdin).toContain('<hopper-issue number="44"');
+    expect(agyCalls[0]?.options.stdin).not.toContain("<hopper-run-context>");
+
+    // Turn 2: Plan summarization follow-up on conv-plan with --mode plan
+    expect(agyCalls[1]?.args).toContain("--conversation");
+    expect(agyCalls[1]?.args).toContain("conv-plan");
+    expect(agyCalls[1]?.args).toContain("--mode");
+    expect(agyCalls[1]?.args).toContain("plan");
+    expect(agyCalls[1]?.args).toContain("gemini-helium-low");
+    expect(agyCalls[1]?.args).toContain("90s");
+    expect(agyCalls[1]?.options.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
+
+    // Turn 3: Implement prompt receives exact ordering: issue -> parent -> run-context -> prompt
+    const implStdin = agyCalls[2]?.options.stdin ?? "";
+    const issueIdx = implStdin.indexOf("<hopper-issue ");
+    const parentIdx = implStdin.indexOf("<hopper-parent-issue ");
+    const runContextIdx = implStdin.indexOf("<hopper-run-context>");
+    const promptIdx = implStdin.indexOf("Implement #44");
+
+    expect(issueIdx).toBeGreaterThanOrEqual(0);
+    expect(parentIdx).toBeGreaterThan(issueIdx);
+    expect(runContextIdx).toBeGreaterThan(parentIdx);
+    expect(promptIdx).toBeGreaterThan(runContextIdx);
+    expect(implStdin).toContain(
+      '<step-context name="Plan" type="prompt" visit="1">\nSummary: designed Run Context module.\n</step-context>'
+    );
+
+    // Turn 4: Last step still runs summarization follow-up on conv-impl
+    expect(agyCalls[3]?.args).toContain("--conversation");
+    expect(agyCalls[3]?.args).toContain("conv-impl");
+    expect(agyCalls[3]?.args).toContain("120s");
+    expect(agyCalls[3]?.options.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
+
+    if (result.ok) {
+      expect(result.runContext).toEqual([
+        {
+          type: "prompt",
+          stepName: "Plan",
+          visit: 1,
+          summary: "Summary: designed Run Context module.",
+        },
+        {
+          type: "prompt",
+          stepName: "Implement",
+          visit: 1,
+          summary: "Summary: implemented and verified #44.",
+        },
+      ]);
+      expect(result.steps[0]?.type).toBe("prompt");
+
+      if (result.steps[0]?.type === "prompt") {
+        expect(result.steps[0].summary).toBe(
+          "Summary: designed Run Context module."
+        );
+      }
+    }
+  });
+
+  it("fails fast when isolated prompt summarization returns a blank response or fails the 3-part check", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Plan",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 180,
+          prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 60,
+          },
+        },
+        {
+          name: "After",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 180,
+          prompt: { source: "inline", text: "Should not run" },
+          addToContext: { mode: "none" },
+        },
+      ],
+    };
+
+    let callCount = 0;
+
+    const blankResult = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      runAgyProcess: async () => {
+        callCount += 1;
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "conv-1",
+            status: "SUCCESS",
+            response: callCount === 1 ? "Step output" : "   \n  ",
+          }),
+          stderr: "",
+        });
+      },
+    });
+
+    expect(callCount).toBe(2);
+    expect(blankResult.ok).toBe(false);
+
+    if (!blankResult.ok) {
+      expect(blankResult.kind).toBe("prompt-summarization-failed");
+
+      if (blankResult.kind === "prompt-summarization-failed") {
+        expect(blankResult.stepName).toBe("Plan");
+        expect(blankResult.conversationId).toBe("conv-1");
+        expect(blankResult.failure.kind).toBe("empty-response");
+      }
+    }
+
+    let agyFailCount = 0;
+
+    const agyErrorResult = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      runAgyProcess: async () => {
+        agyFailCount += 1;
+
+        if (agyFailCount === 1) {
+          return await Promise.resolve({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              conversation_id: "conv-2",
+              status: "SUCCESS",
+              response: "Step output",
+            }),
+            stderr: "",
+          });
+        }
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "conv-2",
+            status: "SUCCESS",
+            finished_reason: "MAX_TURNS",
+            response: "Truncated summary",
+          }),
+          stderr: "",
+        });
+      },
+    });
+
+    expect(agyFailCount).toBe(2);
+    expect(agyErrorResult.ok).toBe(false);
+
+    if (!agyErrorResult.ok) {
+      expect(agyErrorResult.kind).toBe("prompt-summarization-failed");
+
+      if (agyErrorResult.kind === "prompt-summarization-failed") {
+        expect(agyErrorResult.stepName).toBe("Plan");
+        expect(agyErrorResult.conversationId).toBe("conv-2");
+        expect(agyErrorResult.failure.kind).toBe("agy-error");
+      }
+    }
+  });
+
+  it("commits command Run Context only on visit settlement (terminal retry attempt, never before own handlers) and tracks chronological multi-visit numbering across jumps", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 300,
+          prompt: { source: "inline", text: "Work on #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 60,
+          },
+        },
+        {
+          name: "Verify",
+          type: "command",
+          command: "bun test --issue {{issue.number}}",
+          timeoutSeconds: 60,
+          addToContext: { mode: "full", maxOutputChars: 14 },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 120,
+            prompt: {
+              source: "inline",
+              text: "Fix failure for #{{issue.number}}",
+            },
+            maxOutputChars: 20,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "retry", maxRetries: 1 },
+          },
+        },
+        {
+          name: "Gate",
+          type: "command",
+          command: "bun run check",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "jump", target: "Implement", maxJumps: 1 },
+        },
+        {
+          name: "Finalize",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Finalize #{{issue.number}}" },
+          addToContext: { mode: "none" },
+        },
+      ],
+    };
+
+    const agyCalls: RecordedAgyCall[] = [];
+    let agyTurn = 0;
+    let verifyAttempt = 0;
+    let gateAttempt = 0;
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      runAgyProcess: async (args, options) => {
+        agyCalls.push({ args, options });
+        agyTurn += 1;
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: `conv-${agyTurn}`,
+            status: "SUCCESS",
+            response: `response-${agyTurn}`,
+          }),
+          stderr: "",
+        });
+      },
+      runCommandProcess: async (command) => {
+        if (command.startsWith("bun test")) {
+          verifyAttempt += 1;
+
+          if (verifyAttempt === 1) {
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 1,
+              stdout: `attempt1 ${TOKEN_AUTH.token}`,
+              stderr: "first failure",
+            });
+          }
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: `prefix ${TOKEN_AUTH.token} PASS_VISIT_${verifyAttempt}!`,
+            stderr: "",
+          });
+        }
+
+        gateAttempt += 1;
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: gateAttempt === 1 ? 1 : 0,
+          stdout: "",
+          stderr: gateAttempt === 1 ? "lint fail" : "",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    // agyCalls[2] is Verify's onFail prompt Outcome Handler (after Implement turn + summary)
+    const handlerStdin = agyCalls[2]?.options.stdin ?? "";
+    const hIssueIdx = handlerStdin.indexOf("<hopper-issue ");
+    const hCtxIdx = handlerStdin.indexOf("<hopper-run-context>");
+    const hTriggerIdx = handlerStdin.indexOf("<hopper-trigger-command ");
+    const hPromptIdx = handlerStdin.indexOf("Fix failure for #44");
+
+    // Verify exact 4-part XML ordering on prompt Outcome Handler
+    expect(hIssueIdx).toBeGreaterThanOrEqual(0);
+    expect(hCtxIdx).toBeGreaterThan(hIssueIdx);
+    expect(hTriggerIdx).toBeGreaterThan(hCtxIdx);
+    expect(hPromptIdx).toBeGreaterThan(hTriggerIdx);
+
+    // Verify Verify has NOT committed to <hopper-run-context> before running its own handler
+    const handlerRunContextBlock = handlerStdin.slice(hCtxIdx, hTriggerIdx);
+    expect(handlerRunContextBlock).toContain('name="Implement"');
+    expect(handlerRunContextBlock).not.toContain('name="Verify"');
+
+    // Finalize (last agy call) receives all chronological visits:
+    // Implement(v1) -> Verify(v1, attempts=2, succeeded) -> Gate(v1, failed) -> Implement(v2) -> Verify(v2, attempts=1, succeeded) -> Gate(v2, succeeded)
+    const finalizeStdin = agyCalls.at(-1)?.options.stdin ?? "";
+
+    const markers = [
+      '<step-context name="Implement" type="prompt" visit="1">',
+      '<step-context name="Verify" type="command" visit="1" attempts="2" status="succeeded" exit-code="0">',
+      '<step-context name="Gate" type="command" visit="1" attempts="1" status="failed" exit-code="1">',
+      '<step-context name="Implement" type="prompt" visit="2">',
+      '<step-context name="Verify" type="command" visit="2" attempts="1" status="succeeded" exit-code="0">',
+      '<step-context name="Gate" type="command" visit="2" attempts="1" status="succeeded" exit-code="0">',
+    ];
+
+    let prevIndex = -1;
+
+    for (const marker of markers) {
+      const idx = finalizeStdin.indexOf(marker);
+      expect(idx).toBeGreaterThan(prevIndex);
+      prevIndex = idx;
+    }
+
+    // Secret token was redacted and stdout tail-truncated
+    expect(finalizeStdin).not.toContain(TOKEN_AUTH.token);
+    expect(finalizeStdin).toContain("PASS_VISIT_2!");
+    expect(finalizeStdin).not.toContain("first failure");
+  });
+
+  it("forwards only unseen command deltas in shared mode and deduplicates prompt Outcome Handler deliveries on continue/jump while forwarding subsequent retry attempts", async () => {
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Prep",
+          type: "command",
+          command: "echo prep",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "Start",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Start #{{issue.number}}" },
+        },
+        {
+          name: "Second",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Second #{{issue.number}}" },
+        },
+        {
+          name: "Lint",
+          type: "command",
+          command: "bun run check",
+          timeoutSeconds: 30,
+          addToContext: { mode: "full", maxOutputChars: 100 },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 120,
+            prompt: { source: "inline", text: "Handle lint #{{issue.number}}" },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "continue" },
+          },
+        },
+        {
+          name: "AfterLint",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "After lint #{{issue.number}}" },
+        },
+        {
+          name: "Test",
+          type: "command",
+          command: "bun test",
+          timeoutSeconds: 30,
+          addToContext: { mode: "full", maxOutputChars: 100 },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 120,
+            prompt: { source: "inline", text: "Fix tests #{{issue.number}}" },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "retry", maxRetries: 1 },
+          },
+        },
+        {
+          name: "AfterTest",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "After test #{{issue.number}}" },
+        },
+      ],
+    };
+
+    const agyCalls: RecordedAgyCall[] = [];
+    let testAttempts = 0;
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      runAgyProcess: async (args, options) => {
+        agyCalls.push({ args, options });
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "shared-conv-1",
+            status: "SUCCESS",
+            response: "ok",
+          }),
+          stderr: "",
+        });
+      },
+      runCommandProcess: async (command) => {
+        if (command === "echo prep") {
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "prep",
+            stderr: "",
+          });
+        }
+
+        if (command === "bun run check") {
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            stdout: "",
+            stderr: "lint error",
+          });
+        }
+
+        testAttempts += 1;
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: testAttempts === 1 ? 1 : 0,
+          stdout: testAttempts === 1 ? "1 fail" : "all tests pass",
+          stderr: "",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    // Prompt turns: Start, Second, Lint handler, AfterLint, Test handler, AfterTest
+    expect(agyCalls).toHaveLength(6);
+
+    // 0: Start receives Prep (unseen)
+    expect(agyCalls[0]?.options.stdin).toContain('name="Prep"');
+
+    // 1: Second receives NO <hopper-run-context> (Prep already seen)
+    expect(agyCalls[1]?.options.stdin).not.toContain("<hopper-run-context>");
+
+    // 2: Lint onFail handler receives Lint via <hopper-trigger-command> and NO <hopper-run-context>
+    expect(agyCalls[2]?.options.stdin).not.toContain("<hopper-run-context>");
+    expect(agyCalls[2]?.options.stdin).toContain("<hopper-trigger-command ");
+
+    // 3: AfterLint does NOT receive Lint a second time (deduplicated after continue without retry!)
+    expect(agyCalls[3]?.options.stdin).not.toContain("<hopper-run-context>");
+    expect(agyCalls[3]?.options.stdin).not.toContain('name="Lint"');
+
+    // 4: Test onFail handler receives attempt 1 via <hopper-trigger-command>
+    expect(agyCalls[4]?.options.stdin).toContain("<hopper-trigger-command ");
+    expect(agyCalls[4]?.options.stdin).toContain("1 fail");
+
+    // 5: AfterTest DOES receive Test attempt 2 (retry succeeded -> new unseen settled result!)
+    expect(agyCalls[5]?.options.stdin).toContain("<hopper-run-context>");
+    expect(agyCalls[5]?.options.stdin).toContain(
+      '<step-context name="Test" type="command" visit="1" attempts="2" status="succeeded" exit-code="0">'
+    );
+    expect(agyCalls[5]?.options.stdin).toContain("all tests pass");
+    expect(agyCalls[5]?.options.stdin).not.toContain('name="Prep"');
+    expect(agyCalls[5]?.options.stdin).not.toContain('name="Lint"');
+  });
+
+  it("deduplicates shared prompt Outcome Handler delivery on jump without retrying and commits command step on stop", async () => {
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Check",
+          type: "command",
+          command: "bun run check",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 120,
+            prompt: {
+              source: "inline",
+              text: "Fix and jump #{{issue.number}}",
+            },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "jump", target: "Review", maxJumps: 1 },
+          },
+        },
+        {
+          name: "Skipped",
+          type: "command",
+          command: "echo skipped",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "Review",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Review #{{issue.number}}" },
+        },
+        {
+          name: "StopStep",
+          type: "command",
+          command: "echo done",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "stop", outcome: "success" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const agyCalls: RecordedAgyCall[] = [];
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      runAgyProcess: async (args, options) => {
+        agyCalls.push({ args, options });
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "shared-jump-conv",
+            status: "SUCCESS",
+            response: "ok",
+          }),
+          stderr: "",
+        });
+      },
+      runCommandProcess: async (command) =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: command === "bun run check" ? 1 : 0,
+          stdout: "",
+          stderr: command === "bun run check" ? "bad" : "",
+        }),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(agyCalls).toHaveLength(2);
+    // Review (turn 2) does NOT receive Check again because Check's handler delivered it and exited via jump
+    expect(agyCalls[1]?.options.stdin).not.toContain("<hopper-run-context>");
+    expect(agyCalls[1]?.options.stdin).not.toContain('name="Check"');
+
+    if (result.ok) {
+      expect(result.runContext.map((entry) => entry.stepName)).toEqual([
+        "Check",
+        "StopStep",
+      ]);
+    }
   });
 });

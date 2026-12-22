@@ -340,6 +340,7 @@ export {
   mapPermissionsToAgyFlags,
   parseAgyErrorFromStderr,
   runAgyPromptTurn,
+  runAgySummarizationTurn,
 } from "./agy-runner.ts";
 
 export type {
@@ -352,6 +353,7 @@ export type {
   AgyStructuredError,
   BuildAgyPromptArgsOptions,
   RunAgyPromptTurnOptions,
+  RunAgySummarizationTurnOptions,
 } from "./agy-runner.ts";
 
 export {
@@ -369,6 +371,26 @@ export type {
   ShellCommandProcessResult,
   ShellCommandProcessRunner,
 } from "./command-runner.ts";
+
+export {
+  assemblePromptStdinPayload,
+  createCommandRunContextEntry,
+  createPromptRunContextEntry,
+  formatRunContextXml,
+  HOPPER_STEP_SUMMARIZATION_PROMPT,
+} from "./run-context.ts";
+
+export type {
+  AssemblePromptStdinPayloadInput,
+  BasicCommandRunContextEntry,
+  CommandRunContextEntry,
+  CommandRunContextOutcome,
+  CreateCommandRunContextEntryInput,
+  CreatePromptRunContextEntryInput,
+  FullCommandRunContextEntry,
+  PromptRunContextEntry,
+  RunContextEntry,
+} from "./run-context.ts";
 
 export { runPipeline } from "./pipeline-runner.ts";
 

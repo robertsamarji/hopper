@@ -1,4 +1,4 @@
-import { runAgyPromptTurn } from "./agy-runner.ts";
+import { runAgyPromptTurn, runAgySummarizationTurn } from "./agy-runner.ts";
 import type {
   AgyPromptProcessRunner,
   AgyPromptTurnFailure,
@@ -35,6 +35,12 @@ import type {
   SharedPromptStep,
 } from "./hopper-config-schema.ts";
 import {
+  assemblePromptStdinPayload,
+  createCommandRunContextEntry,
+  createPromptRunContextEntry,
+} from "./run-context.ts";
+import type { RunContextEntry } from "./run-context.ts";
+import {
   assertPositiveIntegerIssueNumber,
   resolvePromptText,
   substituteIssueNumberTemplate,
@@ -53,6 +59,7 @@ export interface CompletedPromptStepResult {
   response: string;
   stderr: string;
   includedPreamble: boolean;
+  summary?: string;
 }
 
 export interface CompletedCommandStepResult {
@@ -88,6 +95,7 @@ export type RunPipelineSuccess =
       conversation: "isolated";
       issueContext: GitHubIssueContext;
       steps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: true;
@@ -95,6 +103,7 @@ export type RunPipelineSuccess =
       sharedConversationId: string | null;
       issueContext: GitHubIssueContext;
       steps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     };
 
 export type RunPipelineFailure =
@@ -104,6 +113,7 @@ export type RunPipelineFailure =
       message: string;
       failure: FetchGitHubIssueContextFailure;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -112,6 +122,17 @@ export type RunPipelineFailure =
       message: string;
       failure: AgyPromptTurnFailure;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
+    }
+  | {
+      ok: false;
+      kind: "prompt-summarization-failed";
+      stepName: string;
+      conversationId: string;
+      message: string;
+      failure: AgyPromptTurnFailure;
+      completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -122,6 +143,7 @@ export type RunPipelineFailure =
       commandResult: CommandExecutionResult;
       message: string;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -132,6 +154,7 @@ export type RunPipelineFailure =
       commandResult: CommandExecutionResult;
       message: string;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -142,6 +165,7 @@ export type RunPipelineFailure =
       maxJumps: number;
       message: string;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -151,6 +175,7 @@ export type RunPipelineFailure =
       target: string;
       message: string;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -161,6 +186,7 @@ export type RunPipelineFailure =
       commandResult: CommandExecutionResult;
       message: string;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     }
   | {
       ok: false;
@@ -171,6 +197,7 @@ export type RunPipelineFailure =
       failure: AgyPromptTurnFailure;
       message: string;
       completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
     };
 
 export type RunPipelineResult = RunPipelineSuccess | RunPipelineFailure;
@@ -180,6 +207,9 @@ interface PipelineExecutionContext {
   issuePreamble: string;
   sharedConversationId: string | null;
   jumpCounts: Map<string, number>;
+  stepVisitCounts: Map<string, number>;
+  runContext: RunContextEntry[];
+  sharedDeliveredCursor: number;
   completedSteps: CompletedStepResult[];
 }
 
@@ -205,28 +235,81 @@ type CommandStepVisitResolution =
   | { kind: "failure"; failure: RunPipelineFailure };
 
 type ResolvedOutcomeAction =
-  | { ok: true; nextAction: OnSuccessThen | OnFailThen }
+  | {
+      ok: true;
+      nextAction: OnSuccessThen | OnFailThen;
+      triggerCommandDeliveredToShared: boolean;
+    }
   | { ok: false; failure: RunPipelineFailure };
 
-const assemblePromptPayload = (
-  preamble: string,
-  promptText: string,
-  includePreamble: boolean,
-  triggerCommandXml?: string
-): string => {
-  const parts: string[] = [];
+const getKnownToken = (auth: ResolvedGitHubAuth): string | undefined =>
+  auth.kind === "token" ? auth.token : undefined;
 
-  if (includePreamble) {
-    parts.push(preamble);
+const buildAgyExecutionOptions = (
+  ctx: PipelineExecutionContext,
+  stepName: string
+) => ({
+  cwd: ctx.options.projectRoot,
+  auth: ctx.options.auth,
+  env: ctx.options.env,
+  runProcess: ctx.options.runAgyProcess,
+  onStderr:
+    ctx.options.onAgyStderr === undefined
+      ? undefined
+      : (stderr: string) => {
+          ctx.options.onAgyStderr?.(stderr, { stepName });
+        },
+});
+
+const nextStepVisit = (
+  ctx: PipelineExecutionContext,
+  stepName: string
+): number => {
+  const visit = (ctx.stepVisitCounts.get(stepName) ?? 0) + 1;
+  ctx.stepVisitCounts.set(stepName, visit);
+
+  return visit;
+};
+
+const selectRunContextEntriesForPromptTurn = (
+  ctx: PipelineExecutionContext
+): readonly RunContextEntry[] => {
+  if (ctx.options.pipeline.conversation === "shared") {
+    return ctx.runContext.slice(ctx.sharedDeliveredCursor);
   }
 
-  if (triggerCommandXml !== undefined) {
-    parts.push(triggerCommandXml);
+  return ctx.runContext;
+};
+
+const commitCommandStepVisitToRunContext = (
+  ctx: PipelineExecutionContext,
+  step: CommandStep,
+  visit: number,
+  attempts: number,
+  commandResult: CommandExecutionResult,
+  markTriggerCommandDeliveredInShared: boolean
+): void => {
+  const entry = createCommandRunContextEntry({
+    stepName: step.name,
+    visit,
+    attempts,
+    addToContext: step.addToContext,
+    result: commandResult,
+    knownToken: getKnownToken(ctx.options.auth),
+  });
+
+  if (entry === null) {
+    return;
   }
 
-  parts.push(promptText);
+  ctx.runContext.push(entry);
 
-  return parts.join("\n\n");
+  if (
+    markTriggerCommandDeliveredInShared &&
+    ctx.options.pipeline.conversation === "shared"
+  ) {
+    ctx.sharedDeliveredCursor = ctx.runContext.length;
+  }
 };
 
 const formatCommandFailureSummary = (
@@ -283,6 +366,7 @@ const buildSuccessResult = (
       sharedConversationId: ctx.sharedConversationId,
       issueContext,
       steps: ctx.completedSteps,
+      runContext: ctx.runContext,
     };
   }
 
@@ -291,6 +375,7 @@ const buildSuccessResult = (
     conversation: "isolated",
     issueContext,
     steps: ctx.completedSteps,
+    runContext: ctx.runContext,
   };
 };
 
@@ -332,12 +417,12 @@ const runPipelinePromptTurn = async (
       ? ctx.sharedConversationId
       : undefined;
 
-  const stdin = assemblePromptPayload(
-    ctx.issuePreamble,
+  const stdin = assemblePromptStdinPayload({
+    issuePreamble: includePreamble ? ctx.issuePreamble : undefined,
+    runContextEntries: selectRunContextEntriesForPromptTurn(ctx),
+    triggerCommandXml: input.triggerCommandXml,
     promptText,
-    includePreamble,
-    input.triggerCommandXml
-  );
+  });
 
   const result = await runAgyPromptTurn({
     model: input.model,
@@ -345,20 +430,12 @@ const runPipelinePromptTurn = async (
     timeoutSeconds: input.timeoutSeconds,
     conversationId,
     stdin,
-    cwd: ctx.options.projectRoot,
-    auth: ctx.options.auth,
-    env: ctx.options.env,
-    runProcess: ctx.options.runAgyProcess,
-    onStderr:
-      ctx.options.onAgyStderr === undefined
-        ? undefined
-        : (stderr) => {
-            ctx.options.onAgyStderr?.(stderr, { stepName: input.stepName });
-          },
+    ...buildAgyExecutionOptions(ctx, input.stepName),
   });
 
-  if (result.ok && isShared && ctx.sharedConversationId === null) {
-    ctx.sharedConversationId = result.conversationId;
+  if (result.ok && isShared) {
+    ctx.sharedConversationId ??= result.conversationId;
+    ctx.sharedDeliveredCursor = ctx.runContext.length;
   }
 
   return { result, includedPreamble: includePreamble };
@@ -368,6 +445,8 @@ const executePromptStep = async (
   ctx: PipelineExecutionContext,
   step: IsolatedPromptStep | SharedPromptStep
 ): Promise<RunPipelineFailure | null> => {
+  const visit = nextStepVisit(ctx, step.name);
+
   const { result: turnResult, includedPreamble } = await runPipelinePromptTurn(
     ctx,
     {
@@ -387,17 +466,57 @@ const executePromptStep = async (
       message: `Step ${JSON.stringify(step.name)} failed: ${turnResult.message}`,
       failure: turnResult,
       completedSteps: ctx.completedSteps,
+      runContext: ctx.runContext,
     };
   }
 
-  ctx.completedSteps.push({
+  let summary: string | undefined;
+
+  if ("addToContext" in step && step.addToContext.mode === "summarize") {
+    const summaryResult = await runAgySummarizationTurn({
+      conversationId: turnResult.conversationId,
+      model: step.addToContext.model,
+      timeoutSeconds: step.addToContext.timeoutSeconds,
+      ...buildAgyExecutionOptions(ctx, step.name),
+    });
+
+    if (!summaryResult.ok) {
+      return {
+        ok: false,
+        kind: "prompt-summarization-failed",
+        stepName: step.name,
+        conversationId: turnResult.conversationId,
+        message: `Summarization for step ${JSON.stringify(step.name)} failed: ${summaryResult.message}`,
+        failure: summaryResult,
+        completedSteps: ctx.completedSteps,
+        runContext: ctx.runContext,
+      };
+    }
+
+    summary = summaryResult.response;
+    ctx.runContext.push(
+      createPromptRunContextEntry({
+        stepName: step.name,
+        visit,
+        summary,
+      })
+    );
+  }
+
+  const completedStep: CompletedPromptStepResult = {
     stepName: step.name,
     type: "prompt",
     conversationId: turnResult.conversationId,
     response: turnResult.response,
     stderr: turnResult.stderr,
     includedPreamble,
-  });
+  };
+
+  if (summary !== undefined) {
+    completedStep.summary = summary;
+  }
+
+  ctx.completedSteps.push(completedStep);
 
   return null;
 };
@@ -428,11 +547,16 @@ const resolveOutcomeHandler = async (
           commandResult: handlerResult,
           message: `Command Outcome Handler on step ${JSON.stringify(step.name)} (${branch}) failed: ${formatCommandFailureSummary(handlerResult)}.`,
           completedSteps: ctx.completedSteps,
+          runContext: ctx.runContext,
         },
       };
     }
 
-    return { ok: true, nextAction: handler.then };
+    return {
+      ok: true,
+      nextAction: handler.then,
+      triggerCommandDeliveredToShared: false,
+    };
   }
 
   if (handler.action === "prompt") {
@@ -462,20 +586,31 @@ const resolveOutcomeHandler = async (
           failure: turnResult,
           message: `Prompt Outcome Handler on step ${JSON.stringify(step.name)} (${branch}) failed: ${turnResult.message}`,
           completedSteps: ctx.completedSteps,
+          runContext: ctx.runContext,
         },
       };
     }
 
-    return { ok: true, nextAction: handler.then };
+    return {
+      ok: true,
+      nextAction: handler.then,
+      triggerCommandDeliveredToShared:
+        ctx.options.pipeline.conversation === "shared",
+    };
   }
 
-  return { ok: true, nextAction: handler };
+  return {
+    ok: true,
+    nextAction: handler,
+    triggerCommandDeliveredToShared: false,
+  };
 };
 
 const executeCommandStepVisit = async (
   ctx: PipelineExecutionContext,
   step: CommandStep
 ): Promise<CommandStepVisitResolution> => {
+  const visit = nextStepVisit(ctx, step.name);
   let retriesUsed = 0;
 
   while (true) {
@@ -503,6 +638,7 @@ const executeCommandStepVisit = async (
             commandResult,
             message: `Step ${JSON.stringify(step.name)} failed after ${attempts} attempt(s) (maxRetries=${retryBudget}): ${formatCommandFailureSummary(commandResult)}.`,
             completedSteps: ctx.completedSteps,
+            runContext: ctx.runContext,
           },
         };
       }
@@ -527,12 +663,25 @@ const executeCommandStepVisit = async (
       return { kind: "failure", failure: resolved.failure };
     }
 
-    const { nextAction } = resolved;
+    const { nextAction, triggerCommandDeliveredToShared } = resolved;
 
     if (nextAction.action === "retry") {
       retriesUsed += 1;
       continue;
     }
+
+    const markTriggerCommandDeliveredInShared =
+      triggerCommandDeliveredToShared &&
+      (nextAction.action === "continue" || nextAction.action === "jump");
+
+    commitCommandStepVisitToRunContext(
+      ctx,
+      step,
+      visit,
+      attempts,
+      commandResult,
+      markTriggerCommandDeliveredInShared
+    );
 
     const completed: CompletedCommandStepResult = {
       stepName: step.name,
@@ -570,6 +719,7 @@ const executeCommandStepVisit = async (
         commandResult,
         message: `Step ${JSON.stringify(step.name)} stopped the Pipeline with outcome "fail" (${branch}): ${formatCommandFailureSummary(commandResult)}.`,
         completedSteps: ctx.completedSteps,
+        runContext: ctx.runContext,
       },
     };
   }
@@ -598,6 +748,7 @@ export const runPipeline = async (
       message: issueContextResult.message,
       failure: issueContextResult,
       completedSteps: [],
+      runContext: [],
     };
   }
 
@@ -612,6 +763,9 @@ export const runPipeline = async (
     issuePreamble: formatGitHubIssuePreamble(issueContextResult.context),
     sharedConversationId: null,
     jumpCounts: new Map<string, number>(),
+    stepVisitCounts: new Map<string, number>(),
+    runContext: [],
+    sharedDeliveredCursor: 0,
     completedSteps: [],
   };
 
@@ -672,6 +826,7 @@ export const runPipeline = async (
         maxJumps: visitResult.maxJumps,
         message: `Jump from step ${JSON.stringify(step.name)} (${visitResult.branch}) to ${JSON.stringify(visitResult.target)} exceeded maxJumps (${visitResult.maxJumps}).`,
         completedSteps: ctx.completedSteps,
+        runContext: ctx.runContext,
       };
     }
 
@@ -686,6 +841,7 @@ export const runPipeline = async (
         target: visitResult.target,
         message: `Jump target ${JSON.stringify(visitResult.target)} from step ${JSON.stringify(step.name)} (${visitResult.branch}) does not exist in the Pipeline.`,
         completedSteps: ctx.completedSteps,
+        runContext: ctx.runContext,
       };
     }
 
