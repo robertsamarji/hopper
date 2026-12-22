@@ -35,6 +35,34 @@ _The `hopper.json` schema and `hopper issue` CLI interface shown below are illus
 hopper issue 42
 ```
 
+### Hopper Config JSON Schema
+
+Hopper publishes a Draft 2020-12 JSON Schema for v1 **Hopper Config** (`hopper.json`) generated directly from `@hopper/core`'s canonical Zod v4 schema at `schemas/hopper.v1.schema.json`.
+
+Add `"$schema"` at the root of your `hopper.json` for editor autocomplete and inline validation:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
+  "version": 1
+}
+```
+
+- **Recommended `$schema` URL (tracks `main`):** `https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json`
+- **Release-pinned immutable URL (attached to every GitHub Release):** `https://github.com/robertsamarji/hopper/releases/download/v<x.y.z>/hopper.v1.schema.json`
+
+#### What JSON Schema Enforces vs. Hopper Runtime Validation
+
+- **Enforced structurally by JSON Schema:**
+  - Top-level `version: 1` literal and optional root-only `"$schema"`
+  - Strict objects (`additionalProperties: false`) rejecting unknown keys at every level
+  - Discriminated unions across **Pipeline** `conversation` (`"isolated"` | `"shared"`), **Step** `type` (`"prompt"` | `"command"`), `prompt.source`, `addToContext.mode`, `onSuccess` / `onFail` / `then` **Outcome Handler** actions, and **Flow Filter** modes
+  - Trimmed non-empty string patterns, non-blank string patterns, non-empty array `minItems`, and positive integer bounds (`>= 1`)
+- **Enforced at runtime by Hopper:**
+  - Cross-field referential rules: `defaultPipeline` exists in `pipelines`, `step.name` is unique within each **Pipeline**, `jump.target` resolves to a different **Step** in the same **Pipeline**, and **Flow Filter** **Labels** / **Issue Types** have no case-insensitive duplicates or include/exclude overlaps
+  - Local `prompt.file` checks: project-root containment, file existence, and valid UTF-8 content
+  - Live `agy` preflight: `agy` CLI availability, authentication, and exact `agy models` slug matching
+
 ## Prerequisites
 
 ### Supported Platforms
@@ -229,6 +257,8 @@ If you also have a standalone binary installed at `~/.local/bin/hopper`, check `
 - `lint` — Run `bun lint`
 - `rules:sync` — Synchronize agent rule files
 - `rules:check` — Verify agent rule files are in sync
+- `schema:generate` — Generate `schemas/hopper.v1.schema.json` from `@hopper/core`
+- `schema:check` — Verify `schemas/hopper.v1.schema.json` has no drift
 - `clean` — Clean build artifacts and `node_modules`
 - `changeset` — Create a new changeset
 - `version` — Update package versions and changelogs from changesets
@@ -247,7 +277,7 @@ bun run version
 
 To cut a release, commit the version changes from `bun run version` and push a matching `v*` tag (for example, `v0.1.0`; tags containing `-`, such as `v0.1.0-rc.1`, are automatically published as GitHub prereleases).
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml`, which validates the tag against `packages/cli/package.json#version`, builds and smoke-tests all 4 targets (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`), signs and notarizes the macOS binaries, and publishes `hopper-<os>-<arch>.tar.gz` archives plus `checksums.txt` to GitHub Releases.
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which validates the tag against `packages/cli/package.json#version`, verifies `bun run schema:check`, builds and smoke-tests all 4 targets (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`), signs and notarizes the macOS binaries, and publishes `hopper-<os>-<arch>.tar.gz` archives, `checksums.txt`, and `hopper.v1.schema.json` to GitHub Releases.
 
 macOS signing and notarization require 6 GitHub Actions repository secrets:
 

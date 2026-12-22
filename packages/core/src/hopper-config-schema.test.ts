@@ -1,11 +1,15 @@
 /* oxlint-disable unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key. */
 import { describe, expect, it } from "bun:test";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 import { z } from "zod";
 
 import {
+  HOPPER_CONFIG_SCHEMA_FILENAME,
   HOPPER_CONFIG_VERSION,
   HopperConfigSchema,
+  serializeHopperConfigJsonSchema,
 } from "./hopper-config-schema.ts";
 import type { JsonInput } from "./hopper-config.ts";
 
@@ -438,5 +442,26 @@ describe("HopperConfigSchema", () => {
         },
       }).success
     ).toBe(false);
+  });
+
+  it("matches the committed Draft 2020-12 JSON Schema at schemas/hopper.v1.schema.json byte-for-byte", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "../../..");
+
+    const schemaPath = path.join(
+      repoRoot,
+      "schemas",
+      HOPPER_CONFIG_SCHEMA_FILENAME
+    );
+
+    const committed = await readFile(schemaPath, "utf-8");
+
+    const expected = `${JSON.stringify(
+      z.toJSONSchema(HopperConfigSchema, { target: "draft-2020-12" }),
+      null,
+      2
+    )}\n`;
+
+    expect(committed).toBe(expected);
+    expect(serializeHopperConfigJsonSchema()).toBe(expected);
   });
 });

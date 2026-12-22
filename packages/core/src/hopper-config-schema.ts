@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const HOPPER_CONFIG_VERSION = 1 as const;
 export const HOPPER_CONFIG_FILENAME = "hopper.json";
+export const HOPPER_CONFIG_SCHEMA_FILENAME = "hopper.v1.schema.json";
 
 const TRIMMED_NON_EMPTY_PATTERN = /^\S(?:.*\S)?$/u;
 const NON_BLANK_PATTERN = /\S/u;
@@ -320,3 +321,11 @@ export const HopperConfigSchema = z.strictObject({
 });
 
 export type HopperConfig = z.infer<typeof HopperConfigSchema>;
+
+const generateHopperConfigJsonSchema = () =>
+  z.toJSONSchema(HopperConfigSchema, {
+    target: "draft-2020-12",
+  });
+
+export const serializeHopperConfigJsonSchema = (): string =>
+  `${JSON.stringify(generateHopperConfigJsonSchema(), null, 2)}\n`;
