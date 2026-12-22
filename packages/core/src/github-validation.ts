@@ -40,14 +40,12 @@ const GitHubErrorResponseSchema = z.object({
   message: z.string(),
 });
 
-const GhAuthHostEntrySchema = z
-  .object({
-    active: z.boolean().optional(),
-    state: z.string().optional(),
-    login: z.string().optional(),
-    scopes: z.string().optional(),
-  })
-  .passthrough();
+const GhAuthHostEntrySchema = z.looseObject({
+  active: z.boolean().optional(),
+  state: z.string().optional(),
+  login: z.string().optional(),
+  scopes: z.string().optional(),
+});
 
 const GhAuthJsonResponseSchema = z.object({
   hosts: z.record(z.string(), z.array(GhAuthHostEntrySchema)).optional(),

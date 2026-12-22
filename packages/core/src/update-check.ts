@@ -59,10 +59,10 @@ export const UpdateCheckCacheSchema = z.object({
   lastCheckedAt: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), {
-      message: "Invalid ISO-8601 timestamp",
+      error: "Invalid ISO-8601 timestamp",
     }),
   latestVersion: z.string().refine((value) => isValidSemver(value), {
-    message: "Invalid semver version",
+    error: "Invalid semver version",
   }),
 });
 

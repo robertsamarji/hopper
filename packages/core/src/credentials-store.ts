@@ -22,28 +22,24 @@ const NodeErrnoSchema = z.object({
   code: z.string(),
 });
 
-const VersionEnvelopeSchema = z
-  .object({
-    version: z.union([z.number(), z.string()]).optional(),
-  })
-  .passthrough();
+const VersionEnvelopeSchema = z.looseObject({
+  version: z.union([z.number(), z.string()]).optional(),
+});
 
-export const CredentialsStoreSchema = z
-  .object({
-    version: z.literal(1),
-    github: z
-      .object({
-        token: z.string().trim().min(1),
-      })
-      .optional(),
-    providers: z
-      .record(
-        z.string().min(1),
-        z.record(z.string().min(1), z.string().trim().min(1))
-      )
-      .optional(),
-  })
-  .passthrough();
+export const CredentialsStoreSchema = z.looseObject({
+  version: z.literal(1),
+  github: z
+    .object({
+      token: z.string().trim().min(1),
+    })
+    .optional(),
+  providers: z
+    .record(
+      z.string().min(1),
+      z.record(z.string().min(1), z.string().trim().min(1))
+    )
+    .optional(),
+});
 
 export type CredentialsStore = z.infer<typeof CredentialsStoreSchema>;
 
@@ -112,10 +108,11 @@ export const resolveCredentialsStorePath = (
 const getStoreFilePath = (options: CredentialsStoreOptions): string =>
   options.filePath ?? resolveCredentialsStorePath(options);
 
-const formatSchemaIssues = (issues: z.ZodIssue[]): string =>
+const formatSchemaIssues = (issues: readonly z.core.$ZodIssue[]): string =>
   issues
     .map((issue) => {
-      const fieldPath = issue.path.length > 0 ? issue.path.join(".") : "root";
+      const fieldPath =
+        issue.path.length > 0 ? issue.path.map(String).join(".") : "root";
 
       return `${fieldPath}: ${issue.message}`;
     })
