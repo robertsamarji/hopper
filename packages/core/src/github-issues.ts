@@ -75,7 +75,7 @@ const GitHubErrorMessageSchema = z.object({
   message: z.string(),
 });
 
-const PageInfoSchema = z.object({
+export const PageInfoSchema = z.object({
   hasNextPage: z.boolean(),
   endCursor: z.string().nullable(),
 });
@@ -84,7 +84,7 @@ const LabelNodeSchema = z.object({
   name: z.string(),
 });
 
-const LabelsConnectionSchema = z.object({
+export const LabelsConnectionSchema = z.object({
   nodes: z.array(LabelNodeSchema.nullable()).nullable(),
   pageInfo: PageInfoSchema,
 });
@@ -166,15 +166,16 @@ export type FetchOpenRepositoryIssuesResult =
     }
   | FetchOpenRepositoryIssuesFailure;
 
-type GraphqlVariables =
+export type GraphqlVariables =
   | { owner: string; repo: string; cursor: string | null }
-  | { owner: string; repo: string; number: number; cursor: string };
+  | { owner: string; repo: string; number: number; cursor: string }
+  | { owner: string; repo: string; number: number };
 
 type GraphqlTransportResult =
   | { ok: true; data: unknown }
   | FetchOpenRepositoryIssuesFailure;
 
-type GraphqlExecutor = (
+export type GraphqlExecutor = (
   query: string,
   variables: GraphqlVariables
 ) => Promise<GraphqlTransportResult>;
@@ -515,7 +516,7 @@ const createGhCliGraphqlExecutor = (
   };
 };
 
-const extractLabelNames = (
+export const extractLabelNames = (
   connection: z.infer<typeof LabelsConnectionSchema> | null
 ): string[] => {
   if (connection === null || connection.nodes === null) {
@@ -533,7 +534,7 @@ const extractLabelNames = (
   return labels;
 };
 
-const resolveNextCursor = (
+export const resolveNextCursor = (
   pageInfo: z.infer<typeof PageInfoSchema>,
   seenCursors: Set<string>,
   contextLabel: string
@@ -569,7 +570,7 @@ const resolveNextCursor = (
   return { ok: true, nextCursor: cursor };
 };
 
-const fetchRemainingIssueLabels = async (
+export const fetchRemainingIssueLabels = async (
   executeGraphql: GraphqlExecutor,
   repo: GitHubOriginRepo,
   issueNumber: number,
@@ -684,24 +685,37 @@ const normalizeIssueNode = async (
   };
 };
 
+export interface CreateGitHubGraphqlExecutorOptions {
+  auth: ResolvedGitHubAuth;
+  fetch?: GitHubFetch;
+  runGhProcess?: GhGraphqlProcessRunner;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export const createGitHubGraphqlExecutor = (
+  options: CreateGitHubGraphqlExecutorOptions
+): GraphqlExecutor => {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GRAPHQL_TIMEOUT_MS;
+
+  return options.auth.kind === "token"
+    ? createTokenGraphqlExecutor(
+        options.auth.token,
+        options.fetch ?? globalThis.fetch,
+        timeoutMs
+      )
+    : createGhCliGraphqlExecutor(
+        options.auth,
+        options.runGhProcess ?? defaultGhGraphqlProcessRunner,
+        options.env ?? process.env,
+        timeoutMs
+      );
+};
+
 export const fetchOpenRepositoryIssues = async (
   options: FetchOpenRepositoryIssuesOptions
 ): Promise<FetchOpenRepositoryIssuesResult> => {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_GRAPHQL_TIMEOUT_MS;
-
-  const executeGraphql: GraphqlExecutor =
-    options.auth.kind === "token"
-      ? createTokenGraphqlExecutor(
-          options.auth.token,
-          options.fetch ?? globalThis.fetch,
-          timeoutMs
-        )
-      : createGhCliGraphqlExecutor(
-          options.auth,
-          options.runGhProcess ?? defaultGhGraphqlProcessRunner,
-          options.env ?? process.env,
-          timeoutMs
-        );
+  const executeGraphql = createGitHubGraphqlExecutor(options);
 
   const issues: OpenRepositoryIssue[] = [];
   const seenCursors = new Set<string>();

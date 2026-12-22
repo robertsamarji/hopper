@@ -308,3 +308,59 @@ export type {
   GhGraphqlProcessOptions,
   GhGraphqlProcessRunner,
 } from "./github-issues.ts";
+
+export {
+  assertPositiveIntegerIssueNumber,
+  ISSUE_NUMBER_TEMPLATE_TOKEN,
+  resolvePromptText,
+  substituteIssueNumberTemplate,
+} from "./template.ts";
+
+export {
+  fetchGitHubIssueContext,
+  formatGitHubIssuePreamble,
+  GITHUB_ISSUE_COMMENTS_PAGE_QUERY,
+  GITHUB_ISSUE_CONTEXT_QUERY,
+  GITHUB_PARENT_ISSUE_QUERY,
+} from "./github-issue-preamble.ts";
+
+export type {
+  FetchGitHubIssueContextErrorReason,
+  FetchGitHubIssueContextFailure,
+  FetchGitHubIssueContextOptions,
+  FetchGitHubIssueContextResult,
+  GitHubIssueComment,
+  GitHubIssueContext,
+  GitHubIssueDetails,
+} from "./github-issue-preamble.ts";
+
+export {
+  buildAgyPromptArgs,
+  defaultAgyPromptProcessRunner,
+  mapPermissionsToAgyFlags,
+  parseAgyErrorFromStderr,
+  runAgyPromptTurn,
+} from "./agy-runner.ts";
+
+export type {
+  AgyPromptProcessOptions,
+  AgyPromptProcessRunner,
+  AgyPromptTurnFailure,
+  AgyPromptTurnFailureKind,
+  AgyPromptTurnResult,
+  AgyPromptTurnSuccess,
+  AgyStructuredError,
+  BuildAgyPromptArgsOptions,
+  RunAgyPromptTurnOptions,
+} from "./agy-runner.ts";
+
+export { runPipeline } from "./pipeline-runner.ts";
+
+export type {
+  CompletedPromptStepResult,
+  GitHubIssueContextFetcher,
+  RunPipelineFailure,
+  RunPipelineOptions,
+  RunPipelineResult,
+  RunPipelineSuccess,
+} from "./pipeline-runner.ts";
