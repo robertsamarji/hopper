@@ -10,6 +10,9 @@ node_modules/
 .next/
 out/
 
+# Turborepo
+.turbo/
+
 # Production / Build
 build/
 dist
