@@ -288,3 +288,23 @@ export type {
   PromptFilesystemPreflightSuccess,
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
+
+export { evaluateFlowFilter } from "./flow-filter.ts";
+
+export type {
+  FlowFilterEvaluation,
+  FlowFilterExclusionReason,
+  FlowFilterIssueInput,
+  OpenRepositoryIssue,
+} from "./flow-filter.ts";
+
+export { fetchOpenRepositoryIssues } from "./github-issues.ts";
+
+export type {
+  FetchOpenRepositoryIssuesErrorReason,
+  FetchOpenRepositoryIssuesFailure,
+  FetchOpenRepositoryIssuesOptions,
+  FetchOpenRepositoryIssuesResult,
+  GhGraphqlProcessOptions,
+  GhGraphqlProcessRunner,
+} from "./github-issues.ts";
