@@ -26,6 +26,7 @@ interface MatrixEntry {
 
 interface WorkflowJob {
   "runs-on"?: string;
+  "timeout-minutes"?: number;
   needs?: string | string[];
   permissions?: Record<string, string>;
   strategy?: {
@@ -145,6 +146,7 @@ describe("GitHub Actions release workflow", () => {
       expect(raw).toContain(`secrets.${secret}`);
     }
 
+    expect(buildJob["timeout-minutes"]).toBe(30);
     expect(buildScripts).toContain("security create-keychain");
     expect(buildScripts).toContain("security import");
     expect(buildScripts).toContain(
@@ -154,8 +156,11 @@ describe("GitHub Actions release workflow", () => {
     expect(buildScripts).toContain("codesign --verify --strict --verbose=2");
     expect(buildScripts).toContain("ditto -c -k --sequesterRsrc --keepParent");
     expect(buildScripts).toContain("xcrun notarytool submit");
+    expect(buildScripts).toContain("--no-wait");
+    expect(buildScripts).toContain("xcrun notarytool wait");
+    expect(buildScripts).toContain("--timeout 15m");
+    expect(buildScripts).toContain("xcrun notarytool log");
     expect(buildScripts).toContain("--output-format json");
-    expect(buildScripts).toContain("--wait");
     expect(buildScripts).toContain("Accepted");
     expect(buildScripts).toContain("arch -x86_64");
     expect(buildScripts).toContain("--version");
