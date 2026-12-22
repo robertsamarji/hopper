@@ -1,0 +1,518 @@
+import { describe, expect, it } from "bun:test";
+
+import { z } from "zod";
+
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import {
+  fetchGitHubIssueContext,
+  formatGitHubIssuePreamble,
+  GITHUB_ISSUE_COMMENTS_PAGE_QUERY,
+  GITHUB_ISSUE_CONTEXT_QUERY,
+  GITHUB_PARENT_ISSUE_QUERY,
+} from "./github-issue-preamble.ts";
+import type {
+  GitHubIssueContext,
+  GitHubIssueDetails,
+} from "./github-issue-preamble.ts";
+import type { GhGraphqlProcessRunner } from "./github-issues.ts";
+import type { GitHubFetch } from "./github-validation.ts";
+
+const TOKEN_AUTH: ResolvedGitHubAuth = {
+  kind: "token",
+  token: "ghp_preamble_test_token_12345",
+  source: "hopper-env",
+};
+
+const TEST_REPO = { owner: "robertsamarji", repo: "hopper" };
+
+const GraphqlBodySchema = z.object({
+  query: z.string(),
+  variables: z.union([
+    z.strictObject({
+      owner: z.string(),
+      repo: z.string(),
+      number: z.number().int(),
+      cursor: z.string(),
+    }),
+    z.strictObject({
+      owner: z.string(),
+      repo: z.string(),
+      number: z.number().int(),
+    }),
+  ]),
+});
+
+type CapturedGraphqlBody = z.infer<typeof GraphqlBodySchema>;
+
+const runStaticGhIssueProcess: GhGraphqlProcessRunner = async () =>
+  await Promise.resolve({
+    exitCode: 0,
+    stderr: "",
+    stdout: JSON.stringify({
+      data: {
+        repository: {
+          issue: {
+            number: 44,
+            url: "https://github.com/robertsamarji/hopper/issues/44",
+            title: "CLI issue",
+            state: "OPEN",
+            issueType: null,
+            labels: {
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+            body: "",
+            comments: {
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+            parent: null,
+          },
+        },
+      },
+    }),
+  });
+
+const fetchMissingIssue: GitHubFetch = async () =>
+  await Promise.resolve(
+    Response.json({
+      data: {
+        repository: {
+          issue: null,
+        },
+      },
+    })
+  );
+
+const makeIssueDetails = (
+  overrides: Partial<GitHubIssueDetails> = {}
+): GitHubIssueDetails => ({
+  number: 44,
+  url: "https://github.com/robertsamarji/hopper/issues/44",
+  title: "Implement Prompt Step execution",
+  state: "OPEN",
+  issueType: "Task",
+  labels: ["ready-for-agent", "core"],
+  body: "Build prompt step execution.\n\n```ts\nconst x = 1;\n```",
+  comments: [
+    {
+      author: "alice",
+      timestamp: "2026-12-22T18:00:00Z",
+      body: "Looks good to start.",
+    },
+    {
+      author: null,
+      timestamp: "2026-12-22T18:30:00Z",
+      body: "Follow-up from deleted user.",
+    },
+  ],
+  ...overrides,
+});
+
+describe("formatGitHubIssuePreamble", () => {
+  it("formats target issue XML without parent when parent is null", () => {
+    const context: GitHubIssueContext = {
+      issue: makeIssueDetails(),
+      parent: null,
+    };
+
+    const xml = formatGitHubIssuePreamble(context);
+
+    expect(xml).toContain(
+      '<hopper-issue number="44" url="https://github.com/robertsamarji/hopper/issues/44" state="OPEN" issue-type="Task">'
+    );
+    expect(xml).toContain("<title>Implement Prompt Step execution</title>");
+    expect(xml).toContain("<label>ready-for-agent</label>");
+    expect(xml).toContain("<label>core</label>");
+    expect(xml).toContain("```ts\nconst x = 1;\n```");
+    expect(xml).toContain(
+      '<comment author="alice" timestamp="2026-12-22T18:00:00Z">'
+    );
+    expect(xml).toContain(
+      '<comment author="unknown" timestamp="2026-12-22T18:30:00Z">'
+    );
+    expect(xml).toContain("</hopper-issue>");
+    expect(xml).not.toContain("<hopper-parent-issue");
+  });
+
+  it("formats target issue and immediate parent issue XML when parent is present", () => {
+    const context: GitHubIssueContext = {
+      issue: makeIssueDetails({ issueType: null, labels: [], comments: [] }),
+      parent: makeIssueDetails({
+        number: 38,
+        url: "https://github.com/robertsamarji/hopper/issues/38",
+        title: "Spec: Hopper Config & Pipeline",
+        state: "OPEN",
+        issueType: "Feature",
+        labels: ["spec"],
+        body: "Parent spec body",
+        comments: [],
+      }),
+    };
+
+    const xml = formatGitHubIssuePreamble(context);
+
+    expect(xml).toContain(
+      '<hopper-issue number="44" url="https://github.com/robertsamarji/hopper/issues/44" state="OPEN">'
+    );
+    expect(xml).not.toContain(
+      'number="44" url="https://github.com/robertsamarji/hopper/issues/44" state="OPEN" issue-type='
+    );
+    expect(xml).toContain("<labels />");
+    expect(xml).toContain("<comments />");
+    expect(xml).toContain(
+      '<hopper-parent-issue number="38" url="https://github.com/robertsamarji/hopper/issues/38" state="OPEN" issue-type="Feature">'
+    );
+    expect(xml).toContain("<title>Spec: Hopper Config & Pipeline</title>");
+    expect(xml).toContain("</hopper-parent-issue>");
+  });
+
+  it("escapes special XML attribute characters", () => {
+    const context: GitHubIssueContext = {
+      issue: makeIssueDetails({
+        url: 'https://example.com/issues/44?a=1&b="2"',
+        issueType: 'Bug <"urgent">',
+        comments: [
+          {
+            author: 'bot&"x"',
+            timestamp: "2026-12-22T18:00:00Z",
+            body: "note",
+          },
+        ],
+      }),
+      parent: null,
+    };
+
+    const xml = formatGitHubIssuePreamble(context);
+
+    expect(xml).toContain(
+      'url="https://example.com/issues/44?a=1&amp;b=&quot;2&quot;"'
+    );
+    expect(xml).toContain('issue-type="Bug &lt;&quot;urgent&quot;&gt;"');
+    expect(xml).toContain('author="bot&amp;&quot;x&quot;"');
+  });
+});
+
+describe("fetchGitHubIssueContext", () => {
+  it("fetches target issue without parent follow-up when parent is null", async () => {
+    const queries: string[] = [];
+
+    const mockFetch: GitHubFetch = async (_url, init) => {
+      const payload = GraphqlBodySchema.parse(
+        JSON.parse(z.string().parse(init?.body))
+      );
+
+      queries.push(payload.query);
+
+      return await Promise.resolve(
+        Response.json({
+          data: {
+            repository: {
+              issue: {
+                number: 44,
+                url: "https://github.com/robertsamarji/hopper/issues/44",
+                title: "Target issue",
+                state: "OPEN",
+                issueType: { name: "Task" },
+                labels: {
+                  nodes: [{ name: "ready-for-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                body: "Target body",
+                comments: {
+                  nodes: [
+                    {
+                      author: { login: "alice" },
+                      createdAt: "2026-12-22T18:00:00Z",
+                      body: "First comment",
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                parent: null,
+              },
+            },
+          },
+        })
+      );
+    };
+
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 44,
+      auth: TOKEN_AUTH,
+      fetch: mockFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(queries).toEqual([GITHUB_ISSUE_CONTEXT_QUERY]);
+
+    if (result.ok) {
+      expect(result.context.parent).toBeNull();
+      expect(result.context.issue).toEqual({
+        number: 44,
+        url: "https://github.com/robertsamarji/hopper/issues/44",
+        title: "Target issue",
+        state: "OPEN",
+        issueType: "Task",
+        labels: ["ready-for-agent"],
+        body: "Target body",
+        comments: [
+          {
+            author: "alice",
+            timestamp: "2026-12-22T18:00:00Z",
+            body: "First comment",
+          },
+        ],
+      });
+    }
+  });
+
+  it("performs a follow-up fetch for the immediate parent issue (1 level up) and paginates comments", async () => {
+    const requests: CapturedGraphqlBody[] = [];
+
+    const mockFetch: GitHubFetch = async (_url, init) => {
+      const payload = GraphqlBodySchema.parse(
+        JSON.parse(z.string().parse(init?.body))
+      );
+
+      requests.push(payload);
+
+      if (payload.query === GITHUB_ISSUE_CONTEXT_QUERY) {
+        return await Promise.resolve(
+          Response.json({
+            data: {
+              repository: {
+                issue: {
+                  number: 44,
+                  url: "https://github.com/robertsamarji/hopper/issues/44",
+                  title: "Child issue",
+                  state: "OPEN",
+                  issueType: null,
+                  labels: {
+                    nodes: [{ name: "ready-for-agent" }],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                  body: "Child body",
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: "alice" },
+                        createdAt: "2026-12-22T18:00:00Z",
+                        body: "Page 1 comment",
+                      },
+                    ],
+                    pageInfo: { hasNextPage: true, endCursor: "c1" },
+                  },
+                  parent: { number: 38 },
+                },
+              },
+            },
+          })
+        );
+      }
+
+      if (payload.query === GITHUB_ISSUE_COMMENTS_PAGE_QUERY) {
+        return await Promise.resolve(
+          Response.json({
+            data: {
+              repository: {
+                issue: {
+                  comments: {
+                    nodes: [
+                      {
+                        author: null,
+                        createdAt: "2026-12-22T19:00:00Z",
+                        body: "Page 2 comment",
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          })
+        );
+      }
+
+      return await Promise.resolve(
+        Response.json({
+          data: {
+            repository: {
+              issue: {
+                number: 38,
+                url: "https://github.com/robertsamarji/hopper/issues/38",
+                title: "Parent spec",
+                state: "OPEN",
+                issueType: { name: "Feature" },
+                labels: {
+                  nodes: [{ name: "spec" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                body: "Parent body",
+                comments: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        })
+      );
+    };
+
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 44,
+      auth: TOKEN_AUTH,
+      fetch: mockFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(requests.map((req) => req.query)).toEqual([
+      GITHUB_ISSUE_CONTEXT_QUERY,
+      GITHUB_ISSUE_COMMENTS_PAGE_QUERY,
+      GITHUB_PARENT_ISSUE_QUERY,
+    ]);
+    expect(requests[2]?.variables).toEqual({
+      owner: "robertsamarji",
+      repo: "hopper",
+      number: 38,
+    });
+
+    if (result.ok) {
+      expect(result.context.issue.comments).toHaveLength(2);
+      expect(result.context.issue.comments[1]).toEqual({
+        author: null,
+        timestamp: "2026-12-22T19:00:00Z",
+        body: "Page 2 comment",
+      });
+      expect(result.context.parent?.number).toBe(38);
+      expect(result.context.parent?.title).toBe("Parent spec");
+      expect(result.context.parent?.issueType).toBe("Feature");
+    }
+  });
+
+  it("fetches a cross-repository parent issue using parent.repository owner and name", async () => {
+    const requests: CapturedGraphqlBody[] = [];
+
+    const mockFetch: GitHubFetch = async (_url, init) => {
+      const payload = GraphqlBodySchema.parse(
+        JSON.parse(z.string().parse(init?.body))
+      );
+
+      requests.push(payload);
+
+      if (payload.query === GITHUB_ISSUE_CONTEXT_QUERY) {
+        return await Promise.resolve(
+          Response.json({
+            data: {
+              repository: {
+                issue: {
+                  number: 44,
+                  url: "https://github.com/robertsamarji/hopper/issues/44",
+                  title: "Child issue",
+                  state: "OPEN",
+                  issueType: null,
+                  labels: {
+                    nodes: [],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                  body: "Child body",
+                  comments: {
+                    nodes: [],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                  parent: {
+                    number: 12,
+                    repository: {
+                      owner: { login: "acme-org" },
+                      name: "roadmap",
+                    },
+                  },
+                },
+              },
+            },
+          })
+        );
+      }
+
+      return await Promise.resolve(
+        Response.json({
+          data: {
+            repository: {
+              issue: {
+                number: 12,
+                url: "https://github.com/acme-org/roadmap/issues/12",
+                title: "Cross-repo Epic",
+                state: "OPEN",
+                issueType: { name: "Epic" },
+                labels: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                body: "Roadmap epic",
+                comments: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        })
+      );
+    };
+
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 44,
+      auth: TOKEN_AUTH,
+      fetch: mockFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(requests[1]?.variables).toEqual({
+      owner: "acme-org",
+      repo: "roadmap",
+      number: 12,
+    });
+
+    if (result.ok) {
+      expect(result.context.parent?.url).toBe(
+        "https://github.com/acme-org/roadmap/issues/12"
+      );
+    }
+  });
+
+  it("supports gh-cli auth via injected runGhProcess seam", async () => {
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 44,
+      auth: { kind: "gh-cli" },
+      runGhProcess: runStaticGhIssueProcess,
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.context.issue.title).toBe("CLI issue");
+      expect(result.context.parent).toBeNull();
+    }
+  });
+
+  it("returns not-found when the target issue does not exist", async () => {
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 9999,
+      auth: TOKEN_AUTH,
+      fetch: fetchMissingIssue,
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.reason).toBe("not-found");
+      expect(result.message).toContain("#9999");
+    }
+  });
+});

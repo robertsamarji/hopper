@@ -1,0 +1,387 @@
+import { describe, expect, it } from "bun:test";
+
+import {
+  buildAgyPromptArgs,
+  mapPermissionsToAgyFlags,
+  parseAgyErrorFromStderr,
+  runAgyPromptTurn,
+} from "./agy-runner.ts";
+import type {
+  AgyPromptProcessOptions,
+  AgyPromptProcessRunner,
+} from "./agy-runner.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import type { PromptPermissions } from "./hopper-config-schema.ts";
+
+const TOKEN_AUTH: ResolvedGitHubAuth = {
+  kind: "token",
+  token: "ghp_agy_runner_secret_token_98765",
+  source: "hopper-env",
+};
+
+const createStaticAgyRunner =
+  (result: {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  }): AgyPromptProcessRunner =>
+  async () =>
+    await Promise.resolve(result);
+
+const createThrowingAgyRunner =
+  (failure: Error): AgyPromptProcessRunner =>
+  async () =>
+    await Promise.reject(failure);
+
+describe("mapPermissionsToAgyFlags & buildAgyPromptArgs", () => {
+  it("maps all 4 permission modes 1-to-1 to exact agy CLI flags", () => {
+    const cases: [PromptPermissions, string[]][] = [
+      ["plan", ["--mode", "plan"]],
+      ["accept-edits", ["--mode", "accept-edits"]],
+      ["auto", ["--mode", "auto"]],
+      ["dangerously-skip", ["--dangerously-skip-permissions"]],
+    ];
+
+    for (const [permissions, expectedFlags] of cases) {
+      expect(mapPermissionsToAgyFlags(permissions)).toEqual(expectedFlags);
+    }
+  });
+
+  it("constructs exact headless agy arguments without -p and with optional --conversation", () => {
+    const freshArgs = buildAgyPromptArgs({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 600,
+    });
+
+    expect(freshArgs).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-4-neon-high",
+      "--print-timeout",
+      "600s",
+      "--mode",
+      "auto",
+    ]);
+    expect(freshArgs).not.toContain("-p");
+
+    const resumedArgs = buildAgyPromptArgs({
+      model: "gemini-helium-low",
+      permissions: "dangerously-skip",
+      timeoutSeconds: 120,
+      conversationId: "conv-abc-123",
+    });
+
+    expect(resumedArgs).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-helium-low",
+      "--print-timeout",
+      "120s",
+      "--dangerously-skip-permissions",
+      "--conversation",
+      "conv-abc-123",
+    ]);
+  });
+});
+
+describe("parseAgyErrorFromStderr", () => {
+  it("parses structured AGY_ERROR JSON line from stderr", () => {
+    const stderr = [
+      "[agy] print timeout after 1ms",
+      'AGY_ERROR: {"short_error":"print timeout after 1ms","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}',
+    ].join("\n");
+
+    const parsed = parseAgyErrorFromStderr(stderr);
+
+    expect(parsed).toEqual({
+      short_error: "print timeout after 1ms",
+      status: "DEADLINE_EXCEEDED",
+      retryable: false,
+      reason: "print_timeout",
+    });
+  });
+
+  it("returns null when stderr has no valid AGY_ERROR JSON object", () => {
+    expect(parseAgyErrorFromStderr("plain warning\n")).toBeNull();
+    expect(parseAgyErrorFromStderr("AGY_ERROR: not-json")).toBeNull();
+  });
+});
+
+describe("runAgyPromptTurn", () => {
+  it("pipes payload via stdin in projectRoot with buildGitHubChildEnv and succeeds when all 3 checks pass", async () => {
+    let capturedArgs: string[] = [];
+    let capturedOptions: AgyPromptProcessOptions | undefined;
+    const surfacedStderr: string[] = [];
+
+    const runProcess: AgyPromptProcessRunner = async (args, options) => {
+      capturedArgs = args;
+      capturedOptions = options;
+
+      return await Promise.resolve({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-1",
+          status: "SUCCESS",
+          response: "Implemented feature.",
+          duration_seconds: 12.5,
+          num_turns: 2,
+        }),
+        stderr: "soft-deny: tool write_outside_workspace denied\n",
+      });
+    };
+
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "accept-edits",
+      timeoutSeconds: 300,
+      stdin: "<hopper-issue>...</hopper-issue>\n\nImplement #44",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      env: { PATH: "/usr/bin", CUSTOM_VAR: "1" },
+      runProcess,
+      onStderr: (text) => {
+        surfacedStderr.push(text);
+      },
+    });
+
+    expect(capturedArgs).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-4-neon-high",
+      "--print-timeout",
+      "300s",
+      "--mode",
+      "accept-edits",
+    ]);
+    expect(capturedOptions?.cwd).toBe("/workspace/repo");
+    expect(capturedOptions?.stdin).toBe(
+      "<hopper-issue>...</hopper-issue>\n\nImplement #44"
+    );
+    expect(capturedOptions?.env.GH_TOKEN).toBe(TOKEN_AUTH.token);
+    expect(capturedOptions?.env.CUSTOM_VAR).toBe("1");
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("conv-1");
+      expect(result.response).toBe("Implemented feature.");
+      expect(result.stderr).toBe(
+        "soft-deny: tool write_outside_workspace denied\n"
+      );
+      expect(result.durationSeconds).toBe(12.5);
+      expect(result.numTurns).toBe(2);
+    }
+
+    expect(surfacedStderr).toEqual([
+      "soft-deny: tool write_outside_workspace denied\n",
+    ]);
+  });
+
+  it("fails when exitCode is 0 but finished_reason is present", async () => {
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: { kind: "gh-cli" },
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-2",
+          status: "SUCCESS",
+          response: "partial",
+          finished_reason: "print_timeout",
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(0);
+      expect(result.finishedReason).toBe("print_timeout");
+      expect(result.message).toContain("print_timeout");
+    }
+  });
+
+  it("fails when exitCode is 0 but status is not SUCCESS", async () => {
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "plan",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: { kind: "gh-cli" },
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-3",
+          status: "ERROR",
+          error: "Model returned error",
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.status).toBe("ERROR");
+      expect(result.message).toContain("Model returned error");
+    }
+  });
+
+  it("surfaces parsed AGY_ERROR details on timeout / exit 3 failure and redacts tokens", async () => {
+    const runProcess: AgyPromptProcessRunner = async () =>
+      await Promise.resolve({
+        exitCode: 3,
+        stdout: JSON.stringify({
+          conversation_id: "conv-4",
+          status: "ERROR",
+          finished_reason: "print_timeout",
+          response: "partial",
+        }),
+        stderr: [
+          `leaked ${TOKEN_AUTH.token}`,
+          'AGY_ERROR: {"short_error":"print timeout after 60s","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}',
+        ].join("\n"),
+      });
+
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess,
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(3);
+      expect(result.agyError?.status).toBe("DEADLINE_EXCEEDED");
+      expect(result.agyError?.reason).toBe("print_timeout");
+      expect(result.message).toContain("DEADLINE_EXCEEDED");
+      expect(result.message).toContain("print timeout after 60s");
+      expect(result.stderr).not.toContain(TOKEN_AUTH.token);
+      expect(result.stderr).toContain("[REDACTED]");
+    }
+  });
+
+  it("fails with malformed-json when stdout is not valid JSON", async () => {
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: { kind: "gh-cli" },
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: "not-json-output",
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("malformed-json");
+      expect(result.exitCode).toBe(0);
+    }
+  });
+
+  it("fails with agy-error on exit 1 or exit 2 when stdout is empty", async () => {
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: { kind: "gh-cli" },
+      runProcess: createStaticAgyRunner({
+        exitCode: 2,
+        stdout: "",
+        stderr: "Error: unknown flag --bad-flag\n",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(2);
+      expect(result.message).toContain("exited with code 2");
+      expect(result.message).toContain("unknown flag --bad-flag");
+    }
+  });
+
+  it("fails with malformed-json when stdout succeeds without conversation_id", async () => {
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: { kind: "gh-cli" },
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: "SUCCESS",
+          response: "done",
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("malformed-json");
+      expect(result.message).toContain("conversation_id");
+    }
+  });
+
+  it("fails with spawn-error when runProcess throws", async () => {
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: { kind: "gh-cli" },
+      runProcess: createThrowingAgyRunner(new Error("ENOENT: agy not found")),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("spawn-error");
+      expect(result.exitCode).toBeNull();
+      expect(result.message).toContain("ENOENT: agy not found");
+    }
+  });
+});
