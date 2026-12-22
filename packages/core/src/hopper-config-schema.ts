@@ -1,0 +1,322 @@
+import { z } from "zod";
+
+export const HOPPER_CONFIG_VERSION = 1 as const;
+export const HOPPER_CONFIG_FILENAME = "hopper.json";
+
+const TRIMMED_NON_EMPTY_PATTERN = /^\S(?:.*\S)?$/u;
+const NON_BLANK_PATTERN = /\S/u;
+
+export const TrimmedNonEmptyStringSchema = z
+  .string()
+  .regex(
+    TRIMMED_NON_EMPTY_PATTERN,
+    "Must be a trimmed non-empty string with no leading or trailing whitespace."
+  );
+
+export const NonBlankStringSchema = z
+  .string()
+  .regex(
+    NON_BLANK_PATTERN,
+    "Must contain at least one non-whitespace character."
+  );
+
+export const PositiveIntSchema = z
+  .number()
+  .int()
+  .min(1, "Must be a positive integer (>= 1).");
+
+export const PromptSourceSchema = z.discriminatedUnion("source", [
+  z.strictObject({
+    source: z.literal("inline"),
+    text: NonBlankStringSchema,
+  }),
+  z.strictObject({
+    source: z.literal("file"),
+    path: TrimmedNonEmptyStringSchema,
+  }),
+]);
+
+export type PromptSource = z.infer<typeof PromptSourceSchema>;
+
+export const PromptPermissionsSchema = z.enum([
+  "plan",
+  "accept-edits",
+  "auto",
+  "dangerously-skip",
+]);
+
+export type PromptPermissions = z.infer<typeof PromptPermissionsSchema>;
+
+export const PromptAddToContextSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("none"),
+  }),
+  z.strictObject({
+    mode: z.literal("summarize"),
+    model: TrimmedNonEmptyStringSchema,
+    timeoutSeconds: PositiveIntSchema,
+  }),
+]);
+
+export type PromptAddToContext = z.infer<typeof PromptAddToContextSchema>;
+
+export const CommandAddToContextSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("none"),
+  }),
+  z.strictObject({
+    mode: z.literal("basic"),
+  }),
+  z.strictObject({
+    mode: z.literal("full"),
+    maxOutputChars: PositiveIntSchema,
+  }),
+]);
+
+export type CommandAddToContext = z.infer<typeof CommandAddToContextSchema>;
+
+export const ContinueActionSchema = z.strictObject({
+  action: z.literal("continue"),
+});
+
+export type ContinueAction = z.infer<typeof ContinueActionSchema>;
+
+export const StopActionSchema = z.strictObject({
+  action: z.literal("stop"),
+  outcome: z.enum(["success", "fail"]),
+});
+
+export type StopAction = z.infer<typeof StopActionSchema>;
+
+export const RetryActionSchema = z.strictObject({
+  action: z.literal("retry"),
+  maxRetries: PositiveIntSchema,
+});
+
+export type RetryAction = z.infer<typeof RetryActionSchema>;
+
+export const JumpActionSchema = z.strictObject({
+  action: z.literal("jump"),
+  target: TrimmedNonEmptyStringSchema,
+  maxJumps: PositiveIntSchema,
+});
+
+export type JumpAction = z.infer<typeof JumpActionSchema>;
+
+export const OnSuccessThenSchema = z.discriminatedUnion("action", [
+  ContinueActionSchema,
+  StopActionSchema,
+  JumpActionSchema,
+]);
+
+export type OnSuccessThen = z.infer<typeof OnSuccessThenSchema>;
+
+export const OnFailThenSchema = z.discriminatedUnion("action", [
+  ContinueActionSchema,
+  StopActionSchema,
+  JumpActionSchema,
+  RetryActionSchema,
+]);
+
+export type OnFailThen = z.infer<typeof OnFailThenSchema>;
+
+const createPromptOutcomeHandlerSchema = <TThen extends z.ZodType>(
+  thenSchema: TThen
+) =>
+  z.strictObject({
+    action: z.literal("prompt"),
+    model: TrimmedNonEmptyStringSchema,
+    permissions: PromptPermissionsSchema,
+    timeoutSeconds: PositiveIntSchema,
+    prompt: PromptSourceSchema,
+    maxOutputChars: PositiveIntSchema,
+    // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+    then: thenSchema,
+  });
+
+const createCommandOutcomeHandlerSchema = <TThen extends z.ZodType>(
+  thenSchema: TThen
+) =>
+  z.strictObject({
+    action: z.literal("command"),
+    command: NonBlankStringSchema,
+    timeoutSeconds: PositiveIntSchema,
+    // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+    then: thenSchema,
+  });
+
+export const OnSuccessPromptHandlerSchema =
+  createPromptOutcomeHandlerSchema(OnSuccessThenSchema);
+
+export const OnSuccessCommandHandlerSchema =
+  createCommandOutcomeHandlerSchema(OnSuccessThenSchema);
+
+export const OnSuccessHandlerSchema = z.discriminatedUnion("action", [
+  ContinueActionSchema,
+  StopActionSchema,
+  JumpActionSchema,
+  OnSuccessPromptHandlerSchema,
+  OnSuccessCommandHandlerSchema,
+]);
+
+export type OnSuccessHandler = z.infer<typeof OnSuccessHandlerSchema>;
+
+export const OnFailPromptHandlerSchema =
+  createPromptOutcomeHandlerSchema(OnFailThenSchema);
+
+export const OnFailCommandHandlerSchema =
+  createCommandOutcomeHandlerSchema(OnFailThenSchema);
+
+export const OnFailHandlerSchema = z.discriminatedUnion("action", [
+  RetryActionSchema,
+  StopActionSchema,
+  JumpActionSchema,
+  OnFailPromptHandlerSchema,
+  OnFailCommandHandlerSchema,
+]);
+
+export type OnFailHandler = z.infer<typeof OnFailHandlerSchema>;
+
+export const CommandStepSchema = z.strictObject({
+  name: TrimmedNonEmptyStringSchema,
+  type: z.literal("command"),
+  command: NonBlankStringSchema,
+  timeoutSeconds: PositiveIntSchema,
+  addToContext: CommandAddToContextSchema,
+  onSuccess: OnSuccessHandlerSchema,
+  onFail: OnFailHandlerSchema,
+});
+
+export type CommandStep = z.infer<typeof CommandStepSchema>;
+
+const PromptStepBaseFields = {
+  name: TrimmedNonEmptyStringSchema,
+  type: z.literal("prompt"),
+  model: TrimmedNonEmptyStringSchema,
+  permissions: PromptPermissionsSchema,
+  timeoutSeconds: PositiveIntSchema,
+  prompt: PromptSourceSchema,
+};
+
+export const IsolatedPromptStepSchema = z.strictObject({
+  ...PromptStepBaseFields,
+  addToContext: PromptAddToContextSchema,
+});
+
+export type IsolatedPromptStep = z.infer<typeof IsolatedPromptStepSchema>;
+
+export const SharedPromptStepSchema = z.strictObject(PromptStepBaseFields);
+
+export type SharedPromptStep = z.infer<typeof SharedPromptStepSchema>;
+
+export const IsolatedStepSchema = z.discriminatedUnion("type", [
+  IsolatedPromptStepSchema,
+  CommandStepSchema,
+]);
+
+export type IsolatedStep = z.infer<typeof IsolatedStepSchema>;
+
+export const SharedStepSchema = z.discriminatedUnion("type", [
+  SharedPromptStepSchema,
+  CommandStepSchema,
+]);
+
+export type SharedStep = z.infer<typeof SharedStepSchema>;
+
+export const IsolatedPipelineSchema = z.strictObject({
+  conversation: z.literal("isolated"),
+  steps: z
+    .array(IsolatedStepSchema)
+    .min(1, "Pipeline must contain at least one step."),
+});
+
+export type IsolatedPipeline = z.infer<typeof IsolatedPipelineSchema>;
+
+export const SharedPipelineSchema = z.strictObject({
+  conversation: z.literal("shared"),
+  steps: z
+    .array(SharedStepSchema)
+    .min(1, "Pipeline must contain at least one step."),
+});
+
+export type SharedPipeline = z.infer<typeof SharedPipelineSchema>;
+
+export const PipelineSchema = z.discriminatedUnion("conversation", [
+  IsolatedPipelineSchema,
+  SharedPipelineSchema,
+]);
+
+export type Pipeline = z.infer<typeof PipelineSchema>;
+
+const NonEmptyLabelsArraySchema = z
+  .array(TrimmedNonEmptyStringSchema)
+  .min(1, "Must include at least one label.");
+
+export const IncludeLabelsFilterSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("all"),
+  }),
+  z.strictObject({
+    mode: z.literal("match-all"),
+    labels: NonEmptyLabelsArraySchema,
+  }),
+  z.strictObject({
+    mode: z.literal("match-any"),
+    labels: NonEmptyLabelsArraySchema,
+  }),
+]);
+
+export type IncludeLabelsFilter = z.infer<typeof IncludeLabelsFilterSchema>;
+
+export const ExcludeLabelsFilterSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("none"),
+  }),
+  z.strictObject({
+    mode: z.literal("any"),
+    labels: NonEmptyLabelsArraySchema,
+  }),
+]);
+
+export type ExcludeLabelsFilter = z.infer<typeof ExcludeLabelsFilterSchema>;
+
+export const ExcludeIssueTypesFilterSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("none"),
+  }),
+  z.strictObject({
+    mode: z.literal("any"),
+    types: z
+      .array(TrimmedNonEmptyStringSchema)
+      .min(1, "Must include at least one issue type."),
+  }),
+]);
+
+export type ExcludeIssueTypesFilter = z.infer<
+  typeof ExcludeIssueTypesFilterSchema
+>;
+
+export const FlowFilterSchema = z.strictObject({
+  includeLabels: IncludeLabelsFilterSchema,
+  excludeLabels: ExcludeLabelsFilterSchema,
+  skipParentIssues: z.boolean(),
+  excludeIssueTypes: ExcludeIssueTypesFilterSchema,
+});
+
+export type FlowFilter = z.infer<typeof FlowFilterSchema>;
+
+export const PipelinesRecordSchema = z
+  .record(TrimmedNonEmptyStringSchema, PipelineSchema)
+  .refine((pipelines) => Object.keys(pipelines).length > 0, {
+    message: "At least one pipeline must be declared in `pipelines`.",
+  });
+
+export const HopperConfigSchema = z.strictObject({
+  $schema: TrimmedNonEmptyStringSchema.optional(),
+  version: z.literal(HOPPER_CONFIG_VERSION),
+  defaultPipeline: TrimmedNonEmptyStringSchema,
+  flow: FlowFilterSchema,
+  pipelines: PipelinesRecordSchema,
+});
+
+export type HopperConfig = z.infer<typeof HopperConfigSchema>;
