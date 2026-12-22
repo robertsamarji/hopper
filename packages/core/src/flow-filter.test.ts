@@ -1,0 +1,218 @@
+import { describe, expect, test } from "bun:test";
+
+import { evaluateFlowFilter } from "./flow-filter.ts";
+import type { FlowFilterIssueInput } from "./flow-filter.ts";
+import type { FlowFilter } from "./hopper-config-schema.ts";
+
+const createBaseFilter = (overrides: Partial<FlowFilter> = {}): FlowFilter => ({
+  includeLabels: { mode: "all" },
+  excludeLabels: { mode: "none" },
+  skipParentIssues: false,
+  excludeIssueTypes: { mode: "none" },
+  ...overrides,
+});
+
+const createBaseIssue = (
+  overrides: Partial<FlowFilterIssueInput> = {}
+): FlowFilterIssueInput => ({
+  labels: [],
+  issueType: null,
+  subIssuesSummary: { total: 0 },
+  ...overrides,
+});
+
+describe("evaluateFlowFilter", () => {
+  test("includeLabels mode 'all' matches unlabeled and labeled issues", () => {
+    const filter = createBaseFilter({ includeLabels: { mode: "all" } });
+
+    expect(evaluateFlowFilter(createBaseIssue({ labels: [] }), filter)).toEqual(
+      { eligible: true }
+    );
+    expect(
+      evaluateFlowFilter(createBaseIssue({ labels: ["bug", "p1"] }), filter)
+    ).toEqual({ eligible: true });
+  });
+
+  test("includeLabels mode 'match-all' requires every configured label case-insensitively and allows extra labels", () => {
+    const filter = createBaseFilter({
+      includeLabels: {
+        mode: "match-all",
+        labels: ["hopper", "Ready-For-Agent"],
+      },
+    });
+
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({
+          labels: ["HOPPER", "ready-for-agent", "extra-label"],
+        }),
+        filter
+      )
+    ).toEqual({ eligible: true });
+
+    expect(
+      evaluateFlowFilter(createBaseIssue({ labels: ["hopper"] }), filter)
+    ).toEqual({
+      eligible: false,
+      reasons: [
+        {
+          kind: "missing-required-labels",
+          mode: "match-all",
+          missingOrExpected: ["Ready-For-Agent"],
+        },
+      ],
+    });
+  });
+
+  test("includeLabels mode 'match-any' requires at least one configured label case-insensitively", () => {
+    const filter = createBaseFilter({
+      includeLabels: {
+        mode: "match-any",
+        labels: ["bug", "enhancement"],
+      },
+    });
+
+    expect(
+      evaluateFlowFilter(createBaseIssue({ labels: ["ENHANCEMENT"] }), filter)
+    ).toEqual({ eligible: true });
+
+    expect(
+      evaluateFlowFilter(createBaseIssue({ labels: ["docs"] }), filter)
+    ).toEqual({
+      eligible: false,
+      reasons: [
+        {
+          kind: "missing-required-labels",
+          mode: "match-any",
+          missingOrExpected: ["bug", "enhancement"],
+        },
+      ],
+    });
+  });
+
+  test("excludeLabels takes precedence over includeLabels and matches case-insensitively", () => {
+    const filter = createBaseFilter({
+      includeLabels: { mode: "match-all", labels: ["hopper"] },
+      excludeLabels: { mode: "any", labels: ["needs-updating", "blocked"] },
+    });
+
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ labels: ["hopper", "Needs-Updating", "BLOCKED"] }),
+        filter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [
+        {
+          kind: "excluded-label",
+          matchedLabels: ["Needs-Updating", "BLOCKED"],
+        },
+      ],
+    });
+
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ labels: ["hopper", "ready-for-agent"] }),
+        filter
+      )
+    ).toEqual({ eligible: true });
+  });
+
+  test("skipParentIssues excludes issues with subIssuesSummary.total > 0 while keeping child sub-issues eligible", () => {
+    const skipFilter = createBaseFilter({ skipParentIssues: true });
+    const allowFilter = createBaseFilter({ skipParentIssues: false });
+
+    // Parent issue with 2 sub-issues (e.g. both closed — total still > 0)
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ subIssuesSummary: { total: 2 } }),
+        skipFilter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [{ kind: "parent-issue", subIssueCount: 2 }],
+    });
+
+    // Child sub-issue (no sub-issues of its own) remains eligible
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ subIssuesSummary: { total: 0 } }),
+        skipFilter
+      )
+    ).toEqual({ eligible: true });
+
+    // skipParentIssues: false allows parent issues
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ subIssuesSummary: { total: 3 } }),
+        allowFilter
+      )
+    ).toEqual({ eligible: true });
+  });
+
+  test("excludeIssueTypes excludes matching types case-insensitively and never excludes untyped issues", () => {
+    const filter = createBaseFilter({
+      excludeIssueTypes: { mode: "any", types: ["Epic", "Feature"] },
+    });
+
+    expect(
+      evaluateFlowFilter(createBaseIssue({ issueType: "epic" }), filter)
+    ).toEqual({
+      eligible: false,
+      reasons: [{ kind: "excluded-issue-type", issueType: "epic" }],
+    });
+
+    expect(
+      evaluateFlowFilter(createBaseIssue({ issueType: "Bug" }), filter)
+    ).toEqual({ eligible: true });
+
+    expect(
+      evaluateFlowFilter(createBaseIssue({ issueType: null }), filter)
+    ).toEqual({ eligible: true });
+  });
+
+  test("aggregates every applicable exclusion reason across all four rules", () => {
+    const filter: FlowFilter = {
+      includeLabels: {
+        mode: "match-all",
+        labels: ["hopper", "ready-for-agent"],
+      },
+      excludeLabels: { mode: "any", labels: ["wontfix"] },
+      skipParentIssues: true,
+      excludeIssueTypes: { mode: "any", types: ["Epic"] },
+    };
+
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({
+          labels: ["hopper", "WontFix"],
+          issueType: "EPIC",
+          subIssuesSummary: { total: 1 },
+        }),
+        filter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [
+        {
+          kind: "missing-required-labels",
+          mode: "match-all",
+          missingOrExpected: ["ready-for-agent"],
+        },
+        {
+          kind: "excluded-label",
+          matchedLabels: ["WontFix"],
+        },
+        {
+          kind: "parent-issue",
+          subIssueCount: 1,
+        },
+        {
+          kind: "excluded-issue-type",
+          issueType: "EPIC",
+        },
+      ],
+    });
+  });
+});

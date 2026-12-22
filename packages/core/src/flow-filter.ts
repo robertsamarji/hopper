@@ -1,0 +1,206 @@
+import type { FlowFilter } from "./hopper-config-schema.ts";
+
+export interface FlowFilterIssueInput {
+  labels: readonly string[];
+  issueType: string | null;
+  subIssuesSummary: {
+    readonly total: number;
+  };
+}
+
+export interface OpenRepositoryIssue extends FlowFilterIssueInput {
+  number: number;
+  title: string;
+  url: string;
+  labels: string[];
+  subIssuesSummary: {
+    total: number;
+  };
+}
+
+export type FlowFilterExclusionReason =
+  | {
+      kind: "missing-required-labels";
+      mode: "match-all" | "match-any";
+      missingOrExpected: string[];
+    }
+  | {
+      kind: "excluded-label";
+      matchedLabels: string[];
+    }
+  | {
+      kind: "parent-issue";
+      subIssueCount: number;
+    }
+  | {
+      kind: "excluded-issue-type";
+      issueType: string;
+    };
+
+export type FlowFilterEvaluation =
+  | { eligible: true }
+  | {
+      eligible: false;
+      reasons: [FlowFilterExclusionReason, ...FlowFilterExclusionReason[]];
+    };
+
+const normalizeCaseInsensitive = (value: string): string => value.toLowerCase();
+
+const evaluateIncludeLabels = (
+  issueLabelSet: ReadonlySet<string>,
+  includeLabels: FlowFilter["includeLabels"]
+): FlowFilterExclusionReason | null => {
+  if (includeLabels.mode === "all") {
+    return null;
+  }
+
+  if (includeLabels.mode === "match-all") {
+    const missing = includeLabels.labels.filter(
+      (label) => !issueLabelSet.has(normalizeCaseInsensitive(label))
+    );
+
+    if (missing.length === 0) {
+      return null;
+    }
+
+    return {
+      kind: "missing-required-labels",
+      mode: "match-all",
+      missingOrExpected: missing,
+    };
+  }
+
+  const hasAny = includeLabels.labels.some((label) =>
+    issueLabelSet.has(normalizeCaseInsensitive(label))
+  );
+
+  if (hasAny) {
+    return null;
+  }
+
+  return {
+    kind: "missing-required-labels",
+    mode: "match-any",
+    missingOrExpected: [...includeLabels.labels],
+  };
+};
+
+const evaluateExcludeLabels = (
+  issueLabels: readonly string[],
+  excludeLabels: FlowFilter["excludeLabels"]
+): FlowFilterExclusionReason | null => {
+  if (excludeLabels.mode === "none") {
+    return null;
+  }
+
+  const excludedSet = new Set(
+    excludeLabels.labels.map(normalizeCaseInsensitive)
+  );
+
+  const matchedLabels = issueLabels.filter((label) =>
+    excludedSet.has(normalizeCaseInsensitive(label))
+  );
+
+  if (matchedLabels.length === 0) {
+    return null;
+  }
+
+  return {
+    kind: "excluded-label",
+    matchedLabels,
+  };
+};
+
+const evaluateSkipParentIssues = (
+  subIssuesTotal: number,
+  skipParentIssues: boolean
+): FlowFilterExclusionReason | null => {
+  if (!skipParentIssues || subIssuesTotal <= 0) {
+    return null;
+  }
+
+  return {
+    kind: "parent-issue",
+    subIssueCount: subIssuesTotal,
+  };
+};
+
+const evaluateExcludeIssueTypes = (
+  issueType: string | null,
+  excludeIssueTypes: FlowFilter["excludeIssueTypes"]
+): FlowFilterExclusionReason | null => {
+  if (excludeIssueTypes.mode === "none" || issueType === null) {
+    return null;
+  }
+
+  const normalizedType = normalizeCaseInsensitive(issueType);
+
+  const isExcluded = excludeIssueTypes.types.some(
+    (configuredType) =>
+      normalizeCaseInsensitive(configuredType) === normalizedType
+  );
+
+  if (!isExcluded) {
+    return null;
+  }
+
+  return {
+    kind: "excluded-issue-type",
+    issueType,
+  };
+};
+
+export const evaluateFlowFilter = (
+  issue: FlowFilterIssueInput,
+  filter: FlowFilter
+): FlowFilterEvaluation => {
+  const issueLabelSet = new Set(issue.labels.map(normalizeCaseInsensitive));
+  const reasons: FlowFilterExclusionReason[] = [];
+
+  const includeReason = evaluateIncludeLabels(
+    issueLabelSet,
+    filter.includeLabels
+  );
+
+  if (includeReason !== null) {
+    reasons.push(includeReason);
+  }
+
+  const excludeLabelReason = evaluateExcludeLabels(
+    issue.labels,
+    filter.excludeLabels
+  );
+
+  if (excludeLabelReason !== null) {
+    reasons.push(excludeLabelReason);
+  }
+
+  const parentReason = evaluateSkipParentIssues(
+    issue.subIssuesSummary.total,
+    filter.skipParentIssues
+  );
+
+  if (parentReason !== null) {
+    reasons.push(parentReason);
+  }
+
+  const issueTypeReason = evaluateExcludeIssueTypes(
+    issue.issueType,
+    filter.excludeIssueTypes
+  );
+
+  if (issueTypeReason !== null) {
+    reasons.push(issueTypeReason);
+  }
+
+  const [firstReason, ...restReasons] = reasons;
+
+  if (firstReason === undefined) {
+    return { eligible: true };
+  }
+
+  return {
+    eligible: false,
+    reasons: [firstReason, ...restReasons],
+  };
+};
