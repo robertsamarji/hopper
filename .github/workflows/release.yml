@@ -37,6 +37,7 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: [verify-version]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
@@ -126,7 +127,10 @@ jobs:
             "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH"
 
-          for target in darwin-arm64 darwin-x64; do
+          TARGETS=(darwin-arm64 darwin-x64)
+          SUBMISSION_IDS=()
+
+          for target in "${TARGETS[@]}"; do
             BIN="release-stage/${target}/hopper"
             ZIP="${RUNNER_TEMP}/hopper-${target}.zip"
 
@@ -142,16 +146,41 @@ jobs:
 
             ditto -c -k --sequesterRsrc --keepParent "$BIN" "$ZIP"
 
-            NOTARY_RESULT="$(xcrun notarytool submit "$ZIP" \
+            SUBMIT_RESULT="$(xcrun notarytool submit "$ZIP" \
               --key "$NOTARY_KEY_PATH" \
               --key-id "$APPLE_NOTARY_KEY_ID" \
               --issuer "$APPLE_NOTARY_ISSUER_ID" \
-              --output-format json \
-              --wait)"
-            echo "$NOTARY_RESULT"
-            NOTARY_STATUS="$(printf '%s' "$NOTARY_RESULT" | jq -r '.status // empty')"
-            if [ "$NOTARY_STATUS" != "Accepted" ]; then
-              echo "Apple notarization failed for ${target} (status: ${NOTARY_STATUS:-unknown})." >&2
+              --no-wait \
+              --output-format json)"
+            echo "$SUBMIT_RESULT"
+            SUBMISSION_ID="$(printf '%s' "$SUBMIT_RESULT" | jq -r '.id // empty')"
+            if [ -z "$SUBMISSION_ID" ]; then
+              echo "Apple notarization submission failed for ${target} (no submission ID returned)." >&2
+              exit 1
+            fi
+            echo "Submitted ${target} for notarization (id: ${SUBMISSION_ID})"
+            SUBMISSION_IDS+=("$SUBMISSION_ID")
+          done
+
+          for idx in "${!TARGETS[@]}"; do
+            target="${TARGETS[$idx]}"
+            SUBMISSION_ID="${SUBMISSION_IDS[$idx]}"
+            echo "Waiting for notarization of ${target} (id: ${SUBMISSION_ID})..."
+            WAIT_EXIT=0
+            WAIT_RESULT="$(xcrun notarytool wait "$SUBMISSION_ID" \
+              --key "$NOTARY_KEY_PATH" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --timeout 15m \
+              --output-format json)" || WAIT_EXIT=$?
+            echo "$WAIT_RESULT"
+            NOTARY_STATUS="$(printf '%s' "$WAIT_RESULT" | jq -r '.status // empty' 2>/dev/null || true)"
+            if [ "$WAIT_EXIT" -ne 0 ] || [ "$NOTARY_STATUS" != "Accepted" ]; then
+              echo "Apple notarization failed for ${target} (id: ${SUBMISSION_ID}, exit: ${WAIT_EXIT}, status: ${NOTARY_STATUS:-unknown})." >&2
+              xcrun notarytool log "$SUBMISSION_ID" \
+                --key "$NOTARY_KEY_PATH" \
+                --key-id "$APPLE_NOTARY_KEY_ID" \
+                --issuer "$APPLE_NOTARY_ISSUER_ID" >&2 || true
               exit 1
             fi
           done
