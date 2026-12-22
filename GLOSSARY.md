@@ -16,8 +16,12 @@ _Avoid_: Installation, init
 The user-level store where **Setup** persists Hopper secrets across projects.
 _Avoid_: Config file, env file
 
+**Hopper Config**:
+A project's configuration file declaring its **Pipelines**, default **Pipeline**, and issue-filtering rules.
+_Avoid_: Settings, manifest, credentials store
+
 **Pipeline**:
-A named ordered sequence of **Steps** that a project declares for working GitHub issues.
+A named ordered sequence of **Steps** that a project declares in its **Hopper Config** for working GitHub issues.
 _Avoid_: Workflow, script
 
 **Step**:
