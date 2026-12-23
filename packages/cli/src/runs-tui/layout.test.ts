@@ -1,0 +1,189 @@
+import { describe, expect, test } from "bun:test";
+
+import type { ParsedRunsListQuery, ResolvedRunsScope } from "@hopper/core";
+
+import {
+  computeRunsTableColumns,
+  formatActiveFiltersSummary,
+  formatRunDuration,
+  formatScopeLabel,
+  formatShortLocalTimestamp,
+  statusGlyph,
+  wrapTextLines,
+} from "./layout.ts";
+
+describe("computeRunsTableColumns", () => {
+  test("renders all 7 columns at >= 80 columns and fits within content width", () => {
+    for (const width of [120, 100, 80]) {
+      const cols = computeRunsTableColumns(width);
+
+      expect(cols.showStarted).toBe(true);
+      expect(cols.showDuration).toBe(true);
+      expect(cols.showPipeline).toBe(true);
+      expect(cols.repo).toBeGreaterThanOrEqual(12);
+      expect(cols.issue).toBeGreaterThanOrEqual(5);
+      expect(cols.title).toBeGreaterThanOrEqual(8);
+      expect(cols.pipeline).toBeGreaterThanOrEqual(8);
+      expect(cols.totalWidth).toBeLessThanOrEqual(width);
+    }
+  });
+
+  test("shrinks REPO, PIPELINE, and TITLE gracefully between 120 and 80 cols", () => {
+    const wide = computeRunsTableColumns(120);
+    const compact = computeRunsTableColumns(80);
+
+    expect(compact.repo).toBeLessThan(wide.repo);
+    expect(compact.pipeline).toBeLessThan(wide.pipeline);
+    expect(compact.title).toBeLessThan(wide.title);
+  });
+
+  test("keeps STARTED at terminal widths 72-75 even when inner content width is 68-71", () => {
+    for (const terminalWidth of [72, 73, 74, 75]) {
+      const innerWidth = terminalWidth - 4;
+      const cols = computeRunsTableColumns(innerWidth, terminalWidth);
+
+      expect(cols.showStarted).toBe(true);
+      expect(cols.showDuration).toBe(true);
+      expect(cols.totalWidth).toBeLessThanOrEqual(innerWidth);
+    }
+  });
+
+  test("drops STARTED below 72 columns while preserving ST, REPO, ISSUE, TITLE, and DUR", () => {
+    const cols = computeRunsTableColumns(71);
+
+    expect(cols.showStarted).toBe(false);
+    expect(cols.showDuration).toBe(true);
+    expect(cols.repo).toBeGreaterThanOrEqual(10);
+    expect(cols.issue).toBeGreaterThanOrEqual(5);
+    expect(cols.title).toBeGreaterThanOrEqual(8);
+    expect(cols.totalWidth).toBeLessThanOrEqual(71);
+  });
+
+  test("drops STARTED then DUR on narrower terminals while preserving ST, REPO, ISSUE, and TITLE", () => {
+    const cols = computeRunsTableColumns(58);
+
+    expect(cols.showStarted).toBe(false);
+    expect(cols.showDuration).toBe(false);
+    expect(cols.repo).toBeGreaterThanOrEqual(10);
+    expect(cols.issue).toBeGreaterThanOrEqual(5);
+    expect(cols.title).toBeGreaterThanOrEqual(8);
+    expect(cols.totalWidth).toBeLessThanOrEqual(58);
+  });
+
+  test("still preserves ST, REPO, ISSUE, and TITLE on ultra-narrow terminals", () => {
+    const cols = computeRunsTableColumns(42);
+
+    expect(cols.showStarted).toBe(false);
+    expect(cols.showDuration).toBe(false);
+    expect(cols.repo).toBeGreaterThanOrEqual(8);
+    expect(cols.issue).toBeGreaterThanOrEqual(5);
+    expect(cols.title).toBeGreaterThanOrEqual(6);
+    expect(cols.totalWidth).toBeLessThanOrEqual(42);
+  });
+});
+
+describe("wrapTextLines", () => {
+  test("preserves short lines and empty lines", () => {
+    expect(wrapTextLines("hello\n\nworld", 20)).toEqual(["hello", "", "world"]);
+  });
+
+  test("soft-wraps long lines at word boundaries within maxWidth", () => {
+    const wrapped = wrapTextLines(
+      "The quick brown fox jumps over the lazy dog",
+      15
+    );
+
+    expect(wrapped).toEqual([
+      "The quick brown",
+      "fox jumps over",
+      "the lazy dog",
+    ]);
+
+    for (const line of wrapped) {
+      expect(line.length).toBeLessThanOrEqual(15);
+    }
+  });
+
+  test("hard-wraps tokens longer than maxWidth without dropping characters", () => {
+    const token = "abcdefghijklmnopqrstuvwxyz";
+    const wrapped = wrapTextLines(token, 10);
+
+    expect(wrapped).toEqual(["abcdefghij", "klmnopqrst", "uvwxyz"]);
+  });
+});
+
+describe("statusGlyph, formatRunDuration, formatShortLocalTimestamp", () => {
+  test("maps all four run statuses to expected glyphs", () => {
+    expect(statusGlyph("succeeded")).toBe("✓");
+    expect(statusGlyph("failed")).toBe("✗");
+    expect(statusGlyph("interrupted")).toBe("⊘");
+    expect(statusGlyph("running")).toBe("●");
+  });
+
+  test("formats durations as 45s, 2m08s, or running", () => {
+    expect(formatRunDuration(null)).toBe("running");
+    expect(formatRunDuration(45_000)).toBe("45s");
+    expect(formatRunDuration(128_000)).toBe("2m08s");
+  });
+
+  test("formats timestamps in local MM-DD HH:MM format", () => {
+    const localDate = new Date(2026, 11, 23, 9, 7, 0);
+    const formatted = formatShortLocalTimestamp(localDate.toISOString());
+
+    expect(formatted).toBe("12-23 09:07");
+  });
+});
+
+describe("formatScopeLabel and formatActiveFiltersSummary", () => {
+  test("formats scope labels for all scope modes", () => {
+    const currentRepo: ResolvedRunsScope = {
+      mode: "current-repo",
+      repo: "Acme/Hopper",
+      repoKey: "acme/hopper",
+    };
+
+    const explicitRepo: ResolvedRunsScope = {
+      mode: "repo",
+      repo: "Other/Repo",
+      repoKey: "other/repo",
+    };
+
+    const allScope: ResolvedRunsScope = { mode: "all" };
+
+    const fallbackScope: ResolvedRunsScope = {
+      mode: "all-fallback",
+      fallbackNotice: "Not inside a GitHub git repository",
+    };
+
+    expect(formatScopeLabel(currentRepo)).toBe("repo: Acme/Hopper");
+    expect(formatScopeLabel(explicitRepo)).toBe("repo: Other/Repo");
+    expect(formatScopeLabel(allScope)).toBe("all repos (--all)");
+    expect(formatScopeLabel(fallbackScope)).toBe(
+      "all repos (not in a GitHub repo — showing all repositories)"
+    );
+  });
+
+  test("formats active CLI filters cleanly", () => {
+    const query: ParsedRunsListQuery = {
+      scope: { mode: "default" },
+      status: "failed",
+      issueNumber: 42,
+      pipelineName: "implement",
+      limit: 20,
+    };
+
+    expect(formatActiveFiltersSummary(query)).toBe(
+      "status=failed · issue=#42 · pipeline=implement · limit=20"
+    );
+
+    const emptyQuery: ParsedRunsListQuery = {
+      scope: { mode: "default" },
+      status: null,
+      issueNumber: null,
+      pipelineName: null,
+      limit: null,
+    };
+
+    expect(formatActiveFiltersSummary(emptyQuery)).toBe("");
+  });
+});
