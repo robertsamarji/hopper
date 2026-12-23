@@ -28,6 +28,24 @@ export interface LinkedAbortController {
   dispose: () => void;
 }
 
+export type TerminationSignal = "SIGINT" | "SIGTERM";
+
+export interface SignalEventTarget {
+  on: (event: TerminationSignal, listener: () => void) => void;
+  off: (event: TerminationSignal, listener: () => void) => void;
+}
+
+export interface TwoStageSignalControllerOptions {
+  target?: SignalEventTarget;
+}
+
+export interface TwoStageSignalController {
+  readonly signal: AbortSignal;
+  readonly forceKillSignal: AbortSignal;
+  readonly terminationSignal: TerminationSignal | null;
+  dispose: () => void;
+}
+
 export const isStandaloneBinary = (bunMain: string = Bun.main): boolean =>
   bunMain.startsWith(BUNFS_PREFIX);
 
@@ -93,6 +111,63 @@ export const createLinkedAbortController = (
     dispose: () => {
       process.off("SIGINT", onAbort);
       externalSignal?.removeEventListener("abort", onAbort);
+    },
+  };
+};
+
+export const createTwoStageSignalController = (
+  options: TwoStageSignalControllerOptions = {}
+): TwoStageSignalController => {
+  const target: SignalEventTarget = options.target ?? process;
+  const controller = new AbortController();
+  const forceKillController = new AbortController();
+
+  let terminationSignal: TerminationSignal | null = null;
+  let sigintCount = 0;
+  let disposed = false;
+
+  const onSigint = (): void => {
+    sigintCount += 1;
+    terminationSignal ??= "SIGINT";
+
+    if (!controller.signal.aborted) {
+      controller.abort("SIGINT");
+    }
+
+    if (sigintCount >= 2 && !forceKillController.signal.aborted) {
+      forceKillController.abort("SIGINT");
+    }
+  };
+
+  const onSigterm = (): void => {
+    terminationSignal ??= "SIGTERM";
+
+    if (!controller.signal.aborted) {
+      controller.abort("SIGTERM");
+    }
+  };
+
+  target.on("SIGINT", onSigint);
+  target.on("SIGTERM", onSigterm);
+
+  return {
+    get signal(): AbortSignal {
+      return controller.signal;
+    },
+    get forceKillSignal(): AbortSignal {
+      return forceKillController.signal;
+    },
+    get terminationSignal(): TerminationSignal | null {
+      return terminationSignal;
+    },
+    dispose: () => {
+      if (disposed) {
+        return;
+      }
+
+      disposed = true;
+      target.off("SIGINT", onSigint);
+      target.off("SIGTERM", onSigterm);
     },
   };
 };

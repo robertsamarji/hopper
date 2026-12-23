@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { CommandExecutionResult } from "./command-runner.ts";
+import { createSecretRedactor } from "./redaction.ts";
 import {
   assemblePromptStdinPayload,
   createCommandRunContextEntry,
@@ -293,5 +294,47 @@ describe("run-context", () => {
 
     expect(promptOnlyPayload).toBe("Continue working on #46.");
     expect(promptOnlyPayload).not.toContain("<hopper-run-context>");
+  });
+
+  it("applies injected SecretRedactor to prompt summaries and command context fields", () => {
+    const customSecret = "context_secret_token_98765";
+    const redactor = createSecretRedactor({ literals: [customSecret] });
+
+    const promptEntry = createPromptRunContextEntry({
+      stepName: "Plan",
+      visit: 1,
+      summary: `  Used ${customSecret}  `,
+      redactor,
+    });
+
+    expect(promptEntry.summary).toBe("Used [REDACTED]");
+
+    const commandEntry = createCommandRunContextEntry({
+      stepName: "Check",
+      visit: 1,
+      attempts: 1,
+      addToContext: { mode: "full", maxOutputChars: 1000 },
+      redactor,
+      result: {
+        ok: false,
+        status: "error",
+        command: `curl -H "X-Key: ${customSecret}"`,
+        errorMessage: `failed with ${customSecret}`,
+        stdout: `out ${customSecret}`,
+        stderr: `err ${customSecret}`,
+      },
+    });
+
+    expect(commandEntry).toEqual({
+      type: "command",
+      mode: "full",
+      stepName: "Check",
+      visit: 1,
+      command: 'curl -H "X-Key: [REDACTED]"',
+      attempts: 1,
+      outcome: { status: "error", errorMessage: "failed with [REDACTED]" },
+      stdout: "out [REDACTED]",
+      stderr: "err [REDACTED]",
+    });
   });
 });

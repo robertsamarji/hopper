@@ -71,6 +71,27 @@ export const createSecretRedactor = (
   };
 };
 
+export const createFallbackSecretRedactor = (
+  auth: ResolvedGitHubAuth,
+  env: NodeJS.ProcessEnv = process.env
+): SecretRedactor => {
+  const literals: string[] = [];
+
+  if (auth.kind === "token") {
+    literals.push(auth.token);
+  }
+
+  for (const key of GITHUB_SECRET_ENV_KEYS) {
+    const value = env[key];
+
+    if (value !== undefined) {
+      literals.push(value);
+    }
+  }
+
+  return createSecretRedactor({ literals });
+};
+
 const collectCredentialsStoreLiterals = (store: CredentialsStore): string[] => {
   const collected: string[] = [];
 

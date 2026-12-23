@@ -1,7 +1,12 @@
-import { spawn } from "node:child_process";
-
-import { buildGitHubChildEnv, redactSensitiveTokens } from "./github-auth.ts";
+import { buildGitHubChildEnv } from "./github-auth.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import {
+  DEFAULT_CANCEL_GRACE_PERIOD_MS,
+  isAnySignalAborted,
+  runDetachedProcess,
+} from "./process-group.ts";
+import { createFallbackSecretRedactor } from "./redaction.ts";
+import type { SecretRedactor } from "./redaction.ts";
 
 export const DEFAULT_COMMAND_KILL_GRACE_PERIOD_MS = 1000;
 
@@ -10,6 +15,9 @@ export interface ShellCommandProcessOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   killGracePeriodMs: number;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  cancelGracePeriodMs?: number;
 }
 
 export type ShellCommandProcessResult =
@@ -27,6 +35,11 @@ export type ShellCommandProcessResult =
     }
   | {
       status: "timed_out";
+      stdout: string;
+      stderr: string;
+    }
+  | {
+      status: "interrupted";
       stdout: string;
       stderr: string;
     }
@@ -49,6 +62,10 @@ export interface RunShellCommandOptions {
   timeoutSeconds: number;
   env?: NodeJS.ProcessEnv;
   killGracePeriodMs?: number;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  cancelGracePeriodMs?: number;
+  redactor?: SecretRedactor;
   runProcess?: ShellCommandProcessRunner;
 }
 
@@ -80,6 +97,13 @@ export type CommandExecutionResult =
     }
   | {
       ok: false;
+      status: "interrupted";
+      command: string;
+      stdout: string;
+      stderr: string;
+    }
+  | {
+      ok: false;
       status: "error";
       command: string;
       errorMessage: string;
@@ -87,219 +111,71 @@ export type CommandExecutionResult =
       stderr: string;
     };
 
-const getKnownToken = (auth: ResolvedGitHubAuth): string | undefined =>
-  auth.kind === "token" ? auth.token : undefined;
-
-const isProcessGroupAlive = (pid: number): boolean => {
-  try {
-    process.kill(-pid, 0);
-
-    return true;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM";
-  }
-};
-
-const killProcessGroup = (pid: number, signal: NodeJS.Signals): void => {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-      return;
-    }
-
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Process already exited.
-    }
-  }
-};
-
 export const defaultShellCommandProcessRunner: ShellCommandProcessRunner =
   async (
     command,
-    { cwd, env, timeoutMs, killGracePeriodMs }
-  ): Promise<ShellCommandProcessResult> => {
-    const { promise, resolve } =
-      Promise.withResolvers<ShellCommandProcessResult>();
-
-    const child = spawn("/bin/sh", ["-c", command], {
+    {
       cwd,
       env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      timeoutMs,
+      killGracePeriodMs,
+      signal,
+      forceKillSignal,
+      cancelGracePeriodMs,
+    }
+  ): Promise<ShellCommandProcessResult> => {
+    const result = await runDetachedProcess({
+      command: "/bin/sh",
+      args: ["-c", command],
+      cwd,
+      env,
+      timeoutMs,
+      timeoutGracePeriodMs: killGracePeriodMs,
+      signal,
+      forceKillSignal,
+      cancelGracePeriodMs:
+        cancelGracePeriodMs ?? DEFAULT_CANCEL_GRACE_PERIOD_MS,
     });
 
-    const stdoutChunks: string[] = [];
-    const stderrChunks: string[] = [];
+    if (result.status === "interrupted") {
+      return {
+        status: "interrupted",
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
+    }
 
-    child.stdout.setEncoding("utf-8");
-    child.stderr.setEncoding("utf-8");
-
-    child.stdout.on("data", (chunk: string) => {
-      stdoutChunks.push(chunk);
-    });
-
-    child.stderr.on("data", (chunk: string) => {
-      stderrChunks.push(chunk);
-    });
-
-    let settled = false;
-    let timedOut = false;
-    let closedResult: { stdout: string; stderr: string } | null = null;
-    let killTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanupTimers = (): void => {
-      clearTimeout(timeoutTimer);
-
-      if (killTimer !== null) {
-        clearTimeout(killTimer);
-        killTimer = null;
-      }
-    };
-
-    const finish = (result: ShellCommandProcessResult): void => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      cleanupTimers();
-      resolve(result);
-    };
-
-    const timeoutTimer = setTimeout(() => {
-      if (settled) {
-        return;
-      }
-
-      timedOut = true;
-
-      if (child.pid !== undefined) {
-        const pgid = child.pid;
-        killProcessGroup(pgid, "SIGTERM");
-
-        killTimer = setTimeout(() => {
-          killTimer = null;
-
-          if (settled) {
-            return;
-          }
-
-          killProcessGroup(pgid, "SIGKILL");
-
-          if (closedResult !== null) {
-            finish({
-              status: "timed_out",
-              stdout: closedResult.stdout,
-              stderr: closedResult.stderr,
-            });
-          }
-        }, killGracePeriodMs);
-      }
-    }, timeoutMs);
-
-    child.on("error", (error: Error) => {
-      finish({
-        status: "error",
-        errorMessage: error.message,
-        stdout: stdoutChunks.join(""),
-        stderr: stderrChunks.join(""),
-      });
-    });
-
-    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
-      const stdout = stdoutChunks.join("");
-      const stderr = stderrChunks.join("");
-
-      if (timedOut) {
-        if (
-          killTimer !== null &&
-          child.pid !== undefined &&
-          isProcessGroupAlive(child.pid)
-        ) {
-          closedResult = { stdout, stderr };
-
-          return;
-        }
-
-        finish({ status: "timed_out", stdout, stderr });
-
-        return;
-      }
-
-      if (signal !== null) {
-        finish({ status: "signaled", signal, stdout, stderr });
-
-        return;
-      }
-
-      if (code !== null) {
-        finish({ status: "exited", exitCode: code, stdout, stderr });
-
-        return;
-      }
-
-      finish({
-        status: "error",
-        errorMessage: "Process closed without an exit code or signal.",
-        stdout,
-        stderr,
-      });
-    });
-
-    return await promise;
+    return result;
   };
 
-export const runShellCommand = async (
-  options: RunShellCommandOptions
-): Promise<CommandExecutionResult> => {
-  const env = buildGitHubChildEnv(options.auth, options.env ?? process.env);
-  const knownToken = getKnownToken(options.auth);
-  const runProcess = options.runProcess ?? defaultShellCommandProcessRunner;
+const mapShellCommandProcessResult = (
+  processResult: ShellCommandProcessResult,
+  options: {
+    redactedCommand: string;
+    timeoutSeconds: number;
+    redactor: SecretRedactor;
+    aborted: boolean;
+  }
+): CommandExecutionResult => {
+  const redactedStdout = options.redactor.redact(processResult.stdout);
+  const redactedStderr = options.redactor.redact(processResult.stderr);
 
-  const killGracePeriodMs =
-    options.killGracePeriodMs ?? DEFAULT_COMMAND_KILL_GRACE_PERIOD_MS;
-
-  let processResult: ShellCommandProcessResult;
-
-  try {
-    processResult = await runProcess(options.command, {
-      cwd: options.cwd,
-      env,
-      timeoutMs: options.timeoutSeconds * 1000,
-      killGracePeriodMs,
-    });
-  } catch (error) {
-    const rawMessage = error instanceof Error ? error.message : String(error);
-
+  if (processResult.status === "interrupted" || options.aborted) {
     return {
       ok: false,
-      status: "error",
-      command: options.command,
-      errorMessage: redactSensitiveTokens(rawMessage, knownToken),
-      stdout: "",
-      stderr: "",
+      status: "interrupted",
+      command: options.redactedCommand,
+      stdout: redactedStdout,
+      stderr: redactedStderr,
     };
   }
-
-  const redactedStdout = redactSensitiveTokens(
-    processResult.stdout,
-    knownToken
-  );
-
-  const redactedStderr = redactSensitiveTokens(
-    processResult.stderr,
-    knownToken
-  );
 
   if (processResult.status === "exited") {
     if (processResult.exitCode === 0) {
       return {
         ok: true,
         status: "succeeded",
-        command: options.command,
+        command: options.redactedCommand,
         exitCode: 0,
         stdout: redactedStdout,
         stderr: redactedStderr,
@@ -309,7 +185,7 @@ export const runShellCommand = async (
     return {
       ok: false,
       status: "failed",
-      command: options.command,
+      command: options.redactedCommand,
       exitCode: processResult.exitCode,
       signal: null,
       stdout: redactedStdout,
@@ -321,7 +197,7 @@ export const runShellCommand = async (
     return {
       ok: false,
       status: "failed",
-      command: options.command,
+      command: options.redactedCommand,
       exitCode: null,
       signal: processResult.signal,
       stdout: redactedStdout,
@@ -333,7 +209,7 @@ export const runShellCommand = async (
     return {
       ok: false,
       status: "timed_out",
-      command: options.command,
+      command: options.redactedCommand,
       timeoutSeconds: options.timeoutSeconds,
       stdout: redactedStdout,
       stderr: redactedStderr,
@@ -343,11 +219,71 @@ export const runShellCommand = async (
   return {
     ok: false,
     status: "error",
-    command: options.command,
-    errorMessage: redactSensitiveTokens(processResult.errorMessage, knownToken),
+    command: options.redactedCommand,
+    errorMessage: options.redactor.redact(processResult.errorMessage),
     stdout: redactedStdout,
     stderr: redactedStderr,
   };
+};
+
+export const runShellCommand = async (
+  options: RunShellCommandOptions
+): Promise<CommandExecutionResult> => {
+  const env = buildGitHubChildEnv(options.auth, options.env ?? process.env);
+
+  const redactor =
+    options.redactor ?? createFallbackSecretRedactor(options.auth, options.env);
+
+  const redactedCommand = redactor.redact(options.command);
+  const runProcess = options.runProcess ?? defaultShellCommandProcessRunner;
+
+  const killGracePeriodMs =
+    options.killGracePeriodMs ?? DEFAULT_COMMAND_KILL_GRACE_PERIOD_MS;
+
+  const cancelGracePeriodMs =
+    options.cancelGracePeriodMs ?? DEFAULT_CANCEL_GRACE_PERIOD_MS;
+
+  if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+    return {
+      ok: false,
+      status: "interrupted",
+      command: redactedCommand,
+      stdout: "",
+      stderr: "",
+    };
+  }
+
+  let processResult: ShellCommandProcessResult;
+
+  try {
+    processResult = await runProcess(options.command, {
+      cwd: options.cwd,
+      env,
+      timeoutMs: options.timeoutSeconds * 1000,
+      killGracePeriodMs,
+      signal: options.signal,
+      forceKillSignal: options.forceKillSignal,
+      cancelGracePeriodMs,
+    });
+  } catch (error) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+
+    return {
+      ok: false,
+      status: "error",
+      command: redactedCommand,
+      errorMessage: redactor.redact(rawMessage),
+      stdout: "",
+      stderr: "",
+    };
+  }
+
+  return mapShellCommandProcessResult(processResult, {
+    redactedCommand,
+    timeoutSeconds: options.timeoutSeconds,
+    redactor,
+    aborted: isAnySignalAborted(options.signal, options.forceKillSignal),
+  });
 };
 
 export const truncateOutputTail = (
