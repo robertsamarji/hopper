@@ -39,6 +39,14 @@ export type {
   ResolveGitHubAuthOptions,
 } from "./github-auth.ts";
 
+export { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
+
+export type {
+  CollectKnownSecretsOptions,
+  CreateSecretRedactorOptions,
+  SecretRedactor,
+} from "./redaction.ts";
+
 export {
   checkGhAuthSession,
   classifyGitHubTokenKind,
@@ -107,6 +115,7 @@ export {
   isStandaloneBinary,
   resolveCacheDir,
   resolveDataDir,
+  resolveStateDir,
   resolveUpdateCheckCachePath,
 } from "./runtime.ts";
 

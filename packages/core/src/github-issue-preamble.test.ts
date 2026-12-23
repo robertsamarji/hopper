@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { z } from "zod";
 
+import { evaluateFlowFilter } from "./flow-filter.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import {
   fetchGitHubIssueContext,
@@ -51,12 +52,14 @@ const runStaticGhIssueProcess: GhGraphqlProcessRunner = async () =>
     stdout: JSON.stringify({
       data: {
         repository: {
-          issue: {
+          issueOrPullRequest: {
+            __typename: "Issue",
             number: 44,
             url: "https://github.com/robertsamarji/hopper/issues/44",
             title: "CLI issue",
             state: "OPEN",
             issueType: null,
+            subIssuesSummary: { total: 0 },
             labels: {
               nodes: [],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -78,7 +81,21 @@ const fetchMissingIssue: GitHubFetch = async () =>
     Response.json({
       data: {
         repository: {
-          issue: null,
+          issueOrPullRequest: null,
+        },
+      },
+    })
+  );
+
+const fetchPullRequest: GitHubFetch = async () =>
+  await Promise.resolve(
+    Response.json({
+      data: {
+        repository: {
+          issueOrPullRequest: {
+            __typename: "PullRequest",
+            number: 77,
+          },
         },
       },
     })
@@ -92,6 +109,7 @@ const makeIssueDetails = (
   title: "Implement Prompt Step execution",
   state: "OPEN",
   issueType: "Task",
+  subIssuesSummary: { total: 0 },
   labels: ["ready-for-agent", "core"],
   body: "Build prompt step execution.\n\n```ts\nconst x = 1;\n```",
   comments: [
@@ -208,12 +226,14 @@ describe("fetchGitHubIssueContext", () => {
         Response.json({
           data: {
             repository: {
-              issue: {
+              issueOrPullRequest: {
+                __typename: "Issue",
                 number: 44,
                 url: "https://github.com/robertsamarji/hopper/issues/44",
                 title: "Target issue",
                 state: "OPEN",
                 issueType: { name: "Task" },
+                subIssuesSummary: { total: 2 },
                 labels: {
                   nodes: [{ name: "ready-for-agent" }],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -255,6 +275,7 @@ describe("fetchGitHubIssueContext", () => {
         title: "Target issue",
         state: "OPEN",
         issueType: "Task",
+        subIssuesSummary: { total: 2 },
         labels: ["ready-for-agent"],
         body: "Target body",
         comments: [
@@ -283,12 +304,14 @@ describe("fetchGitHubIssueContext", () => {
           Response.json({
             data: {
               repository: {
-                issue: {
+                issueOrPullRequest: {
+                  __typename: "Issue",
                   number: 44,
                   url: "https://github.com/robertsamarji/hopper/issues/44",
                   title: "Child issue",
                   state: "OPEN",
                   issueType: null,
+                  subIssuesSummary: { total: 0 },
                   labels: {
                     nodes: [{ name: "ready-for-agent" }],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -345,6 +368,7 @@ describe("fetchGitHubIssueContext", () => {
                 title: "Parent spec",
                 state: "OPEN",
                 issueType: { name: "Feature" },
+                subIssuesSummary: { total: 3 },
                 labels: {
                   nodes: [{ name: "spec" }],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -408,12 +432,14 @@ describe("fetchGitHubIssueContext", () => {
           Response.json({
             data: {
               repository: {
-                issue: {
+                issueOrPullRequest: {
+                  __typename: "Issue",
                   number: 44,
                   url: "https://github.com/robertsamarji/hopper/issues/44",
                   title: "Child issue",
                   state: "OPEN",
                   issueType: null,
+                  subIssuesSummary: { total: 0 },
                   labels: {
                     nodes: [],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -447,6 +473,7 @@ describe("fetchGitHubIssueContext", () => {
                 title: "Cross-repo Epic",
                 state: "OPEN",
                 issueType: { name: "Epic" },
+                subIssuesSummary: { total: 1 },
                 labels: {
                   nodes: [],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -514,5 +541,46 @@ describe("fetchGitHubIssueContext", () => {
       expect(result.reason).toBe("not-found");
       expect(result.message).toContain("#9999");
     }
+  });
+
+  it("returns pull-request when issueOrPullRequest resolves to a PullRequest", async () => {
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 77,
+      auth: TOKEN_AUTH,
+      fetch: fetchPullRequest,
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "pull-request",
+      message:
+        "Issue #77 in robertsamarji/hopper is a pull request, not an issue.",
+      httpStatus: null,
+    });
+  });
+
+  it("populates subIssuesSummary so context.issue satisfies FlowFilterIssueInput without changing XML preamble", () => {
+    const issue = makeIssueDetails({
+      subIssuesSummary: { total: 3 },
+      labels: ["ready-for-agent"],
+      issueType: "Task",
+    });
+
+    const evaluation = evaluateFlowFilter(issue, {
+      includeLabels: { mode: "all" },
+      excludeLabels: { mode: "none" },
+      skipParentIssues: true,
+      excludeIssueTypes: { mode: "none" },
+    });
+
+    expect(evaluation).toEqual({
+      eligible: false,
+      reasons: [{ kind: "parent-issue", subIssueCount: 3 }],
+    });
+
+    const xml = formatGitHubIssuePreamble({ issue, parent: null });
+    expect(xml).not.toContain("subIssuesSummary");
+    expect(xml).not.toContain("sub-issues");
   });
 });

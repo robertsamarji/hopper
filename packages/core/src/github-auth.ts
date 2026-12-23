@@ -1,5 +1,6 @@
 import { readCredentialsStore } from "./credentials-store.ts";
 import { readProjectDotenvToken } from "./project-dotenv.ts";
+import { createSecretRedactor } from "./redaction.ts";
 
 export type GitHubTokenSource =
   | "hopper-env"
@@ -100,18 +101,7 @@ export const buildGitHubChildEnv = (
 export const redactSensitiveTokens = (
   text: string,
   knownToken?: string
-): string => {
-  let sanitized = text;
-
-  if (knownToken !== undefined) {
-    const trimmed = knownToken.trim();
-
-    if (trimmed.length > 0) {
-      sanitized = sanitized.replaceAll(trimmed, "[REDACTED]");
-    }
-  }
-
-  return sanitized
-    .replaceAll(/github_pat_[A-Za-z0-9_]+/gu, "[REDACTED]")
-    .replaceAll(/gh[pousr]_[A-Za-z0-9_]+/gu, "[REDACTED]");
-};
+): string =>
+  createSecretRedactor({
+    literals: knownToken === undefined ? [] : [knownToken],
+  }).redact(text);
