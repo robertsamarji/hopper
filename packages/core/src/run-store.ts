@@ -1,0 +1,1402 @@
+import { Database } from "bun:sqlite";
+import crypto from "node:crypto";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+
+import { z } from "zod";
+
+import {
+  ContinueActionSchema,
+  JumpActionSchema,
+  PromptPermissionsSchema,
+  RetryActionSchema,
+  StopActionSchema,
+} from "./hopper-config-schema.ts";
+import { resolveStateDir } from "./runtime.ts";
+import type { XdgPathOptions } from "./runtime.ts";
+
+const RUN_STORE_FILENAME = "runs.db";
+const RUN_STORE_DIR_MODE = 0o700;
+const RUN_STORE_FILE_MODE = 0o600;
+const RUN_STORE_BUSY_TIMEOUT_MS = 5000;
+const CURRENT_SCHEMA_VERSION = 1;
+const MAX_RUN_ID_COLLISION_RETRIES = 16;
+
+const SqliteErrorCodeSchema = z.object({
+  code: z.string(),
+});
+
+export const CapturedTextSchema = z.strictObject({
+  text: z.string(),
+  truncated: z.boolean(),
+  omittedChars: z.number().int().nonnegative(),
+});
+
+export type CapturedText = z.infer<typeof CapturedTextSchema>;
+
+export const RunStatusSchema = z.enum([
+  "running",
+  "succeeded",
+  "failed",
+  "interrupted",
+]);
+
+export type RunStatus = z.infer<typeof RunStatusSchema>;
+
+export const RunStepStatusSchema = z.enum([
+  "running",
+  "succeeded",
+  "failed",
+  "interrupted",
+]);
+
+export type RunStepStatus = z.infer<typeof RunStepStatusSchema>;
+
+export const RunTriggerSchema = z.enum(["issue", "flow"]);
+
+export type RunTrigger = z.infer<typeof RunTriggerSchema>;
+
+export const RunConversationModeSchema = z.enum(["isolated", "shared"]);
+
+export type RunConversationMode = z.infer<typeof RunConversationModeSchema>;
+
+export const RunIssueSnapshotSchema = z.strictObject({
+  number: z.number().int().positive(),
+  title: z.string(),
+  url: z.string(),
+  labels: z.array(z.string()),
+  issueType: z.string().nullable(),
+  parentNumber: z.number().int().positive().nullable(),
+});
+
+export type RunIssueSnapshot = z.infer<typeof RunIssueSnapshotSchema>;
+
+export const RunFailureSchema = z.strictObject({
+  kind: z.string(),
+  stepName: z.string().nullable(),
+  message: z.string(),
+});
+
+export type RunFailure = z.infer<typeof RunFailureSchema>;
+
+export const RunPromptSourceSchema = z.discriminatedUnion("source", [
+  z.strictObject({ source: z.literal("inline") }),
+  z.strictObject({ source: z.literal("file"), path: z.string() }),
+]);
+
+export type RunPromptSource = z.infer<typeof RunPromptSourceSchema>;
+
+export const RunAgyStructuredErrorSchema = z.looseObject({
+  short_error: z.string().optional(),
+  status: z.string().optional(),
+  reason: z.string().optional(),
+  error_code: z.number().optional(),
+  code_kind: z.string().optional(),
+  retryable: z.boolean().optional(),
+  error_id: z.string().optional(),
+});
+
+export const RunPromptFailureSchema = z.strictObject({
+  kind: z.enum([
+    "spawn-error",
+    "malformed-json",
+    "agy-error",
+    "empty-response",
+    "interrupted",
+  ]),
+  message: z.string(),
+  exitCode: z.number().int().nullable(),
+  status: z.string().nullable(),
+  finishedReason: z.string().nullable(),
+  agyError: RunAgyStructuredErrorSchema.nullable(),
+  stdout: CapturedTextSchema,
+  stderr: CapturedTextSchema,
+});
+
+export type RunPromptFailure = z.infer<typeof RunPromptFailureSchema>;
+
+export const RunPromptSummarizationSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("running"),
+    model: z.string(),
+    startedAt: z.string(),
+  }),
+  z.strictObject({
+    status: z.literal("succeeded"),
+    model: z.string(),
+    startedAt: z.string(),
+    finishedAt: z.string(),
+    summary: CapturedTextSchema,
+    stderr: CapturedTextSchema,
+    durationSeconds: z.number().nullable(),
+    numTurns: z.number().int().nullable(),
+  }),
+  z.strictObject({
+    status: z.literal("failed"),
+    model: z.string(),
+    startedAt: z.string(),
+    finishedAt: z.string(),
+    failure: RunPromptFailureSchema,
+  }),
+  z.strictObject({
+    status: z.literal("interrupted"),
+    model: z.string(),
+    startedAt: z.string(),
+    finishedAt: z.string(),
+    failure: RunPromptFailureSchema,
+  }),
+]);
+
+export type RunPromptSummarization = z.infer<
+  typeof RunPromptSummarizationSchema
+>;
+
+export const RunCommandOutcomeSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("running"),
+  }),
+  z.strictObject({
+    status: z.literal("succeeded"),
+    exitCode: z.literal(0),
+    stdout: CapturedTextSchema,
+    stderr: CapturedTextSchema,
+  }),
+  z.strictObject({
+    status: z.literal("failed"),
+    exitCode: z.number().int().nullable(),
+    signal: z.string().nullable(),
+    stdout: CapturedTextSchema,
+    stderr: CapturedTextSchema,
+  }),
+  z.strictObject({
+    status: z.literal("timed_out"),
+    timeoutSeconds: z.number(),
+    stdout: CapturedTextSchema,
+    stderr: CapturedTextSchema,
+  }),
+  z.strictObject({
+    status: z.literal("interrupted"),
+    stdout: CapturedTextSchema,
+    stderr: CapturedTextSchema,
+  }),
+  z.strictObject({
+    status: z.literal("error"),
+    errorMessage: z.string(),
+    stdout: CapturedTextSchema,
+    stderr: CapturedTextSchema,
+  }),
+]);
+
+export type RunCommandOutcome = z.infer<typeof RunCommandOutcomeSchema>;
+
+export const RunOutcomeHandlerNextActionSchema = z.discriminatedUnion(
+  "action",
+  [ContinueActionSchema, RetryActionSchema, JumpActionSchema, StopActionSchema]
+);
+
+export type RunOutcomeHandlerNextAction = z.infer<
+  typeof RunOutcomeHandlerNextActionSchema
+>;
+
+const OutcomeHandlerBranchSchema = z.enum(["onSuccess", "onFail"]);
+
+export const RunOutcomeHandlerSchema = z.discriminatedUnion("handlerAction", [
+  z.strictObject({
+    handlerAction: z.literal("command"),
+    branch: OutcomeHandlerBranchSchema,
+    command: z.string(),
+    startedAt: z.string(),
+    finishedAt: z.string().nullable(),
+    durationMs: z.number().int().nonnegative().nullable(),
+    outcome: RunCommandOutcomeSchema,
+    nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
+  }),
+  z.strictObject({
+    handlerAction: z.literal("prompt"),
+    branch: OutcomeHandlerBranchSchema,
+    model: z.string(),
+    permissions: PromptPermissionsSchema,
+    promptSource: RunPromptSourceSchema,
+    startedAt: z.string(),
+    finishedAt: z.string().nullable(),
+    durationMs: z.number().int().nonnegative().nullable(),
+    status: RunStepStatusSchema,
+    includedPreamble: z.boolean().nullable(),
+    conversationId: z.string().nullable(),
+    response: CapturedTextSchema.nullable(),
+    stderr: CapturedTextSchema.nullable(),
+    durationSeconds: z.number().nullable(),
+    numTurns: z.number().int().nullable(),
+    failure: RunPromptFailureSchema.nullable(),
+    nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
+  }),
+]);
+
+export type RunOutcomeHandler = z.infer<typeof RunOutcomeHandlerSchema>;
+
+export const RunCommandAttemptSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  maxAttempts: z.number().int().positive(),
+  command: z.string(),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  outcome: RunCommandOutcomeSchema,
+  outcomeHandler: RunOutcomeHandlerSchema.nullable(),
+});
+
+export type RunCommandAttempt = z.infer<typeof RunCommandAttemptSchema>;
+
+export const RunCommandTransitionSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("continue"),
+    branch: OutcomeHandlerBranchSchema,
+  }),
+  z.strictObject({
+    action: z.literal("stop"),
+    outcome: z.enum(["success", "fail"]),
+    branch: OutcomeHandlerBranchSchema,
+  }),
+  z.strictObject({
+    action: z.literal("jump"),
+    target: z.string(),
+    maxJumps: z.number().int().positive(),
+    branch: OutcomeHandlerBranchSchema,
+  }),
+  z.strictObject({
+    action: z.literal("retry-exhausted"),
+    maxRetries: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    action: z.literal("outcome-handler-failed"),
+    branch: OutcomeHandlerBranchSchema,
+    handlerAction: z.enum(["command", "prompt"]),
+  }),
+  z.strictObject({
+    action: z.literal("jump-limit-exceeded"),
+    target: z.string(),
+    maxJumps: z.number().int().positive(),
+    branch: OutcomeHandlerBranchSchema,
+  }),
+  z.strictObject({
+    action: z.literal("invalid-jump-target"),
+    target: z.string(),
+    branch: OutcomeHandlerBranchSchema,
+  }),
+  z.strictObject({
+    action: z.literal("interrupted"),
+  }),
+]);
+
+export type RunCommandTransition = z.infer<typeof RunCommandTransitionSchema>;
+
+export const RunStepDetailSchema = z.discriminatedUnion("stepType", [
+  z.strictObject({
+    stepType: z.literal("prompt"),
+    model: z.string(),
+    permissions: PromptPermissionsSchema,
+    promptSource: RunPromptSourceSchema,
+    includedPreamble: z.boolean().nullable(),
+    conversationId: z.string().nullable(),
+    response: CapturedTextSchema.nullable(),
+    stderr: CapturedTextSchema.nullable(),
+    durationSeconds: z.number().nullable(),
+    numTurns: z.number().int().nullable(),
+    failure: RunPromptFailureSchema.nullable(),
+    summarization: RunPromptSummarizationSchema.nullable(),
+  }),
+  z.strictObject({
+    stepType: z.literal("command"),
+    maxRetries: z.number().int().nonnegative(),
+    attempts: z.array(RunCommandAttemptSchema),
+    transition: RunCommandTransitionSchema.nullable(),
+  }),
+]);
+
+export type RunStepDetail = z.infer<typeof RunStepDetailSchema>;
+
+export type RunPromptStepDetail = Extract<
+  RunStepDetail,
+  { stepType: "prompt" }
+>;
+
+export type RunCommandStepDetail = Extract<
+  RunStepDetail,
+  { stepType: "command" }
+>;
+
+export interface RunStep {
+  sequence: number;
+  stepName: string;
+  stepType: "prompt" | "command";
+  visit: number;
+  status: RunStepStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  detail: RunStepDetail;
+}
+
+export interface RunHeader {
+  id: string;
+  repo: string;
+  repoKey: string;
+  projectRoot: string;
+  pipelineName: string;
+  conversation: RunConversationMode;
+  sharedConversationId: string | null;
+  trigger: RunTrigger;
+  flowId: string | null;
+  issue: RunIssueSnapshot;
+  status: RunStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  failure: RunFailure | null;
+}
+
+export interface RunWithSteps extends RunHeader {
+  steps: RunStep[];
+}
+
+export type RunTriggerInput =
+  | { trigger: "issue" }
+  | { trigger: "flow"; flowId: string };
+
+interface CreateRunBaseInput {
+  repo: string;
+  projectRoot: string;
+  pipelineName: string;
+  conversation: RunConversationMode;
+  issue: RunIssueSnapshot;
+  startedAt?: string;
+}
+
+export type CreateRunInput = CreateRunBaseInput & RunTriggerInput;
+
+export type UpsertRunStepInput = RunStep;
+
+export type CompleteRunInput =
+  | {
+      status: "succeeded" | "interrupted";
+      finishedAt: string;
+      durationMs: number;
+    }
+  | {
+      status: "failed";
+      finishedAt: string;
+      durationMs: number;
+      failure: RunFailure;
+    };
+
+export interface ListRunsFilter {
+  repo?: string;
+  status?: RunStatus;
+  issueNumber?: number;
+  pipelineName?: string;
+  limit?: number;
+}
+
+export interface GetRunHeadersResult {
+  found: RunHeader[];
+  missingIds: string[];
+}
+
+export type DeleteRunsResult =
+  | { deleted: true; deletedCount: number }
+  | { deleted: false; missingIds: string[] };
+
+export type RunStoreErrorReason =
+  | "unsupported-schema-version"
+  | "corrupt-database"
+  | "io-error"
+  | "invalid-record"
+  | "run-not-found";
+
+export class RunStoreError extends Error {
+  readonly dbPath: string;
+  readonly reason: RunStoreErrorReason;
+
+  constructor(
+    dbPath: string,
+    reason: RunStoreErrorReason,
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.name = "RunStoreError";
+    this.dbPath = dbPath;
+    this.reason = reason;
+  }
+}
+
+export interface CreateRunStoreOptions extends XdgPathOptions {
+  dbPath?: string;
+  now?: () => Date;
+  generateRunId?: (startedAt: Date) => string;
+}
+
+export interface RunStore {
+  readonly dbPath: string;
+  createRun: (input: CreateRunInput) => RunHeader;
+  setSharedConversationId: (runId: string, conversationId: string) => void;
+  upsertRunStep: (runId: string, step: UpsertRunStepInput) => void;
+  completeRun: (runId: string, input: CompleteRunInput) => void;
+  listRuns: (filter?: ListRunsFilter) => RunHeader[];
+  getRun: (runId: string) => RunWithSteps | null;
+  getRunHeaders: (runIds: readonly string[]) => GetRunHeadersResult;
+  deleteRuns: (runIds: readonly string[]) => DeleteRunsResult;
+  close: () => void;
+  [Symbol.dispose]: () => void;
+}
+
+interface RunRow {
+  id: string;
+  repo_key: string;
+  repo: string;
+  project_root: string;
+  pipeline_name: string;
+  conversation: string;
+  shared_conversation_id: string | null;
+  trigger: string;
+  flow_id: string | null;
+  issue_number: number;
+  issue_title: string;
+  issue_url: string;
+  issue_labels_json: string;
+  issue_type: string | null;
+  issue_parent_number: number | null;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+  failure_json: string | null;
+}
+
+interface RunStepRow {
+  run_id: string;
+  sequence: number;
+  step_name: string;
+  step_type: string;
+  visit_number: number;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+  detail_json: string;
+}
+
+const LabelsArraySchema = z.array(z.string());
+
+const defaultNow = (): Date => new Date();
+
+const pad2 = (value: number): string => String(value).padStart(2, "0");
+
+const generateDefaultRunId = (startedAt: Date): string => {
+  const year = String(startedAt.getUTCFullYear());
+  const month = pad2(startedAt.getUTCMonth() + 1);
+  const day = pad2(startedAt.getUTCDate());
+  const hours = pad2(startedAt.getUTCHours());
+  const minutes = pad2(startedAt.getUTCMinutes());
+  const seconds = pad2(startedAt.getUTCSeconds());
+  const randomHex = crypto.randomBytes(3).toString("hex");
+
+  return `${year}${month}${day}-${hours}${minutes}${seconds}-${randomHex}`;
+};
+
+export const resolveRunStorePath = (options: XdgPathOptions = {}): string =>
+  path.join(resolveStateDir(options), RUN_STORE_FILENAME);
+
+const getSqliteErrorCode = (error: Error): string | null => {
+  const parsed = SqliteErrorCodeSchema.safeParse(error);
+
+  if (parsed.success) {
+    return parsed.data.code;
+  }
+
+  return null;
+};
+
+const isCorruptDatabaseError = (error: Error): boolean => {
+  const code = getSqliteErrorCode(error);
+
+  if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") {
+    return true;
+  }
+
+  const message = error.message.toLowerCase();
+
+  return (
+    message.includes("not a database") ||
+    message.includes("disk image is malformed") ||
+    message.includes("sqlite_corrupt") ||
+    message.includes("sqlite_notadb")
+  );
+};
+
+const isPrimaryKeyCollisionError = (error: Error): boolean => {
+  const code = getSqliteErrorCode(error);
+
+  if (
+    code === "SQLITE_CONSTRAINT_PRIMARYKEY" ||
+    code === "SQLITE_CONSTRAINT_UNIQUE"
+  ) {
+    return true;
+  }
+
+  const message = error.message.toLowerCase();
+
+  return (
+    message.includes("unique constraint failed: runs.id") ||
+    message.includes("primary key")
+  );
+};
+
+const isForeignKeyError = (error: Error): boolean => {
+  const code = getSqliteErrorCode(error);
+
+  if (code === "SQLITE_CONSTRAINT_FOREIGNKEY") {
+    return true;
+  }
+
+  return error.message.toLowerCase().includes("foreign key constraint failed");
+};
+
+const wrapSqliteError = (
+  dbPath: string,
+  operation: string,
+  error: Error
+): RunStoreError => {
+  if (error instanceof RunStoreError) {
+    return error;
+  }
+
+  if (isCorruptDatabaseError(error)) {
+    return new RunStoreError(
+      dbPath,
+      "corrupt-database",
+      `Run Store at ${dbPath} is corrupted or not a valid SQLite database. Back up or remove the file before retrying.`,
+      { cause: error }
+    );
+  }
+
+  return new RunStoreError(
+    dbPath,
+    "io-error",
+    `Run Store error during ${operation} at ${dbPath}: ${error.message}`,
+    { cause: error }
+  );
+};
+
+const dedupePreserveOrder = (ids: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+
+  for (const id of ids) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+
+  return unique;
+};
+
+const applyMigrationV1 = (db: Database): void => {
+  db.run(`
+    CREATE TABLE IF NOT EXISTS runs (
+      id TEXT PRIMARY KEY,
+      repo_key TEXT NOT NULL,
+      repo TEXT NOT NULL,
+      project_root TEXT NOT NULL,
+      pipeline_name TEXT NOT NULL,
+      conversation TEXT NOT NULL CHECK (conversation IN ('isolated', 'shared')),
+      shared_conversation_id TEXT,
+      trigger TEXT NOT NULL CHECK (trigger IN ('issue', 'flow')),
+      flow_id TEXT,
+      issue_number INTEGER NOT NULL,
+      issue_title TEXT NOT NULL,
+      issue_url TEXT NOT NULL,
+      issue_labels_json TEXT NOT NULL,
+      issue_type TEXT,
+      issue_parent_number INTEGER,
+      status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      duration_ms INTEGER,
+      failure_json TEXT
+    )
+  `);
+
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_runs_repo_key_started_at
+    ON runs (repo_key, started_at DESC, id DESC)
+  `);
+
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_runs_flow_id
+    ON runs (flow_id)
+  `);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS run_steps (
+      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      sequence INTEGER NOT NULL,
+      step_name TEXT NOT NULL,
+      step_type TEXT NOT NULL CHECK (step_type IN ('prompt', 'command')),
+      visit_number INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      duration_ms INTEGER,
+      detail_json TEXT NOT NULL,
+      PRIMARY KEY (run_id, sequence)
+    )
+  `);
+
+  db.run("PRAGMA user_version = 1");
+};
+
+const runMigrations = (db: Database, currentVersion: number): void => {
+  if (currentVersion >= CURRENT_SCHEMA_VERSION) {
+    return;
+  }
+
+  const migrate = db.transaction(() => {
+    if (currentVersion < 1) {
+      applyMigrationV1(db);
+    }
+  });
+
+  migrate();
+};
+
+const parseJsonColumn = <T>(
+  dbPath: string,
+  columnLabel: string,
+  rawJson: string,
+  schema: z.ZodType<T>
+): T => {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (error) {
+    throw new RunStoreError(
+      dbPath,
+      "invalid-record",
+      `Run Store at ${dbPath} has malformed JSON in ${columnLabel}.`,
+      { cause: error }
+    );
+  }
+
+  const validated = schema.safeParse(parsed);
+
+  if (!validated.success) {
+    throw new RunStoreError(
+      dbPath,
+      "invalid-record",
+      `Run Store at ${dbPath} has invalid record in ${columnLabel}: ${validated.error.message}`
+    );
+  }
+
+  return validated.data;
+};
+
+const mapRunRow = (dbPath: string, row: RunRow): RunHeader => {
+  const conversation = RunConversationModeSchema.safeParse(row.conversation);
+  const trigger = RunTriggerSchema.safeParse(row.trigger);
+  const status = RunStatusSchema.safeParse(row.status);
+
+  if (!conversation.success || !trigger.success || !status.success) {
+    throw new RunStoreError(
+      dbPath,
+      "invalid-record",
+      `Run Store at ${dbPath} contains invalid enum fields for run ${row.id}.`
+    );
+  }
+
+  const labels = parseJsonColumn(
+    dbPath,
+    `runs(${row.id}).issue_labels_json`,
+    row.issue_labels_json,
+    LabelsArraySchema
+  );
+
+  const failure =
+    row.failure_json === null
+      ? null
+      : parseJsonColumn(
+          dbPath,
+          `runs(${row.id}).failure_json`,
+          row.failure_json,
+          RunFailureSchema
+        );
+
+  return {
+    id: row.id,
+    repo: row.repo,
+    repoKey: row.repo_key,
+    projectRoot: row.project_root,
+    pipelineName: row.pipeline_name,
+    conversation: conversation.data,
+    sharedConversationId: row.shared_conversation_id,
+    trigger: trigger.data,
+    flowId: row.flow_id,
+    issue: {
+      number: row.issue_number,
+      title: row.issue_title,
+      url: row.issue_url,
+      labels,
+      issueType: row.issue_type,
+      parentNumber: row.issue_parent_number,
+    },
+    status: status.data,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    durationMs: row.duration_ms,
+    failure,
+  };
+};
+
+const mapRunStepRow = (dbPath: string, row: RunStepRow): RunStep => {
+  const status = RunStepStatusSchema.safeParse(row.status);
+
+  if (!status.success) {
+    throw new RunStoreError(
+      dbPath,
+      "invalid-record",
+      `Run Store at ${dbPath} contains invalid step status for run ${row.run_id} step #${row.sequence}.`
+    );
+  }
+
+  const detail = parseJsonColumn(
+    dbPath,
+    `run_steps(${row.run_id}#${row.sequence}).detail_json`,
+    row.detail_json,
+    RunStepDetailSchema
+  );
+
+  if (detail.stepType !== row.step_type) {
+    throw new RunStoreError(
+      dbPath,
+      "invalid-record",
+      `Run Store at ${dbPath} has mismatched step_type for run ${row.run_id} step #${row.sequence}.`
+    );
+  }
+
+  return {
+    sequence: row.sequence,
+    stepName: row.step_name,
+    stepType: detail.stepType,
+    visit: row.visit_number,
+    status: status.data,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    durationMs: row.duration_ms,
+    detail,
+  };
+};
+
+const readUserVersion = (db: Database, dbPath: string): number => {
+  const row = db
+    .query<{ user_version: number }, []>("PRAGMA user_version")
+    .get();
+
+  const version = row?.user_version ?? 0;
+
+  if (version > CURRENT_SCHEMA_VERSION) {
+    throw new RunStoreError(
+      dbPath,
+      "unsupported-schema-version",
+      `Run Store at ${dbPath} uses schema version ${version}, which is newer than this Hopper version supports (version ${CURRENT_SCHEMA_VERSION}). Upgrade Hopper to read or modify this database.`
+    );
+  }
+
+  return version;
+};
+
+const openAndConfigureDatabase = (
+  dbPath: string,
+  createIfMissing: boolean
+): Database | null => {
+  if (!createIfMissing && !existsSync(dbPath)) {
+    return null;
+  }
+
+  let db: Database | null = null;
+
+  try {
+    if (createIfMissing) {
+      const parentDir = path.dirname(dbPath);
+      mkdirSync(parentDir, { recursive: true, mode: RUN_STORE_DIR_MODE });
+      chmodSync(parentDir, RUN_STORE_DIR_MODE);
+    }
+
+    db = new Database(dbPath, {
+      create: createIfMissing,
+      readwrite: true,
+    });
+
+    db.run(`PRAGMA busy_timeout = ${RUN_STORE_BUSY_TIMEOUT_MS}`);
+
+    const userVersion = readUserVersion(db, dbPath);
+
+    db.run("PRAGMA foreign_keys = ON");
+    db.run("PRAGMA synchronous = NORMAL");
+
+    if (userVersion === 0) {
+      db.run("PRAGMA auto_vacuum = INCREMENTAL");
+    }
+
+    db.run("PRAGMA journal_mode = WAL");
+
+    if (userVersion < CURRENT_SCHEMA_VERSION) {
+      runMigrations(db, userVersion);
+    }
+
+    if (createIfMissing) {
+      chmodSync(dbPath, RUN_STORE_FILE_MODE);
+    }
+
+    return db;
+  } catch (error) {
+    if (db !== null) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors during failure cleanup.
+      }
+    }
+
+    throw wrapSqliteError(
+      dbPath,
+      "open",
+      error instanceof Error ? error : new Error(String(error))
+    );
+  }
+};
+
+export const createRunStore = (
+  options: CreateRunStoreOptions = {}
+): RunStore => {
+  const dbPath = options.dbPath ?? resolveRunStorePath(options);
+  const now = options.now ?? defaultNow;
+  const generateRunId = options.generateRunId ?? generateDefaultRunId;
+
+  let cachedDb: Database | null = null;
+
+  const close = (): void => {
+    if (cachedDb !== null) {
+      cachedDb.close();
+      cachedDb = null;
+    }
+  };
+
+  const getDbForWrite = (): Database => {
+    if (cachedDb !== null) {
+      return cachedDb;
+    }
+
+    const opened = openAndConfigureDatabase(dbPath, true);
+
+    if (opened === null) {
+      throw new RunStoreError(
+        dbPath,
+        "io-error",
+        `Failed to open Run Store at ${dbPath}.`
+      );
+    }
+
+    cachedDb = opened;
+
+    return opened;
+  };
+
+  const getDbForReadOrDelete = (): Database | null => {
+    if (cachedDb !== null) {
+      return cachedDb;
+    }
+
+    const opened = openAndConfigureDatabase(dbPath, false);
+
+    if (opened !== null) {
+      cachedDb = opened;
+    }
+
+    return opened;
+  };
+
+  const createRun = (input: CreateRunInput): RunHeader => {
+    const db = getDbForWrite();
+
+    const startedDate =
+      input.startedAt === undefined ? now() : new Date(input.startedAt);
+
+    const startedAt = input.startedAt ?? startedDate.toISOString();
+    const repoKey = input.repo.toLowerCase();
+    const labelsJson = JSON.stringify(input.issue.labels);
+    const flowId = input.trigger === "flow" ? input.flowId : null;
+
+    const insertStatement = db.query<
+      null,
+      [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string | null,
+        string,
+        string | null,
+        number,
+        string,
+        string,
+        string,
+        string | null,
+        number | null,
+        string,
+        string,
+        string | null,
+        number | null,
+        string | null,
+      ]
+    >(`
+      INSERT INTO runs (
+        id,
+        repo_key,
+        repo,
+        project_root,
+        pipeline_name,
+        conversation,
+        shared_conversation_id,
+        trigger,
+        flow_id,
+        issue_number,
+        issue_title,
+        issue_url,
+        issue_labels_json,
+        issue_type,
+        issue_parent_number,
+        status,
+        started_at,
+        finished_at,
+        duration_ms,
+        failure_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (
+      let attempt = 0;
+      attempt < MAX_RUN_ID_COLLISION_RETRIES;
+      attempt += 1
+    ) {
+      const id = generateRunId(startedDate);
+
+      try {
+        insertStatement.run(
+          id,
+          repoKey,
+          input.repo,
+          input.projectRoot,
+          input.pipelineName,
+          input.conversation,
+          null,
+          input.trigger,
+          flowId,
+          input.issue.number,
+          input.issue.title,
+          input.issue.url,
+          labelsJson,
+          input.issue.issueType,
+          input.issue.parentNumber,
+          "running",
+          startedAt,
+          null,
+          null,
+          null
+        );
+
+        return {
+          id,
+          repo: input.repo,
+          repoKey,
+          projectRoot: input.projectRoot,
+          pipelineName: input.pipelineName,
+          conversation: input.conversation,
+          sharedConversationId: null,
+          trigger: input.trigger,
+          flowId,
+          issue: {
+            number: input.issue.number,
+            title: input.issue.title,
+            url: input.issue.url,
+            labels: [...input.issue.labels],
+            issueType: input.issue.issueType,
+            parentNumber: input.issue.parentNumber,
+          },
+          status: "running",
+          startedAt,
+          finishedAt: null,
+          durationMs: null,
+          failure: null,
+        };
+      } catch (error) {
+        const normalizedError =
+          error instanceof Error ? error : new Error(String(error));
+
+        if (isPrimaryKeyCollisionError(normalizedError)) {
+          continue;
+        }
+
+        throw wrapSqliteError(dbPath, "createRun", normalizedError);
+      }
+    }
+
+    throw new RunStoreError(
+      dbPath,
+      "io-error",
+      `Run Store at ${dbPath} failed to generate a unique Run ID after ${MAX_RUN_ID_COLLISION_RETRIES} attempts.`
+    );
+  };
+
+  const setSharedConversationId = (
+    runId: string,
+    conversationId: string
+  ): void => {
+    const db = getDbForWrite();
+
+    try {
+      const result = db.run(
+        "UPDATE runs SET shared_conversation_id = ? WHERE id = ?",
+        [conversationId, runId]
+      );
+
+      if (result.changes === 0) {
+        throw new RunStoreError(
+          dbPath,
+          "run-not-found",
+          `Run ${runId} was not found in Run Store at ${dbPath}.`
+        );
+      }
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "setSharedConversationId",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const upsertRunStep = (runId: string, step: UpsertRunStepInput): void => {
+    const db = getDbForWrite();
+    const detailJson = JSON.stringify(step.detail);
+
+    try {
+      db.run(
+        `
+        INSERT INTO run_steps (
+          run_id,
+          sequence,
+          step_name,
+          step_type,
+          visit_number,
+          status,
+          started_at,
+          finished_at,
+          duration_ms,
+          detail_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, sequence) DO UPDATE SET
+          step_name = excluded.step_name,
+          step_type = excluded.step_type,
+          visit_number = excluded.visit_number,
+          status = excluded.status,
+          started_at = excluded.started_at,
+          finished_at = excluded.finished_at,
+          duration_ms = excluded.duration_ms,
+          detail_json = excluded.detail_json
+        `,
+        [
+          runId,
+          step.sequence,
+          step.stepName,
+          step.stepType,
+          step.visit,
+          step.status,
+          step.startedAt,
+          step.finishedAt,
+          step.durationMs,
+          detailJson,
+        ]
+      );
+    } catch (error) {
+      const normalizedError =
+        error instanceof Error ? error : new Error(String(error));
+
+      if (isForeignKeyError(normalizedError)) {
+        throw new RunStoreError(
+          dbPath,
+          "run-not-found",
+          `Run ${runId} was not found in Run Store at ${dbPath}.`,
+          { cause: normalizedError }
+        );
+      }
+
+      throw wrapSqliteError(dbPath, "upsertRunStep", normalizedError);
+    }
+  };
+
+  const completeRun = (runId: string, input: CompleteRunInput): void => {
+    const db = getDbForWrite();
+
+    const failureJson =
+      input.status === "failed" ? JSON.stringify(input.failure) : null;
+
+    try {
+      const result = db.run(
+        `
+        UPDATE runs
+        SET status = ?, finished_at = ?, duration_ms = ?, failure_json = ?
+        WHERE id = ?
+        `,
+        [input.status, input.finishedAt, input.durationMs, failureJson, runId]
+      );
+
+      if (result.changes === 0) {
+        throw new RunStoreError(
+          dbPath,
+          "run-not-found",
+          `Run ${runId} was not found in Run Store at ${dbPath}.`
+        );
+      }
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "completeRun",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const listRuns = (filter: ListRunsFilter = {}): RunHeader[] => {
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return [];
+    }
+
+    const conditions: string[] = [];
+    const params: (string | number)[] = [];
+
+    if (filter.repo !== undefined) {
+      conditions.push("repo_key = ?");
+      params.push(filter.repo.toLowerCase());
+    }
+
+    if (filter.status !== undefined) {
+      conditions.push("status = ?");
+      params.push(filter.status);
+    }
+
+    if (filter.issueNumber !== undefined) {
+      conditions.push("issue_number = ?");
+      params.push(filter.issueNumber);
+    }
+
+    if (filter.pipelineName !== undefined) {
+      conditions.push("pipeline_name = ?");
+      params.push(filter.pipelineName);
+    }
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    let limitClause = "";
+
+    if (filter.limit !== undefined) {
+      limitClause = "LIMIT ?";
+      params.push(filter.limit);
+    }
+
+    const sql = `
+      SELECT *
+      FROM runs
+      ${whereClause}
+      ORDER BY started_at DESC, id DESC
+      ${limitClause}
+    `;
+
+    try {
+      const rows = db.query<RunRow, (string | number)[]>(sql).all(...params);
+
+      return rows.map((row) => mapRunRow(dbPath, row));
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "listRuns",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const getRun = (runId: string): RunWithSteps | null => {
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return null;
+    }
+
+    try {
+      const runRow = db
+        .query<RunRow, [string]>("SELECT * FROM runs WHERE id = ?")
+        .get(runId);
+
+      if (runRow === null) {
+        return null;
+      }
+
+      const header = mapRunRow(dbPath, runRow);
+
+      const stepRows = db
+        .query<RunStepRow, [string]>(
+          "SELECT * FROM run_steps WHERE run_id = ? ORDER BY sequence ASC"
+        )
+        .all(runId);
+
+      return {
+        ...header,
+        steps: stepRows.map((row) => mapRunStepRow(dbPath, row)),
+      };
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "getRun",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const getRunHeaders = (runIds: readonly string[]): GetRunHeadersResult => {
+    const uniqueIds = dedupePreserveOrder(runIds);
+
+    if (uniqueIds.length === 0) {
+      return { found: [], missingIds: [] };
+    }
+
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return { found: [], missingIds: uniqueIds };
+    }
+
+    const placeholders = uniqueIds.map(() => "?").join(", ");
+
+    try {
+      const rows = db
+        .query<RunRow, string[]>(
+          `SELECT * FROM runs WHERE id IN (${placeholders})`
+        )
+        .all(...uniqueIds);
+
+      const byId = new Map<string, RunHeader>();
+
+      for (const row of rows) {
+        const mapped = mapRunRow(dbPath, row);
+        byId.set(mapped.id, mapped);
+      }
+
+      const found: RunHeader[] = [];
+      const missingIds: string[] = [];
+
+      for (const id of uniqueIds) {
+        const header = byId.get(id);
+
+        if (header === undefined) {
+          missingIds.push(id);
+        } else {
+          found.push(header);
+        }
+      }
+
+      return { found, missingIds };
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "getRunHeaders",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const deleteRuns = (runIds: readonly string[]): DeleteRunsResult => {
+    const uniqueIds = dedupePreserveOrder(runIds);
+
+    if (uniqueIds.length === 0) {
+      return { deleted: true, deletedCount: 0 };
+    }
+
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return { deleted: false, missingIds: uniqueIds };
+    }
+
+    const placeholders = uniqueIds.map(() => "?").join(", ");
+
+    try {
+      const performDelete = db.transaction((): DeleteRunsResult => {
+        const existingRows = db
+          .query<{ id: string }, string[]>(
+            `SELECT id FROM runs WHERE id IN (${placeholders})`
+          )
+          .all(...uniqueIds);
+
+        const existingSet = new Set(existingRows.map((row) => row.id));
+        const missingIds = uniqueIds.filter((id) => !existingSet.has(id));
+
+        if (missingIds.length > 0) {
+          return { deleted: false, missingIds };
+        }
+
+        const result = db.run(
+          `DELETE FROM runs WHERE id IN (${placeholders})`,
+          uniqueIds
+        );
+
+        return { deleted: true, deletedCount: result.changes };
+      });
+
+      const outcome = performDelete();
+
+      if (outcome.deleted && outcome.deletedCount > 0) {
+        db.run("PRAGMA incremental_vacuum");
+      }
+
+      return outcome;
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "deleteRuns",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  return {
+    get dbPath(): string {
+      return dbPath;
+    },
+    createRun,
+    setSharedConversationId,
+    upsertRunStep,
+    completeRun,
+    listRuns,
+    getRun,
+    getRunHeaders,
+    deleteRuns,
+    close,
+    [Symbol.dispose]: close,
+  };
+};
