@@ -7,6 +7,7 @@ import {
   issueCommand,
   refreshUpdateCheckCache,
   runPeriodicUpdateCheck,
+  runsCommand,
   setupCommand,
   uninstallCommand,
 } from "@hopper/core";
@@ -39,6 +40,8 @@ const cli = await createCLI({
 cli.command(setupCommand);
 
 cli.command(issueCommand);
+
+cli.command(runsCommand);
 
 cli.command(createUpgradeCommand(pkg.version));
 

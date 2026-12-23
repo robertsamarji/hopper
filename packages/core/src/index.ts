@@ -552,3 +552,52 @@ export type {
 } from "./issue.ts";
 
 export { issueCommand } from "./commands/issue.ts";
+
+export {
+  buildListRunsFilter,
+  hasActiveRunsFilters,
+  parseRunsListFlags,
+  resolveRunsEmptyState,
+  resolveRunsScope,
+} from "./runs-query.ts";
+
+export type {
+  ParsedRunsListQuery,
+  ParseRunsListFlagsResult,
+  ResolvedRunsScope,
+  ResolveRunsEmptyStateInput,
+  ResolveRunsScopeOptions,
+  RunsEmptyState,
+  RunsListFlagInput,
+  RunsScopeInput,
+} from "./runs-query.ts";
+
+export {
+  formatLocalTimestamp,
+  formatRunShowDocument,
+  formatRunsTable,
+  shouldUseAnsiColor,
+} from "./runs-format.ts";
+
+export type { AnsiColorOptions, FormatRunShowOptions } from "./runs-format.ts";
+
+export { executeRunsDelete, executeRunsList, executeRunsShow } from "./runs.ts";
+
+export type {
+  RunsCommandBaseOptions,
+  RunsCommandResult,
+  RunsDeleteFlagInput,
+  RunsDeleteOptions,
+  RunsDeleteOutputPayload,
+  RunsListOptions,
+  RunsPrompt,
+  RunsShowOptions,
+  RunsStructuredOutput,
+} from "./runs.ts";
+
+export {
+  runsCommand,
+  runsCommandOptions,
+  runsDeleteCommand,
+  runsShowCommand,
+} from "./commands/runs.ts";
