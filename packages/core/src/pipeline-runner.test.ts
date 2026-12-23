@@ -18,6 +18,8 @@ import type {
   SharedPipeline,
 } from "./hopper-config-schema.ts";
 import { runPipeline } from "./pipeline-runner.ts";
+import type { PipelineEvent } from "./pipeline-runner.ts";
+import { createSecretRedactor } from "./redaction.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
 const TEST_REPO = { owner: "robertsamarji", repo: "hopper" };
@@ -1907,6 +1909,680 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
         "Check",
         "StopStep",
       ]);
+    }
+  });
+});
+
+const createDeterministicClock = (startIso: string, stepMs = 100) => {
+  let currentMs = Date.parse(startIso);
+
+  return (): Date => {
+    const date = new Date(currentMs);
+    currentMs += stepMs;
+
+    return date;
+  };
+};
+
+describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Cancellation)", () => {
+  it("emits all 8 PipelineEvent variants in exact order across shared Outcome Handlers, retries, and prompt steps", async () => {
+    const secret = "pipeline_custom_secret_77777";
+    const redactor = createSecretRedactor({ literals: [secret] });
+    const events: PipelineEvent[] = [];
+    const preloadedContext = makeIssueContext(false);
+    let fetchCalled = false;
+
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Check",
+          type: "command",
+          command: `echo "run ${secret} #{{issue.number}}"`,
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: {
+            action: "command",
+            command: `echo "cleanup ${secret}"`,
+            timeoutSeconds: 10,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Outcome Handler schema uses `then`.
+            then: { action: "continue" },
+          },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Fix the check failure." },
+            maxOutputChars: 1000,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Outcome Handler schema uses `then`.
+            then: { action: "retry", maxRetries: 1 },
+          },
+        },
+        {
+          name: "Review",
+          type: "prompt",
+          model: "gemini-4-neon-xhigh",
+          permissions: "plan",
+          timeoutSeconds: 60,
+          prompt: { source: "file", path: ".hopper/prompts/review.md" },
+        },
+      ],
+    };
+
+    let checkAttempts = 0;
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map([
+        [".hopper/prompts/review.md", "Review changes for #{{issue.number}}."],
+      ]),
+      issueContext: preloadedContext,
+      redactor,
+      now: createDeterministicClock("2026-12-23T12:00:00.000Z", 50),
+      onEvent: (event) => {
+        events.push(event);
+      },
+      fetchIssueContext: async () => {
+        fetchCalled = true;
+
+        return await createStaticIssueContextFetcher(false)();
+      },
+      runCommandProcess: async (command) => {
+        if (command.startsWith('echo "run ')) {
+          checkAttempts += 1;
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: checkAttempts === 1 ? 1 : 0,
+            stdout: `out ${secret}`,
+            stderr: checkAttempts === 1 ? `err ${secret}` : "",
+          });
+        }
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "cleaned",
+          stderr: "",
+        });
+      },
+      runAgyProcess: async () =>
+        await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "shared-conv-001",
+            status: "SUCCESS",
+            response: `Fixed ${secret}`,
+            duration_seconds: 1.5,
+            num_turns: 2,
+          }),
+          stderr: "",
+        }),
+    });
+
+    expect(fetchCalled).toBe(false);
+    expect(result.ok).toBe(true);
+
+    expect(events.map((event) => event.type)).toEqual([
+      "step-started",
+      "command-attempt-started",
+      "command-attempt-finished",
+      "outcome-handler-started",
+      "shared-conversation-established",
+      "outcome-handler-finished",
+      "command-attempt-started",
+      "command-attempt-finished",
+      "outcome-handler-started",
+      "outcome-handler-finished",
+      "step-finished",
+      "step-started",
+      "step-finished",
+    ]);
+
+    // All events carry ISO-8601 UTC timestamps from injected clock
+    expect(events[0]?.at).toBe("2026-12-23T12:00:00.000Z");
+
+    // Redacted command in command-attempt-started and outcome-handler-started
+    const attempt1Start = events.at(1);
+    const onSuccessStart = events.at(8);
+    const reviewStart = events.at(11);
+
+    expect(attempt1Start?.type).toBe("command-attempt-started");
+
+    if (attempt1Start?.type === "command-attempt-started") {
+      expect(attempt1Start.command).toBe('echo "run [REDACTED] #44"');
+      expect(attempt1Start.maxAttempts).toBe(2);
+    }
+
+    expect(onSuccessStart?.type).toBe("outcome-handler-started");
+
+    if (
+      onSuccessStart?.type === "outcome-handler-started" &&
+      onSuccessStart.handlerAction === "command"
+    ) {
+      expect(onSuccessStart.command).toBe('echo "cleanup [REDACTED]"');
+    }
+
+    expect(reviewStart?.type).toBe("step-started");
+
+    if (
+      reviewStart?.type === "step-started" &&
+      reviewStart.stepType === "prompt"
+    ) {
+      expect(reviewStart.promptSource).toEqual({
+        source: "file",
+        path: ".hopper/prompts/review.md",
+      });
+    }
+  });
+
+  it("preserves succeeded mainTurn on prompt-summarization-failed and emits prompt-summarization-started", async () => {
+    const events: PipelineEvent[] = [];
+    const preloadedContext = makeIssueContext(false);
+
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 60,
+          },
+        },
+      ],
+    };
+
+    let agyCallCount = 0;
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      now: createDeterministicClock("2026-12-23T12:00:00.000Z"),
+      onEvent: (event) => {
+        events.push(event);
+      },
+      runAgyProcess: async () => {
+        agyCallCount += 1;
+
+        if (agyCallCount === 1) {
+          return await Promise.resolve({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              conversation_id: "conv-main-1",
+              status: "SUCCESS",
+              response: "Implemented feature completely.",
+              duration_seconds: 12.4,
+              num_turns: 4,
+            }),
+            stderr: "minor warning",
+          });
+        }
+
+        return await Promise.resolve({
+          exitCode: 2,
+          stdout: "",
+          stderr: "summarizer error",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok && result.kind === "prompt-summarization-failed") {
+      expect(result.issueContext).toBe(preloadedContext);
+      expect(result.sharedConversationId).toBeNull();
+      expect(result.mainTurn).toEqual({
+        conversationId: "conv-main-1",
+        response: "Implemented feature completely.",
+        stderr: "minor warning",
+        durationSeconds: 12.4,
+        numTurns: 4,
+      });
+    } else {
+      throw new Error("Expected prompt-summarization-failed");
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "step-started",
+      "prompt-summarization-started",
+      "step-finished",
+    ]);
+
+    const [, sumStarted, stepFinished] = events;
+
+    if (sumStarted?.type === "prompt-summarization-started") {
+      expect(sumStarted.mainTurn.conversationId).toBe("conv-main-1");
+      expect(sumStarted.mainTurn.response).toBe(
+        "Implemented feature completely."
+      );
+    }
+
+    if (
+      stepFinished?.type === "step-finished" &&
+      stepFinished.stepType === "prompt"
+    ) {
+      expect(stepFinished.status).toBe("failed");
+      expect(stepFinished.mainTurn?.response).toBe(
+        "Implemented feature completely."
+      );
+      expect(stepFinished.summarization?.status).toBe("failed");
+    }
+  });
+
+  it("emits step-finished AFTER jump-limit-exceeded and invalid-jump-target checks with status failed", async () => {
+    const preloadedContext = makeIssueContext(false);
+
+    // 1. jump-limit-exceeded
+    const jumpLimitEvents: PipelineEvent[] = [];
+
+    const jumpLimitPipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Loop",
+          type: "command",
+          command: "echo loop",
+          timeoutSeconds: 10,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "jump", target: "Loop", maxJumps: 1 },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const jumpLimitResult = await runPipeline({
+      pipeline: jumpLimitPipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      onEvent: (event) => {
+        jumpLimitEvents.push(event);
+      },
+      runCommandProcess: async () =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "loop",
+          stderr: "",
+        }),
+    });
+
+    expect(jumpLimitResult.ok).toBe(false);
+
+    if (!jumpLimitResult.ok) {
+      expect(jumpLimitResult.kind).toBe("jump-limit-exceeded");
+
+      if (jumpLimitResult.kind === "jump-limit-exceeded") {
+        expect(jumpLimitResult.issueContext).toBe(preloadedContext);
+        expect(jumpLimitResult.sharedConversationId).toBeNull();
+      }
+    }
+
+    const finishedEvents = jumpLimitEvents.filter(
+      (event) => event.type === "step-finished"
+    );
+
+    expect(finishedEvents).toHaveLength(2);
+
+    const [visit1Finished, visit2Finished] = finishedEvents;
+
+    if (
+      visit1Finished?.type === "step-finished" &&
+      visit1Finished.stepType === "command"
+    ) {
+      expect(visit1Finished.status).toBe("succeeded");
+      expect(visit1Finished.transition.action).toBe("jump");
+    }
+
+    if (
+      visit2Finished?.type === "step-finished" &&
+      visit2Finished.stepType === "command"
+    ) {
+      expect(visit2Finished.status).toBe("failed");
+      expect(visit2Finished.transition.action).toBe("jump-limit-exceeded");
+    }
+
+    // 2. invalid-jump-target
+    const invalidTargetEvents: PipelineEvent[] = [];
+
+    const invalidTargetPipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "JumpBad",
+          type: "command",
+          command: "echo bad",
+          timeoutSeconds: 10,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "jump", target: "NonExistent", maxJumps: 1 },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const invalidTargetResult = await runPipeline({
+      pipeline: invalidTargetPipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      onEvent: (event) => {
+        invalidTargetEvents.push(event);
+      },
+      runCommandProcess: async () =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "bad",
+          stderr: "",
+        }),
+    });
+
+    expect(invalidTargetResult.ok).toBe(false);
+
+    if (!invalidTargetResult.ok) {
+      expect(invalidTargetResult.kind).toBe("invalid-jump-target");
+    }
+
+    const lastEvent = invalidTargetEvents.at(-1);
+    expect(lastEvent?.type).toBe("step-finished");
+
+    if (
+      lastEvent?.type === "step-finished" &&
+      lastEvent.stepType === "command"
+    ) {
+      expect(lastEvent.status).toBe("failed");
+      expect(lastEvent.transition.action).toBe("invalid-jump-target");
+    }
+  });
+
+  it("checks signal.aborted before new steps, summarization turns, retry attempts, and Outcome Handlers", async () => {
+    const preloadedContext = makeIssueContext(false);
+
+    // 1. Abort before starting step 2 (between steps)
+    const betweenStepsController = new AbortController();
+    const betweenStepsEvents: PipelineEvent[] = [];
+    let step2Called = false;
+
+    const twoStepPipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Step1",
+          type: "command",
+          command: "echo 1",
+          timeoutSeconds: 10,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "Step2",
+          type: "command",
+          command: "echo 2",
+          timeoutSeconds: 10,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const betweenResult = await runPipeline({
+      pipeline: twoStepPipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      signal: betweenStepsController.signal,
+      onEvent: (event) => {
+        betweenStepsEvents.push(event);
+
+        if (event.type === "step-finished" && event.stepName === "Step1") {
+          betweenStepsController.abort();
+        }
+      },
+      runCommandProcess: async (command) => {
+        if (command === "echo 2") {
+          step2Called = true;
+        }
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+        });
+      },
+    });
+
+    expect(step2Called).toBe(false);
+    expect(betweenResult.ok).toBe(false);
+
+    if (!betweenResult.ok && betweenResult.kind === "interrupted") {
+      expect(betweenResult.stepName).toBeNull();
+      expect(betweenResult.issueContext).toBe(preloadedContext);
+      expect(betweenResult.completedSteps).toHaveLength(1);
+    } else {
+      throw new Error("Expected interrupted between steps");
+    }
+
+    expect(
+      betweenStepsEvents.some(
+        (event) => event.type === "step-started" && event.stepName === "Step2"
+      )
+    ).toBe(false);
+
+    // 2. Abort after main turn succeeds, before summarization turn starts
+    const beforeSumController = new AbortController();
+    const beforeSumEvents: PipelineEvent[] = [];
+    let agyCalls = 0;
+
+    const sumPipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Plan",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Plan" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 30,
+          },
+        },
+      ],
+    };
+
+    const sumInterrupted = await runPipeline({
+      pipeline: sumPipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      signal: beforeSumController.signal,
+      onEvent: (event) => {
+        beforeSumEvents.push(event);
+      },
+      onAgyStderr: () => {
+        // Triggered on exit 0 after main turn completes, before summarization begins
+        beforeSumController.abort();
+      },
+      runAgyProcess: async () => {
+        agyCalls += 1;
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "conv-1",
+            status: "SUCCESS",
+            response: "Plan done",
+          }),
+          stderr: "non-fatal warning",
+        });
+      },
+    });
+
+    expect(agyCalls).toBe(1);
+    expect(sumInterrupted.ok).toBe(false);
+
+    if (!sumInterrupted.ok) {
+      expect(sumInterrupted.kind).toBe("interrupted");
+    }
+
+    expect(
+      beforeSumEvents.some(
+        (event) => event.type === "prompt-summarization-started"
+      )
+    ).toBe(false);
+    const sumFinished = beforeSumEvents.at(-1);
+    expect(sumFinished?.type).toBe("step-finished");
+
+    if (
+      sumFinished?.type === "step-finished" &&
+      sumFinished.stepType === "prompt"
+    ) {
+      expect(sumFinished.status).toBe("interrupted");
+      expect(sumFinished.mainTurn?.response).toBe("Plan done");
+    }
+
+    // 3. Abort before Outcome Handler
+    const beforeHandlerController = new AbortController();
+    let handlerCalled = false;
+
+    const retryPipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Check",
+          type: "command",
+          command: "echo check",
+          timeoutSeconds: 10,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "command",
+            command: "echo fix",
+            timeoutSeconds: 10,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Outcome Handler schema uses `then`.
+            then: { action: "retry", maxRetries: 2 },
+          },
+        },
+      ],
+    };
+
+    const handlerInterrupted = await runPipeline({
+      pipeline: retryPipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      signal: beforeHandlerController.signal,
+      onEvent: (event) => {
+        if (event.type === "command-attempt-finished") {
+          beforeHandlerController.abort();
+        }
+      },
+      runCommandProcess: async (command) => {
+        if (command === "echo fix") {
+          handlerCalled = true;
+        }
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: 1,
+          stdout: "",
+          stderr: "fail",
+        });
+      },
+    });
+
+    expect(handlerCalled).toBe(false);
+    expect(handlerInterrupted.ok).toBe(false);
+
+    if (!handlerInterrupted.ok && handlerInterrupted.kind === "interrupted") {
+      expect(handlerInterrupted.stepName).toBe("Check");
+    } else {
+      throw new Error("Expected interrupted before Outcome Handler");
+    }
+
+    // 4. Abort after Outcome Handler succeeds, before retry attempt 2 starts
+    const beforeRetryController = new AbortController();
+    let checkAttemptCount = 0;
+
+    const retryInterrupted = await runPipeline({
+      pipeline: retryPipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      issueContext: preloadedContext,
+      signal: beforeRetryController.signal,
+      onEvent: (event) => {
+        if (event.type === "outcome-handler-finished") {
+          beforeRetryController.abort();
+        }
+      },
+      runCommandProcess: async (command) => {
+        if (command === "echo check") {
+          checkAttemptCount += 1;
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            stdout: "",
+            stderr: "fail",
+          });
+        }
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "fixed",
+          stderr: "",
+        });
+      },
+    });
+
+    expect(checkAttemptCount).toBe(1);
+    expect(retryInterrupted.ok).toBe(false);
+
+    if (!retryInterrupted.ok && retryInterrupted.kind === "interrupted") {
+      expect(retryInterrupted.stepName).toBe("Check");
+    } else {
+      throw new Error("Expected interrupted before retry attempt 2");
     }
   });
 });

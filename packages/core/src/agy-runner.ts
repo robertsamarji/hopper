@@ -1,9 +1,16 @@
 import { z } from "zod";
 
 import type { AgyProcessResult } from "./external-cli.ts";
-import { buildGitHubChildEnv, redactSensitiveTokens } from "./github-auth.ts";
+import { buildGitHubChildEnv } from "./github-auth.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { PromptPermissions } from "./hopper-config-schema.ts";
+import {
+  DEFAULT_CANCEL_GRACE_PERIOD_MS,
+  isAnySignalAborted,
+  runDetachedProcess,
+} from "./process-group.ts";
+import { createFallbackSecretRedactor } from "./redaction.ts";
+import type { SecretRedactor } from "./redaction.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
 const LINE_SPLIT_PATTERN = /\r?\n/u;
@@ -37,12 +44,24 @@ export interface AgyPromptProcessOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
   stdin: string;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  cancelGracePeriodMs?: number;
 }
+
+export type AgyPromptProcessResult =
+  | AgyProcessResult
+  | {
+      interrupted: true;
+      exitCode: number | null;
+      stdout: string;
+      stderr: string;
+    };
 
 export type AgyPromptProcessRunner = (
   args: string[],
   options: AgyPromptProcessOptions
-) => Promise<AgyProcessResult>;
+) => Promise<AgyPromptProcessResult>;
 
 export interface BuildAgyPromptArgsOptions {
   model: string;
@@ -56,6 +75,10 @@ export interface RunAgyPromptTurnOptions extends BuildAgyPromptArgsOptions {
   cwd: string;
   auth: ResolvedGitHubAuth;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  cancelGracePeriodMs?: number;
+  redactor?: SecretRedactor;
   runProcess?: AgyPromptProcessRunner;
   onStderr?: (stderr: string) => void;
 }
@@ -67,6 +90,10 @@ export interface RunAgySummarizationTurnOptions {
   cwd: string;
   auth: ResolvedGitHubAuth;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  cancelGracePeriodMs?: number;
+  redactor?: SecretRedactor;
   runProcess?: AgyPromptProcessRunner;
   onStderr?: (stderr: string) => void;
 }
@@ -84,7 +111,8 @@ export type AgyPromptTurnFailureKind =
   | "spawn-error"
   | "malformed-json"
   | "agy-error"
-  | "empty-response";
+  | "empty-response"
+  | "interrupted";
 
 export interface AgyPromptTurnFailure {
   ok: false;
@@ -170,23 +198,59 @@ export const parseAgyErrorFromStderr = (
 
 export const defaultAgyPromptProcessRunner: AgyPromptProcessRunner = async (
   args,
-  { cwd, env, stdin }
-): Promise<AgyProcessResult> => {
-  const proc = Bun.spawn(args, {
+  { cwd, env, stdin, signal, forceKillSignal, cancelGracePeriodMs }
+): Promise<AgyPromptProcessResult> => {
+  const [command, ...commandArgs] = args;
+
+  if (command === undefined) {
+    throw new Error("`agy` process command args must not be empty.");
+  }
+
+  const result = await runDetachedProcess({
+    command,
+    args: commandArgs,
     cwd,
     env,
-    stdin: new Response(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
+    stdin,
+    signal,
+    forceKillSignal,
+    cancelGracePeriodMs: cancelGracePeriodMs ?? DEFAULT_CANCEL_GRACE_PERIOD_MS,
   });
 
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  if (result.status === "interrupted") {
+    return {
+      interrupted: true,
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+  }
 
-  return { exitCode, stdout, stderr };
+  if (result.status === "error") {
+    throw new Error(result.errorMessage);
+  }
+
+  if (result.status === "signaled") {
+    return {
+      exitCode: 1,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+  }
+
+  if (result.status === "timed_out") {
+    return {
+      exitCode: 1,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+  }
+
+  return {
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 };
 
 const tryParseAgyJsonOutput = (
@@ -246,7 +310,8 @@ const buildAgyFailureMessage = (
   exitCode: number,
   parsedOutput: AgyJsonOutput | null,
   agyError: AgyStructuredError | null,
-  redactedStderr: string
+  redactedStderr: string,
+  redactor: SecretRedactor
 ): string => {
   const details: string[] = [];
 
@@ -268,7 +333,7 @@ const buildAgyFailureMessage = (
     parsedOutput?.error !== undefined &&
     parsedOutput.error.trim().length > 0
   ) {
-    details.push(parsedOutput.error.trim());
+    details.push(redactor.redact(parsedOutput.error.trim()));
   } else if (redactedStderr.trim().length > 0) {
     details.push(redactedStderr.trim());
   }
@@ -277,18 +342,16 @@ const buildAgyFailureMessage = (
     return "`agy` prompt turn failed.";
   }
 
-  return `\`agy\` prompt turn failed: ${details.join("; ")}.`;
+  return redactor.redact(`\`agy\` prompt turn failed: ${details.join("; ")}.`);
 };
-
-const getKnownToken = (auth: ResolvedGitHubAuth): string | undefined =>
-  auth.kind === "token" ? auth.token : undefined;
 
 const evaluateParsedAgyOutput = (
   exitCode: number,
   output: AgyJsonOutput,
   agyError: AgyStructuredError | null,
-  stdout: string,
-  redactedStderr: string
+  redactedStdout: string,
+  redactedStderr: string,
+  redactor: SecretRedactor
 ): AgyPromptTurnResult => {
   const isSuccess =
     exitCode === 0 &&
@@ -303,13 +366,14 @@ const evaluateParsedAgyOutput = (
         exitCode,
         output,
         agyError,
-        redactedStderr
+        redactedStderr,
+        redactor
       ),
       exitCode,
       status: output.status,
       finishedReason: output.finished_reason ?? null,
       agyError,
-      stdout,
+      stdout: redactedStdout,
       stderr: redactedStderr,
     };
   }
@@ -325,7 +389,7 @@ const evaluateParsedAgyOutput = (
       status: output.status,
       finishedReason: null,
       agyError,
-      stdout,
+      stdout: redactedStdout,
       stderr: redactedStderr,
     };
   }
@@ -333,7 +397,7 @@ const evaluateParsedAgyOutput = (
   const successResult: AgyPromptTurnSuccess = {
     ok: true,
     conversationId,
-    response: output.response ?? "",
+    response: redactor.redact(output.response ?? ""),
     stderr: redactedStderr,
   };
 
@@ -348,25 +412,133 @@ const evaluateParsedAgyOutput = (
   return successResult;
 };
 
+const isAgyProcessInterrupted = (
+  processResult: AgyPromptProcessResult,
+  options: RunAgyPromptTurnOptions
+): boolean =>
+  ("interrupted" in processResult && processResult.interrupted) ||
+  isAnySignalAborted(options.signal, options.forceKillSignal);
+
+const evaluateAgyProcessResult = (
+  processResult: AgyPromptProcessResult,
+  options: RunAgyPromptTurnOptions,
+  redactor: SecretRedactor
+): AgyPromptTurnResult => {
+  const redactedStderr = redactor.redact(processResult.stderr);
+  const redactedStdout = redactor.redact(processResult.stdout);
+  const agyError = parseAgyErrorFromStderr(redactedStderr);
+
+  if (isAgyProcessInterrupted(processResult, options)) {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: "`agy` prompt turn was interrupted.",
+      exitCode: processResult.exitCode,
+      status: null,
+      finishedReason: null,
+      agyError,
+      stdout: redactedStdout,
+      stderr: redactedStderr,
+    };
+  }
+
+  const exitCode = processResult.exitCode ?? 1;
+  const parsedOutput = tryParseAgyJsonOutput(processResult.stdout);
+
+  if (exitCode === 0 && redactedStderr.trim().length > 0) {
+    options.onStderr?.(redactedStderr);
+  }
+
+  if (!parsedOutput.ok) {
+    if (exitCode !== 0) {
+      return {
+        ok: false,
+        kind: "agy-error",
+        message: buildAgyFailureMessage(
+          exitCode,
+          null,
+          agyError,
+          redactedStderr,
+          redactor
+        ),
+        exitCode,
+        status: null,
+        finishedReason: null,
+        agyError,
+        stdout: redactedStdout,
+        stderr: redactedStderr,
+      };
+    }
+
+    return {
+      ok: false,
+      kind: "malformed-json",
+      message:
+        agyError === null
+          ? parsedOutput.reason
+          : redactor.redact(
+              `${parsedOutput.reason} AGY_ERROR (${formatAgyErrorSummary(agyError)}).`
+            ),
+      exitCode,
+      status: null,
+      finishedReason: null,
+      agyError,
+      stdout: redactedStdout,
+      stderr: redactedStderr,
+    };
+  }
+
+  return evaluateParsedAgyOutput(
+    exitCode,
+    parsedOutput.data,
+    agyError,
+    redactedStdout,
+    redactedStderr,
+    redactor
+  );
+};
+
 export const runAgyPromptTurn = async (
   options: RunAgyPromptTurnOptions
 ): Promise<AgyPromptTurnResult> => {
   const args = buildAgyPromptArgs(options);
   const env = buildGitHubChildEnv(options.auth, options.env ?? process.env);
   const runProcess = options.runProcess ?? defaultAgyPromptProcessRunner;
-  const knownToken = getKnownToken(options.auth);
 
-  let processResult: AgyProcessResult;
+  const redactor =
+    options.redactor ?? createFallbackSecretRedactor(options.auth, options.env);
+
+  const cancelGracePeriodMs =
+    options.cancelGracePeriodMs ?? DEFAULT_CANCEL_GRACE_PERIOD_MS;
+
+  if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: "`agy` prompt turn was interrupted.",
+      exitCode: null,
+      status: null,
+      finishedReason: null,
+      agyError: null,
+      stdout: "",
+      stderr: "",
+    };
+  }
+
+  let processResult: AgyPromptProcessResult;
 
   try {
     processResult = await runProcess(args, {
       cwd: options.cwd,
       env,
       stdin: options.stdin,
+      signal: options.signal,
+      forceKillSignal: options.forceKillSignal,
+      cancelGracePeriodMs,
     });
   } catch (error) {
     const rawDetail = error instanceof Error ? error.message : String(error);
-    const detail = redactSensitiveTokens(rawDetail, knownToken);
+    const detail = redactor.redact(rawDetail);
 
     return {
       ok: false,
@@ -381,61 +553,7 @@ export const runAgyPromptTurn = async (
     };
   }
 
-  const redactedStderr = redactSensitiveTokens(
-    processResult.stderr,
-    knownToken
-  );
-
-  const agyError = parseAgyErrorFromStderr(redactedStderr);
-  const parsedOutput = tryParseAgyJsonOutput(processResult.stdout);
-
-  if (processResult.exitCode === 0 && redactedStderr.trim().length > 0) {
-    options.onStderr?.(redactedStderr);
-  }
-
-  if (!parsedOutput.ok) {
-    if (processResult.exitCode !== 0) {
-      return {
-        ok: false,
-        kind: "agy-error",
-        message: buildAgyFailureMessage(
-          processResult.exitCode,
-          null,
-          agyError,
-          redactedStderr
-        ),
-        exitCode: processResult.exitCode,
-        status: null,
-        finishedReason: null,
-        agyError,
-        stdout: processResult.stdout,
-        stderr: redactedStderr,
-      };
-    }
-
-    return {
-      ok: false,
-      kind: "malformed-json",
-      message:
-        agyError === null
-          ? parsedOutput.reason
-          : `${parsedOutput.reason} AGY_ERROR (${formatAgyErrorSummary(agyError)}).`,
-      exitCode: processResult.exitCode,
-      status: null,
-      finishedReason: null,
-      agyError,
-      stdout: processResult.stdout,
-      stderr: redactedStderr,
-    };
-  }
-
-  return evaluateParsedAgyOutput(
-    processResult.exitCode,
-    parsedOutput.data,
-    agyError,
-    processResult.stdout,
-    redactedStderr
-  );
+  return evaluateAgyProcessResult(processResult, options, redactor);
 };
 
 export const runAgySummarizationTurn = async (
@@ -450,6 +568,10 @@ export const runAgySummarizationTurn = async (
     cwd: options.cwd,
     auth: options.auth,
     env: options.env,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    cancelGracePeriodMs: options.cancelGracePeriodMs,
+    redactor: options.redactor,
     runProcess: options.runProcess,
     onStderr: options.onStderr,
   });

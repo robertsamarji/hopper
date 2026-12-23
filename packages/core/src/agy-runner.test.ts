@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import {
   buildAgyPromptArgs,
+  defaultAgyPromptProcessRunner,
   mapPermissionsToAgyFlags,
   parseAgyErrorFromStderr,
   runAgyPromptTurn,
@@ -13,6 +17,7 @@ import type {
 } from "./agy-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { PromptPermissions } from "./hopper-config-schema.ts";
+import { createSecretRedactor } from "./redaction.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
 const TOKEN_AUTH: ResolvedGitHubAuth = {
@@ -490,6 +495,268 @@ describe("runAgySummarizationTurn", () => {
     if (!result.ok) {
       expect(result.kind).toBe("agy-error");
       expect(result.finishedReason).toBe("MAX_TURNS");
+    }
+  });
+});
+
+const isProcessAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+};
+
+const waitForFile = async (
+  filePath: string,
+  timeoutMs: number
+): Promise<string> => {
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- Polling for child PID file creation in subprocess test.
+      const rawContent = await readFile(filePath, "utf-8");
+      const content = rawContent.trim();
+
+      if (content.length > 0) {
+        return content;
+      }
+    } catch {
+      // File not yet created.
+    }
+
+    // oxlint-disable-next-line no-await-in-loop -- Short polling interval in subprocess test.
+    await Bun.sleep(25);
+  }
+
+  throw new Error(`Timed out waiting for file ${filePath}.`);
+};
+
+describe("defaultAgyPromptProcessRunner & runAgyPromptTurn cancellation", () => {
+  it("terminates detached process group via SIGTERM -> grace -> SIGKILL and returns drained stdout/stderr", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "hopper-agy-cancel-"));
+    const readyFile = path.join(tempDir, "ready.pid");
+
+    try {
+      const controller = new AbortController();
+
+      const script = [
+        'trap "" TERM',
+        "sh -c 'trap \"\" TERM; sleep 60' &",
+        "child_pid=$!",
+        `printf "%s" "$child_pid" > "${readyFile}"`,
+        'printf "partial-stdout"',
+        'printf "partial-stderr" >&2',
+        "sleep 60",
+      ].join("\n");
+
+      const procPromise = defaultAgyPromptProcessRunner(
+        ["/bin/sh", "-c", script],
+        {
+          cwd: tempDir,
+          env: process.env,
+          stdin: "prompt payload",
+          signal: controller.signal,
+          cancelGracePeriodMs: 120,
+        }
+      );
+
+      const childPid = Number(await waitForFile(readyFile, 5000));
+      expect(isProcessAlive(childPid)).toBe(true);
+
+      controller.abort();
+
+      const result = await procPromise;
+
+      expect("interrupted" in result && result.interrupted).toBe(true);
+      expect(result.stdout).toContain("partial-stdout");
+      expect(result.stderr).toContain("partial-stderr");
+
+      await Bun.sleep(50);
+      expect(isProcessAlive(childPid)).toBe(false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("escalates immediately to SIGKILL on forceKillSignal", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "hopper-agy-force-"));
+    const readyFile = path.join(tempDir, "ready.pid");
+
+    try {
+      const controller = new AbortController();
+      const forceController = new AbortController();
+
+      const script = [
+        'trap "" TERM',
+        "sh -c 'trap \"\" TERM; sleep 60' &",
+        "child_pid=$!",
+        `printf "%s" "$child_pid" > "${readyFile}"`,
+        "sleep 60",
+      ].join("\n");
+
+      const procPromise = defaultAgyPromptProcessRunner(
+        ["/bin/sh", "-c", script],
+        {
+          cwd: tempDir,
+          env: process.env,
+          stdin: "prompt payload",
+          signal: controller.signal,
+          forceKillSignal: forceController.signal,
+          cancelGracePeriodMs: 10_000,
+        }
+      );
+
+      const childPid = Number(await waitForFile(readyFile, 5000));
+      expect(isProcessAlive(childPid)).toBe(true);
+
+      const startedAt = Date.now();
+      controller.abort();
+      await Bun.sleep(50);
+      forceController.abort();
+
+      const result = await procPromise;
+      const elapsedMs = Date.now() - startedAt;
+
+      expect("interrupted" in result && result.interrupted).toBe(true);
+      expect(elapsedMs).toBeLessThan(3000);
+
+      await Bun.sleep(50);
+      expect(isProcessAlive(childPid)).toBe(false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles EPIPE safely when child exits before reading stdin", async () => {
+    const result = await defaultAgyPromptProcessRunner(
+      ["/bin/sh", "-c", "exit 0"],
+      {
+        cwd: process.cwd(),
+        env: process.env,
+        stdin: "x".repeat(256 * 1024),
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("returns interrupted with redacted stdout/stderr from runAgyPromptTurn", async () => {
+    const controller = new AbortController();
+
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "Do work",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: controller.signal,
+      runProcess: async () => {
+        controller.abort();
+
+        return await Promise.resolve({
+          interrupted: true,
+          exitCode: null,
+          stdout: `partial ${TOKEN_AUTH.token}`,
+          stderr: `stderr ${TOKEN_AUTH.token}`,
+        });
+      },
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+      expect(result.stdout).toBe("partial [REDACTED]");
+      expect(result.stderr).toBe("stderr [REDACTED]");
+    }
+  });
+
+  it("redacts response, summary, stderr, failure stdout/message, and agyError via injected SecretRedactor", async () => {
+    const customSecret = "provider_secret_value_abcdef123";
+    const redactor = createSecretRedactor({ literals: [customSecret] });
+
+    const successTurn = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      redactor,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-redacted",
+          status: "SUCCESS",
+          response: `Used key ${customSecret} and Authorization: Bearer my_bearer_secret`,
+        }),
+        stderr: `warn ${customSecret}`,
+      }),
+    });
+
+    expect(successTurn.ok).toBe(true);
+
+    if (successTurn.ok) {
+      expect(successTurn.response).toBe(
+        "Used key [REDACTED] and Authorization: Bearer [REDACTED]"
+      );
+      expect(successTurn.stderr).toBe("warn [REDACTED]");
+    }
+
+    const summaryTurn = await runAgySummarizationTurn({
+      conversationId: "conv-redacted",
+      model: "gemini-helium-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      redactor,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-redacted",
+          status: "SUCCESS",
+          response: `Summary with ${customSecret}`,
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(summaryTurn.ok).toBe(true);
+
+    if (summaryTurn.ok) {
+      expect(summaryTurn.response).toBe("Summary with [REDACTED]");
+    }
+
+    const failedTurn = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      redactor,
+      runProcess: createStaticAgyRunner({
+        exitCode: 2,
+        stdout: JSON.stringify({
+          status: "ERROR",
+          error: `api error ${customSecret}`,
+        }),
+        stderr: `AGY_ERROR: {"short_error":"bad ${customSecret}","status":"UNAUTHENTICATED"}`,
+      }),
+    });
+
+    expect(failedTurn.ok).toBe(false);
+
+    if (!failedTurn.ok) {
+      expect(failedTurn.stdout).not.toContain(customSecret);
+      expect(failedTurn.stderr).not.toContain(customSecret);
+      expect(failedTurn.message).not.toContain(customSecret);
+      expect(failedTurn.agyError?.short_error).toBe("bad [REDACTED]");
     }
   });
 });

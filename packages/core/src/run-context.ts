@@ -2,6 +2,7 @@ import { truncateOutputTail } from "./command-runner.ts";
 import type { CommandExecutionResult } from "./command-runner.ts";
 import { redactSensitiveTokens } from "./github-auth.ts";
 import type { CommandAddToContext } from "./hopper-config-schema.ts";
+import type { SecretRedactor } from "./redaction.ts";
 
 export const HOPPER_STEP_SUMMARIZATION_PROMPT = [
   "Provide a concise, factual handoff summary of the work completed in this step for subsequent steps in the Hopper Pipeline.",
@@ -33,6 +34,9 @@ export type CommandRunContextOutcome =
   | {
       status: "timed_out";
       timeoutSeconds: number;
+    }
+  | {
+      status: "interrupted";
     }
   | {
       status: "error";
@@ -71,6 +75,7 @@ export interface CreatePromptRunContextEntryInput {
   stepName: string;
   visit: number;
   summary: string;
+  redactor?: SecretRedactor;
 }
 
 export interface CreateCommandRunContextEntryInput {
@@ -80,6 +85,7 @@ export interface CreateCommandRunContextEntryInput {
   addToContext: CommandAddToContext;
   result: CommandExecutionResult;
   knownToken?: string;
+  redactor?: SecretRedactor;
 }
 
 export interface AssemblePromptStdinPayloadInput {
@@ -96,8 +102,18 @@ const escapeXmlAttribute = (value: string): string =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
 
+const redactText = (
+  text: string,
+  redactor?: SecretRedactor,
+  knownToken?: string
+): string =>
+  redactor === undefined
+    ? redactSensitiveTokens(text, knownToken)
+    : redactor.redact(text);
+
 const extractCommandOutcome = (
   result: CommandExecutionResult,
+  redactor?: SecretRedactor,
   knownToken?: string
 ): CommandRunContextOutcome => {
   if (result.status === "succeeded") {
@@ -119,9 +135,15 @@ const extractCommandOutcome = (
     };
   }
 
+  if (result.status === "interrupted") {
+    return {
+      status: "interrupted",
+    };
+  }
+
   return {
     status: "error",
-    errorMessage: redactSensitiveTokens(result.errorMessage, knownToken),
+    errorMessage: redactText(result.errorMessage, redactor, knownToken),
   };
 };
 
@@ -131,7 +153,7 @@ export const createPromptRunContextEntry = (
   type: "prompt",
   stepName: input.stepName,
   visit: input.visit,
-  summary: input.summary.trim(),
+  summary: redactText(input.summary.trim(), input.redactor),
 });
 
 export const createCommandRunContextEntry = (
@@ -141,7 +163,17 @@ export const createCommandRunContextEntry = (
     return null;
   }
 
-  const outcome = extractCommandOutcome(input.result, input.knownToken);
+  const outcome = extractCommandOutcome(
+    input.result,
+    input.redactor,
+    input.knownToken
+  );
+
+  const redactedCommand = redactText(
+    input.result.command,
+    input.redactor,
+    input.knownToken
+  );
 
   if (input.addToContext.mode === "basic") {
     return {
@@ -149,19 +181,21 @@ export const createCommandRunContextEntry = (
       mode: "basic",
       stepName: input.stepName,
       visit: input.visit,
-      command: input.result.command,
+      command: redactedCommand,
       attempts: input.attempts,
       outcome,
     };
   }
 
-  const redactedStdout = redactSensitiveTokens(
+  const redactedStdout = redactText(
     input.result.stdout,
+    input.redactor,
     input.knownToken
   );
 
-  const redactedStderr = redactSensitiveTokens(
+  const redactedStderr = redactText(
     input.result.stderr,
+    input.redactor,
     input.knownToken
   );
 
@@ -170,7 +204,7 @@ export const createCommandRunContextEntry = (
     mode: "full",
     stepName: input.stepName,
     visit: input.visit,
-    command: input.result.command,
+    command: redactedCommand,
     attempts: input.attempts,
     outcome,
     stdout: truncateOutputTail(

@@ -9,6 +9,7 @@ import {
   truncateOutputTail,
 } from "./command-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import { createSecretRedactor } from "./redaction.ts";
 
 const TOKEN_AUTH: ResolvedGitHubAuth = {
   kind: "token",
@@ -352,5 +353,178 @@ describe("formatTriggerCommandXml", () => {
     expect(succeededXml).toContain(
       '<hopper-trigger-command status="succeeded" exit-code="0">'
     );
+  });
+});
+
+describe("runShellCommand cancellation", () => {
+  it("terminates detached process group with SIGTERM -> grace -> SIGKILL and returns drained redacted stdout/stderr as interrupted", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "hopper-cancel-test-"));
+    const readyFile = path.join(tempDir, "ready.pid");
+
+    try {
+      const controller = new AbortController();
+
+      const commandPromise = runShellCommand({
+        command: [
+          'trap "" TERM',
+          "sh -c 'trap \"\" TERM; sleep 60' &",
+          "child_pid=$!",
+          `printf "%s" "$child_pid" > "${readyFile}"`,
+          'printf "out-secret=%s\\n" "$GH_TOKEN"',
+          'printf "err-secret=%s\\n" "$GH_TOKEN" >&2',
+          "sleep 60",
+        ].join("\n"),
+        cwd: tempDir,
+        auth: TOKEN_AUTH,
+        timeoutSeconds: 30,
+        cancelGracePeriodMs: 120,
+        signal: controller.signal,
+      });
+
+      const childPidText = await waitForFile(readyFile, 5000);
+      const childPid = Number(childPidText);
+
+      expect(Number.isInteger(childPid)).toBe(true);
+      expect(isProcessAlive(childPid)).toBe(true);
+
+      controller.abort();
+
+      const result = await commandPromise;
+
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe("interrupted");
+      expect(result.stdout).toContain("out-secret=[REDACTED]");
+      expect(result.stdout).not.toContain(TOKEN_AUTH.token);
+      expect(result.stderr).toContain("err-secret=[REDACTED]");
+      expect(result.stderr).not.toContain(TOKEN_AUTH.token);
+
+      await Bun.sleep(50);
+      expect(isProcessAlive(childPid)).toBe(false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("escalates immediately to SIGKILL when forceKillSignal aborts during cancel grace period", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "hopper-force-test-"));
+    const readyFile = path.join(tempDir, "ready.pid");
+
+    try {
+      const controller = new AbortController();
+      const forceController = new AbortController();
+
+      const commandPromise = runShellCommand({
+        command: [
+          'trap "" TERM',
+          "sh -c 'trap \"\" TERM; sleep 60' &",
+          "child_pid=$!",
+          `printf "%s" "$child_pid" > "${readyFile}"`,
+          "sleep 60",
+        ].join("\n"),
+        cwd: tempDir,
+        auth: GH_CLI_AUTH,
+        timeoutSeconds: 30,
+        cancelGracePeriodMs: 10_000,
+        signal: controller.signal,
+        forceKillSignal: forceController.signal,
+      });
+
+      const childPid = Number(await waitForFile(readyFile, 5000));
+      expect(isProcessAlive(childPid)).toBe(true);
+
+      const startedAt = Date.now();
+      controller.abort();
+      await Bun.sleep(50);
+      forceController.abort();
+
+      const result = await commandPromise;
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe("interrupted");
+      expect(elapsedMs).toBeLessThan(3000);
+
+      await Bun.sleep(50);
+      expect(isProcessAlive(childPid)).toBe(false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives cancellation precedence over command timeout when signal aborts before timeoutTimer fires", async () => {
+    const tempDir = await mkdtemp(
+      path.join(tmpdir(), "hopper-precedence-test-")
+    );
+
+    const readyFile = path.join(tempDir, "ready");
+
+    try {
+      const controller = new AbortController();
+
+      const commandPromise = runShellCommand({
+        command: [
+          'trap "" TERM',
+          `printf "ready" > "${readyFile}"`,
+          "sleep 60",
+        ].join("\n"),
+        cwd: tempDir,
+        auth: GH_CLI_AUTH,
+        timeoutSeconds: 0.3,
+        killGracePeriodMs: 100,
+        cancelGracePeriodMs: 500,
+        signal: controller.signal,
+      });
+
+      await waitForFile(readyFile, 5000);
+      // Abort before the 300ms timeoutTimer fires; grace period (500ms) extends past timeoutSeconds!
+      controller.abort();
+
+      const result = await commandPromise;
+
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe("interrupted");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("runShellCommand SecretRedactor propagation", () => {
+  it("executes raw command in /bin/sh -c while redacting result.command, stdout, stderr, and errorMessage", async () => {
+    const customSecret = "super_custom_provider_secret_999";
+    const redactor = createSecretRedactor({ literals: [customSecret] });
+    const expectedLen = customSecret.length;
+
+    const result = await runShellCommand({
+      command: `printf "len=%s val=%s" "${expectedLen}" "${customSecret}" && printf "err=%s" "${customSecret}" >&2`,
+      cwd: process.cwd(),
+      auth: GH_CLI_AUTH,
+      timeoutSeconds: 10,
+      redactor,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.command).not.toContain(customSecret);
+    expect(result.command).toContain("[REDACTED]");
+    // Raw secret was passed to /bin/sh -c, so stdout captured it and then redacted it
+    expect(result.stdout).toBe(`len=${expectedLen} val=[REDACTED]`);
+    expect(result.stderr).toBe("err=[REDACTED]");
+
+    const errorResult = await runShellCommand({
+      command: `echo "${customSecret}"`,
+      cwd: process.cwd(),
+      auth: GH_CLI_AUTH,
+      timeoutSeconds: 10,
+      redactor,
+      runProcess: async () =>
+        await Promise.reject(new Error(`spawn failed for ${customSecret}`)),
+    });
+
+    expect(errorResult.status).toBe("error");
+
+    if (errorResult.status === "error") {
+      expect(errorResult.command).toBe('echo "[REDACTED]"');
+      expect(errorResult.errorMessage).toBe("spawn failed for [REDACTED]");
+    }
   });
 });

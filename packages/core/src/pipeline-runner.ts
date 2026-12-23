@@ -3,6 +3,7 @@ import type {
   AgyPromptProcessRunner,
   AgyPromptTurnFailure,
   AgyPromptTurnResult,
+  AgyPromptTurnSuccess,
 } from "./agy-runner.ts";
 import { formatTriggerCommandXml, runShellCommand } from "./command-runner.ts";
 import type {
@@ -34,6 +35,9 @@ import type {
   PromptSource,
   SharedPromptStep,
 } from "./hopper-config-schema.ts";
+import { isAnySignalAborted } from "./process-group.ts";
+import { createFallbackSecretRedactor } from "./redaction.ts";
+import type { SecretRedactor } from "./redaction.ts";
 import {
   assemblePromptStdinPayload,
   createCommandRunContextEntry,
@@ -51,6 +55,200 @@ export type GitHubIssueContextFetcher = (
 ) => Promise<FetchGitHubIssueContextResult>;
 
 export type OutcomeHandlerBranch = "onSuccess" | "onFail";
+
+export type PipelinePromptSourceRef =
+  | { source: "inline" }
+  | { source: "file"; path: string };
+
+export interface PipelinePromptMainTurn {
+  conversationId: string;
+  response: string;
+  stderr: string;
+  durationSeconds: number | null;
+  numTurns: number | null;
+}
+
+export type PipelinePromptSummarizationResult =
+  | {
+      status: "succeeded";
+      model: string;
+      summary: string;
+      stderr: string;
+      durationSeconds: number | null;
+      numTurns: number | null;
+    }
+  | {
+      status: "failed" | "interrupted";
+      model: string;
+      failure: AgyPromptTurnFailure;
+    };
+
+export type PipelineCommandStepTransition =
+  | { action: "continue"; branch: OutcomeHandlerBranch }
+  | {
+      action: "stop";
+      outcome: "success" | "fail";
+      branch: OutcomeHandlerBranch;
+    }
+  | {
+      action: "jump";
+      target: string;
+      maxJumps: number;
+      branch: OutcomeHandlerBranch;
+    }
+  | { action: "retry-exhausted"; maxRetries: number }
+  | {
+      action: "outcome-handler-failed";
+      branch: OutcomeHandlerBranch;
+      handlerAction: "command" | "prompt";
+    }
+  | {
+      action: "jump-limit-exceeded";
+      target: string;
+      maxJumps: number;
+      branch: OutcomeHandlerBranch;
+    }
+  | {
+      action: "invalid-jump-target";
+      target: string;
+      branch: OutcomeHandlerBranch;
+    }
+  | { action: "interrupted" };
+
+export type PipelineStepStatus = "succeeded" | "failed" | "interrupted";
+
+export type PipelineEvent =
+  | {
+      type: "step-started";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      stepType: "prompt";
+      model: string;
+      permissions: PromptPermissions;
+      promptSource: PipelinePromptSourceRef;
+    }
+  | {
+      type: "step-started";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      stepType: "command";
+      maxRetries: number;
+    }
+  | {
+      type: "shared-conversation-established";
+      at: string;
+      conversationId: string;
+    }
+  | {
+      type: "prompt-summarization-started";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      model: string;
+      mainTurn: PipelinePromptMainTurn;
+    }
+  | {
+      type: "command-attempt-started";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      attempt: number;
+      maxAttempts: number;
+      command: string;
+    }
+  | {
+      type: "command-attempt-finished";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      attempt: number;
+      result: CommandExecutionResult;
+      durationMs: number;
+    }
+  | {
+      type: "outcome-handler-started";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      attempt: number;
+      branch: OutcomeHandlerBranch;
+      handlerAction: "command";
+      command: string;
+    }
+  | {
+      type: "outcome-handler-started";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      attempt: number;
+      branch: OutcomeHandlerBranch;
+      handlerAction: "prompt";
+      model: string;
+      permissions: PromptPermissions;
+      promptSource: PipelinePromptSourceRef;
+    }
+  | {
+      type: "outcome-handler-finished";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      attempt: number;
+      branch: OutcomeHandlerBranch;
+      handlerAction: "command";
+      result: CommandExecutionResult;
+      durationMs: number;
+      nextAction?: OnSuccessThen | OnFailThen;
+    }
+  | {
+      type: "outcome-handler-finished";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      attempt: number;
+      branch: OutcomeHandlerBranch;
+      handlerAction: "prompt";
+      result: AgyPromptTurnResult;
+      includedPreamble: boolean;
+      durationMs: number;
+      nextAction?: OnSuccessThen | OnFailThen;
+    }
+  | {
+      type: "step-finished";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      stepType: "prompt";
+      status: PipelineStepStatus;
+      durationMs: number;
+      includedPreamble: boolean;
+      mainTurn: PipelinePromptMainTurn | null;
+      failure: AgyPromptTurnFailure | null;
+      summarization: PipelinePromptSummarizationResult | null;
+    }
+  | {
+      type: "step-finished";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      stepType: "command";
+      status: PipelineStepStatus;
+      durationMs: number;
+      attempts: number;
+      transition: PipelineCommandStepTransition;
+    };
 
 export interface CompletedPromptStepResult {
   stepName: string;
@@ -80,6 +278,11 @@ export interface RunPipelineOptions {
   auth: ResolvedGitHubAuth;
   projectRoot: string;
   promptSnapshot: ReadonlyMap<string, string>;
+  issueContext?: GitHubIssueContext;
+  redactor?: SecretRedactor;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  cancelGracePeriodMs?: number;
   env?: NodeJS.ProcessEnv;
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
@@ -87,6 +290,8 @@ export interface RunPipelineOptions {
   runAgyProcess?: AgyPromptProcessRunner;
   runCommandProcess?: ShellCommandProcessRunner;
   onAgyStderr?: (stderr: string, context: { stepName: string }) => void;
+  onEvent?: (event: PipelineEvent) => void;
+  now?: () => Date;
 }
 
 export type RunPipelineSuccess =
@@ -117,10 +322,22 @@ export type RunPipelineFailure =
     }
   | {
       ok: false;
+      kind: "interrupted";
+      stepName: string | null;
+      message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
+      completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
+    }
+  | {
+      ok: false;
       kind: "prompt-step-failed";
       stepName: string;
       message: string;
       failure: AgyPromptTurnFailure;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -129,8 +346,11 @@ export type RunPipelineFailure =
       kind: "prompt-summarization-failed";
       stepName: string;
       conversationId: string;
+      mainTurn: PipelinePromptMainTurn;
       message: string;
       failure: AgyPromptTurnFailure;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -142,6 +362,8 @@ export type RunPipelineFailure =
       attempts: number;
       commandResult: CommandExecutionResult;
       message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -153,6 +375,8 @@ export type RunPipelineFailure =
       maxRetries: number;
       commandResult: CommandExecutionResult;
       message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -164,6 +388,8 @@ export type RunPipelineFailure =
       target: string;
       maxJumps: number;
       message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -174,6 +400,8 @@ export type RunPipelineFailure =
       branch: OutcomeHandlerBranch;
       target: string;
       message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -185,6 +413,8 @@ export type RunPipelineFailure =
       handlerAction: "command";
       commandResult: CommandExecutionResult;
       message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -196,6 +426,8 @@ export type RunPipelineFailure =
       handlerAction: "prompt";
       failure: AgyPromptTurnFailure;
       message: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     };
@@ -204,8 +436,12 @@ export type RunPipelineResult = RunPipelineSuccess | RunPipelineFailure;
 
 interface PipelineExecutionContext {
   options: RunPipelineOptions;
+  redactor: SecretRedactor;
+  now: () => Date;
+  issueContext: GitHubIssueContext;
   issuePreamble: string;
   sharedConversationId: string | null;
+  sequenceCounter: number;
   jumpCounts: Map<string, number>;
   stepVisitCounts: Map<string, number>;
   runContext: RunContextEntry[];
@@ -227,6 +463,10 @@ type CommandStepVisitResolution =
   | { kind: "stop-success"; completed: CompletedCommandStepResult }
   | {
       kind: "jump";
+      sequence: number;
+      visit: number;
+      startedAtMs: number;
+      attempts: number;
       target: string;
       maxJumps: number;
       branch: OutcomeHandlerBranch;
@@ -240,10 +480,61 @@ type ResolvedOutcomeAction =
       nextAction: OnSuccessThen | OnFailThen;
       triggerCommandDeliveredToShared: boolean;
     }
-  | { ok: false; failure: RunPipelineFailure };
+  | {
+      ok: false;
+      interrupted: boolean;
+      handlerAction: "command" | "prompt";
+      failure: RunPipelineFailure;
+    };
 
-const getKnownToken = (auth: ResolvedGitHubAuth): string | undefined =>
-  auth.kind === "token" ? auth.token : undefined;
+const defaultNow = (): Date => new Date();
+
+const toPromptSourceRef = (prompt: PromptSource): PipelinePromptSourceRef =>
+  prompt.source === "file"
+    ? { source: "file", path: prompt.path }
+    : { source: "inline" };
+
+const toPromptMainTurn = (
+  result: AgyPromptTurnSuccess
+): PipelinePromptMainTurn => ({
+  conversationId: result.conversationId,
+  response: result.response,
+  stderr: result.stderr,
+  durationSeconds: result.durationSeconds ?? null,
+  numTurns: result.numTurns ?? null,
+});
+
+const isCancelled = (ctx: PipelineExecutionContext): boolean =>
+  isAnySignalAborted(ctx.options.signal, ctx.options.forceKillSignal);
+
+const elapsedMsSince = (
+  ctx: PipelineExecutionContext,
+  startMs: number
+): number => Math.max(0, ctx.now().getTime() - startMs);
+
+const emitEvent = (
+  ctx: PipelineExecutionContext,
+  event: PipelineEvent
+): void => {
+  ctx.options.onEvent?.(event);
+};
+
+const buildInterruptedResult = (
+  ctx: PipelineExecutionContext,
+  stepName: string | null
+): RunPipelineFailure => ({
+  ok: false,
+  kind: "interrupted",
+  stepName,
+  message:
+    stepName === null
+      ? "Pipeline Run was interrupted."
+      : `Pipeline Run was interrupted during step ${JSON.stringify(stepName)}.`,
+  issueContext: ctx.issueContext,
+  sharedConversationId: ctx.sharedConversationId,
+  completedSteps: ctx.completedSteps,
+  runContext: ctx.runContext,
+});
 
 const buildAgyExecutionOptions = (
   ctx: PipelineExecutionContext,
@@ -252,6 +543,10 @@ const buildAgyExecutionOptions = (
   cwd: ctx.options.projectRoot,
   auth: ctx.options.auth,
   env: ctx.options.env,
+  signal: ctx.options.signal,
+  forceKillSignal: ctx.options.forceKillSignal,
+  cancelGracePeriodMs: ctx.options.cancelGracePeriodMs,
+  redactor: ctx.redactor,
   runProcess: ctx.options.runAgyProcess,
   onStderr:
     ctx.options.onAgyStderr === undefined
@@ -260,6 +555,12 @@ const buildAgyExecutionOptions = (
           ctx.options.onAgyStderr?.(stderr, { stepName });
         },
 });
+
+const nextStepSequence = (ctx: PipelineExecutionContext): number => {
+  ctx.sequenceCounter += 1;
+
+  return ctx.sequenceCounter;
+};
 
 const nextStepVisit = (
   ctx: PipelineExecutionContext,
@@ -295,7 +596,7 @@ const commitCommandStepVisitToRunContext = (
     attempts,
     addToContext: step.addToContext,
     result: commandResult,
-    knownToken: getKnownToken(ctx.options.auth),
+    redactor: ctx.redactor,
   });
 
   if (entry === null) {
@@ -321,6 +622,10 @@ const formatCommandFailureSummary = (
 
   if (result.status === "timed_out") {
     return `timed out after ${result.timeoutSeconds}s`;
+  }
+
+  if (result.status === "interrupted") {
+    return "interrupted";
   }
 
   if (result.status === "error") {
@@ -356,15 +661,14 @@ const makeJumpEdgeKey = (
 ): string => `${stepName}\0${branch}\0${target}`;
 
 const buildSuccessResult = (
-  ctx: PipelineExecutionContext,
-  issueContext: GitHubIssueContext
+  ctx: PipelineExecutionContext
 ): RunPipelineSuccess => {
   if (ctx.options.pipeline.conversation === "shared") {
     return {
       ok: true,
       conversation: "shared",
       sharedConversationId: ctx.sharedConversationId,
-      issueContext,
+      issueContext: ctx.issueContext,
       steps: ctx.completedSteps,
       runContext: ctx.runContext,
     };
@@ -373,7 +677,7 @@ const buildSuccessResult = (
   return {
     ok: true,
     conversation: "isolated",
-    issueContext,
+    issueContext: ctx.issueContext,
     steps: ctx.completedSteps,
     runContext: ctx.runContext,
   };
@@ -381,23 +685,21 @@ const buildSuccessResult = (
 
 const runPipelineShellCommand = async (
   ctx: PipelineExecutionContext,
-  commandTemplate: string,
+  command: string,
   timeoutSeconds: number
-): Promise<CommandExecutionResult> => {
-  const command = substituteIssueNumberTemplate(
-    commandTemplate,
-    ctx.options.issueNumber
-  );
-
-  return await runShellCommand({
+): Promise<CommandExecutionResult> =>
+  await runShellCommand({
     command,
     cwd: ctx.options.projectRoot,
     auth: ctx.options.auth,
     timeoutSeconds,
     env: ctx.options.env,
+    signal: ctx.options.signal,
+    forceKillSignal: ctx.options.forceKillSignal,
+    cancelGracePeriodMs: ctx.options.cancelGracePeriodMs,
+    redactor: ctx.redactor,
     runProcess: ctx.options.runCommandProcess,
   });
-};
 
 const runPipelinePromptTurn = async (
   ctx: PipelineExecutionContext,
@@ -434,18 +736,71 @@ const runPipelinePromptTurn = async (
   });
 
   if (result.ok && isShared) {
-    ctx.sharedConversationId ??= result.conversationId;
+    if (ctx.sharedConversationId === null) {
+      ctx.sharedConversationId = result.conversationId;
+      emitEvent(ctx, {
+        type: "shared-conversation-established",
+        at: ctx.now().toISOString(),
+        conversationId: result.conversationId,
+      });
+    }
+
     ctx.sharedDeliveredCursor = ctx.runContext.length;
   }
 
   return { result, includedPreamble: includePreamble };
 };
 
+const emitPromptStepFinished = (
+  ctx: PipelineExecutionContext,
+  details: {
+    sequence: number;
+    stepName: string;
+    visit: number;
+    startedAtMs: number;
+    status: PipelineStepStatus;
+    includedPreamble: boolean;
+    mainTurn: PipelinePromptMainTurn | null;
+    failure: AgyPromptTurnFailure | null;
+    summarization: PipelinePromptSummarizationResult | null;
+  }
+): void => {
+  emitEvent(ctx, {
+    type: "step-finished",
+    at: ctx.now().toISOString(),
+    sequence: details.sequence,
+    stepName: details.stepName,
+    visit: details.visit,
+    stepType: "prompt",
+    status: details.status,
+    durationMs: elapsedMsSince(ctx, details.startedAtMs),
+    includedPreamble: details.includedPreamble,
+    mainTurn: details.mainTurn,
+    failure: details.failure,
+    summarization: details.summarization,
+  });
+};
+
 const executePromptStep = async (
   ctx: PipelineExecutionContext,
   step: IsolatedPromptStep | SharedPromptStep
 ): Promise<RunPipelineFailure | null> => {
+  const sequence = nextStepSequence(ctx);
   const visit = nextStepVisit(ctx, step.name);
+  const startedAt = ctx.now();
+  const startedAtMs = startedAt.getTime();
+
+  emitEvent(ctx, {
+    type: "step-started",
+    at: startedAt.toISOString(),
+    sequence,
+    stepName: step.name,
+    visit,
+    stepType: "prompt",
+    model: step.model,
+    permissions: step.permissions,
+    promptSource: toPromptSourceRef(step.prompt),
+  });
 
   const { result: turnResult, includedPreamble } = await runPipelinePromptTurn(
     ctx,
@@ -459,20 +814,73 @@ const executePromptStep = async (
   );
 
   if (!turnResult.ok) {
+    const status: PipelineStepStatus =
+      turnResult.kind === "interrupted" || isCancelled(ctx)
+        ? "interrupted"
+        : "failed";
+
+    emitPromptStepFinished(ctx, {
+      sequence,
+      stepName: step.name,
+      visit,
+      startedAtMs,
+      status,
+      includedPreamble,
+      mainTurn: null,
+      failure: turnResult,
+      summarization: null,
+    });
+
+    if (status === "interrupted") {
+      return buildInterruptedResult(ctx, step.name);
+    }
+
     return {
       ok: false,
       kind: "prompt-step-failed",
       stepName: step.name,
-      message: `Step ${JSON.stringify(step.name)} failed: ${turnResult.message}`,
+      message: ctx.redactor.redact(
+        `Step ${JSON.stringify(step.name)} failed: ${turnResult.message}`
+      ),
       failure: turnResult,
+      issueContext: ctx.issueContext,
+      sharedConversationId: ctx.sharedConversationId,
       completedSteps: ctx.completedSteps,
       runContext: ctx.runContext,
     };
   }
 
+  const mainTurn = toPromptMainTurn(turnResult);
   let summary: string | undefined;
+  let summarizationResult: PipelinePromptSummarizationResult | null = null;
 
   if ("addToContext" in step && step.addToContext.mode === "summarize") {
+    if (isCancelled(ctx)) {
+      emitPromptStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: "interrupted",
+        includedPreamble,
+        mainTurn,
+        failure: null,
+        summarization: null,
+      });
+
+      return buildInterruptedResult(ctx, step.name);
+    }
+
+    emitEvent(ctx, {
+      type: "prompt-summarization-started",
+      at: ctx.now().toISOString(),
+      sequence,
+      stepName: step.name,
+      visit,
+      model: step.addToContext.model,
+      mainTurn,
+    });
+
     const summaryResult = await runAgySummarizationTurn({
       conversationId: turnResult.conversationId,
       model: step.addToContext.model,
@@ -481,24 +889,66 @@ const executePromptStep = async (
     });
 
     if (!summaryResult.ok) {
+      const status: PipelineStepStatus =
+        summaryResult.kind === "interrupted" || isCancelled(ctx)
+          ? "interrupted"
+          : "failed";
+
+      summarizationResult = {
+        status,
+        model: step.addToContext.model,
+        failure: summaryResult,
+      };
+
+      emitPromptStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status,
+        includedPreamble,
+        mainTurn,
+        failure: null,
+        summarization: summarizationResult,
+      });
+
+      if (status === "interrupted") {
+        return buildInterruptedResult(ctx, step.name);
+      }
+
       return {
         ok: false,
         kind: "prompt-summarization-failed",
         stepName: step.name,
         conversationId: turnResult.conversationId,
-        message: `Summarization for step ${JSON.stringify(step.name)} failed: ${summaryResult.message}`,
+        mainTurn,
+        message: ctx.redactor.redact(
+          `Summarization for step ${JSON.stringify(step.name)} failed: ${summaryResult.message}`
+        ),
         failure: summaryResult,
+        issueContext: ctx.issueContext,
+        sharedConversationId: ctx.sharedConversationId,
         completedSteps: ctx.completedSteps,
         runContext: ctx.runContext,
       };
     }
 
     summary = summaryResult.response;
+    summarizationResult = {
+      status: "succeeded",
+      model: step.addToContext.model,
+      summary,
+      stderr: summaryResult.stderr,
+      durationSeconds: summaryResult.durationSeconds ?? null,
+      numTurns: summaryResult.numTurns ?? null,
+    };
+
     ctx.runContext.push(
       createPromptRunContextEntry({
         stepName: step.name,
         visit,
         summary,
+        redactor: ctx.redactor,
       })
     );
   }
@@ -518,26 +968,90 @@ const executePromptStep = async (
 
   ctx.completedSteps.push(completedStep);
 
+  emitPromptStepFinished(ctx, {
+    sequence,
+    stepName: step.name,
+    visit,
+    startedAtMs,
+    status: "succeeded",
+    includedPreamble,
+    mainTurn,
+    failure: null,
+    summarization: summarizationResult,
+  });
+
   return null;
 };
 
 const resolveOutcomeHandler = async (
   ctx: PipelineExecutionContext,
   step: CommandStep,
+  sequence: number,
+  visit: number,
+  attempt: number,
   branch: OutcomeHandlerBranch,
   handler: OnSuccessHandler | OnFailHandler,
   commandResult: CommandExecutionResult
 ): Promise<ResolvedOutcomeAction> => {
   if (handler.action === "command") {
+    const rawCommand = substituteIssueNumberTemplate(
+      handler.command,
+      ctx.options.issueNumber
+    );
+
+    const handlerStartedAt = ctx.now();
+    const handlerStartedAtMs = handlerStartedAt.getTime();
+
+    emitEvent(ctx, {
+      type: "outcome-handler-started",
+      at: handlerStartedAt.toISOString(),
+      sequence,
+      stepName: step.name,
+      visit,
+      attempt,
+      branch,
+      handlerAction: "command",
+      command: ctx.redactor.redact(rawCommand),
+    });
+
     const handlerResult = await runPipelineShellCommand(
       ctx,
-      handler.command,
+      rawCommand,
       handler.timeoutSeconds
     );
 
+    const durationMs = elapsedMsSince(ctx, handlerStartedAtMs);
+
     if (!handlerResult.ok) {
+      const interrupted =
+        handlerResult.status === "interrupted" || isCancelled(ctx);
+
+      emitEvent(ctx, {
+        type: "outcome-handler-finished",
+        at: ctx.now().toISOString(),
+        sequence,
+        stepName: step.name,
+        visit,
+        attempt,
+        branch,
+        handlerAction: "command",
+        result: handlerResult,
+        durationMs,
+      });
+
+      if (interrupted) {
+        return {
+          ok: false,
+          interrupted: true,
+          handlerAction: "command",
+          failure: buildInterruptedResult(ctx, step.name),
+        };
+      }
+
       return {
         ok: false,
+        interrupted: false,
+        handlerAction: "command",
         failure: {
           ok: false,
           kind: "outcome-handler-failed",
@@ -545,12 +1059,30 @@ const resolveOutcomeHandler = async (
           branch,
           handlerAction: "command",
           commandResult: handlerResult,
-          message: `Command Outcome Handler on step ${JSON.stringify(step.name)} (${branch}) failed: ${formatCommandFailureSummary(handlerResult)}.`,
+          message: ctx.redactor.redact(
+            `Command Outcome Handler on step ${JSON.stringify(step.name)} (${branch}) failed: ${formatCommandFailureSummary(handlerResult)}.`
+          ),
+          issueContext: ctx.issueContext,
+          sharedConversationId: ctx.sharedConversationId,
           completedSteps: ctx.completedSteps,
           runContext: ctx.runContext,
         },
       };
     }
+
+    emitEvent(ctx, {
+      type: "outcome-handler-finished",
+      at: ctx.now().toISOString(),
+      sequence,
+      stepName: step.name,
+      visit,
+      attempt,
+      branch,
+      handlerAction: "command",
+      result: handlerResult,
+      durationMs,
+      nextAction: handler.then,
+    });
 
     return {
       ok: true,
@@ -565,18 +1097,65 @@ const resolveOutcomeHandler = async (
       handler.maxOutputChars
     );
 
-    const { result: turnResult } = await runPipelinePromptTurn(ctx, {
+    const handlerStartedAt = ctx.now();
+    const handlerStartedAtMs = handlerStartedAt.getTime();
+
+    emitEvent(ctx, {
+      type: "outcome-handler-started",
+      at: handlerStartedAt.toISOString(),
+      sequence,
       stepName: step.name,
+      visit,
+      attempt,
+      branch,
+      handlerAction: "prompt",
       model: handler.model,
       permissions: handler.permissions,
-      timeoutSeconds: handler.timeoutSeconds,
-      prompt: handler.prompt,
-      triggerCommandXml,
+      promptSource: toPromptSourceRef(handler.prompt),
     });
 
+    const { result: turnResult, includedPreamble } =
+      await runPipelinePromptTurn(ctx, {
+        stepName: step.name,
+        model: handler.model,
+        permissions: handler.permissions,
+        timeoutSeconds: handler.timeoutSeconds,
+        prompt: handler.prompt,
+        triggerCommandXml,
+      });
+
+    const durationMs = elapsedMsSince(ctx, handlerStartedAtMs);
+
     if (!turnResult.ok) {
+      const interrupted = turnResult.kind === "interrupted" || isCancelled(ctx);
+
+      emitEvent(ctx, {
+        type: "outcome-handler-finished",
+        at: ctx.now().toISOString(),
+        sequence,
+        stepName: step.name,
+        visit,
+        attempt,
+        branch,
+        handlerAction: "prompt",
+        result: turnResult,
+        includedPreamble,
+        durationMs,
+      });
+
+      if (interrupted) {
+        return {
+          ok: false,
+          interrupted: true,
+          handlerAction: "prompt",
+          failure: buildInterruptedResult(ctx, step.name),
+        };
+      }
+
       return {
         ok: false,
+        interrupted: false,
+        handlerAction: "prompt",
         failure: {
           ok: false,
           kind: "outcome-handler-failed",
@@ -584,12 +1163,31 @@ const resolveOutcomeHandler = async (
           branch,
           handlerAction: "prompt",
           failure: turnResult,
-          message: `Prompt Outcome Handler on step ${JSON.stringify(step.name)} (${branch}) failed: ${turnResult.message}`,
+          message: ctx.redactor.redact(
+            `Prompt Outcome Handler on step ${JSON.stringify(step.name)} (${branch}) failed: ${turnResult.message}`
+          ),
+          issueContext: ctx.issueContext,
+          sharedConversationId: ctx.sharedConversationId,
           completedSteps: ctx.completedSteps,
           runContext: ctx.runContext,
         },
       };
     }
+
+    emitEvent(ctx, {
+      type: "outcome-handler-finished",
+      at: ctx.now().toISOString(),
+      sequence,
+      stepName: step.name,
+      visit,
+      attempt,
+      branch,
+      handlerAction: "prompt",
+      result: turnResult,
+      includedPreamble,
+      durationMs,
+      nextAction: handler.then,
+    });
 
     return {
       ok: true,
@@ -606,42 +1204,164 @@ const resolveOutcomeHandler = async (
   };
 };
 
+const emitCommandStepFinished = (
+  ctx: PipelineExecutionContext,
+  details: {
+    sequence: number;
+    stepName: string;
+    visit: number;
+    startedAtMs: number;
+    status: PipelineStepStatus;
+    attempts: number;
+    transition: PipelineCommandStepTransition;
+  }
+): void => {
+  emitEvent(ctx, {
+    type: "step-finished",
+    at: ctx.now().toISOString(),
+    sequence: details.sequence,
+    stepName: details.stepName,
+    visit: details.visit,
+    stepType: "command",
+    status: details.status,
+    durationMs: elapsedMsSince(ctx, details.startedAtMs),
+    attempts: details.attempts,
+    transition: details.transition,
+  });
+};
+
 const executeCommandStepVisit = async (
   ctx: PipelineExecutionContext,
   step: CommandStep
 ): Promise<CommandStepVisitResolution> => {
+  const sequence = nextStepSequence(ctx);
   const visit = nextStepVisit(ctx, step.name);
+  const retryBudget = getRetryBudgetFromOnFail(step.onFail);
+  const maxRetries = retryBudget ?? 0;
+  const maxAttempts = maxRetries + 1;
+  const startedAt = ctx.now();
+  const startedAtMs = startedAt.getTime();
+
+  emitEvent(ctx, {
+    type: "step-started",
+    at: startedAt.toISOString(),
+    sequence,
+    stepName: step.name,
+    visit,
+    stepType: "command",
+    maxRetries,
+  });
+
+  const rawCommand = substituteIssueNumberTemplate(
+    step.command,
+    ctx.options.issueNumber
+  );
+
+  const redactedCommand = ctx.redactor.redact(rawCommand);
+
   let retriesUsed = 0;
 
   while (true) {
+    if (isCancelled(ctx)) {
+      emitCommandStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: "interrupted",
+        attempts: retriesUsed,
+        transition: { action: "interrupted" },
+      });
+
+      return {
+        kind: "failure",
+        failure: buildInterruptedResult(ctx, step.name),
+      };
+    }
+
+    const attempts = retriesUsed + 1;
+    const attemptStartedAt = ctx.now();
+    const attemptStartedAtMs = attemptStartedAt.getTime();
+
+    emitEvent(ctx, {
+      type: "command-attempt-started",
+      at: attemptStartedAt.toISOString(),
+      sequence,
+      stepName: step.name,
+      visit,
+      attempt: attempts,
+      maxAttempts,
+      command: redactedCommand,
+    });
+
     // oxlint-disable-next-line no-await-in-loop -- Command step retries execute sequentially within a visit.
     const commandResult = await runPipelineShellCommand(
       ctx,
-      step.command,
+      rawCommand,
       step.timeoutSeconds
     );
 
-    const attempts = retriesUsed + 1;
+    emitEvent(ctx, {
+      type: "command-attempt-finished",
+      at: ctx.now().toISOString(),
+      sequence,
+      stepName: step.name,
+      visit,
+      attempt: attempts,
+      result: commandResult,
+      durationMs: elapsedMsSince(ctx, attemptStartedAtMs),
+    });
 
-    if (!commandResult.ok) {
-      const retryBudget = getRetryBudgetFromOnFail(step.onFail);
+    if (commandResult.status === "interrupted" || isCancelled(ctx)) {
+      emitCommandStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: "interrupted",
+        attempts,
+        transition: { action: "interrupted" },
+      });
 
-      if (retryBudget !== null && retriesUsed >= retryBudget) {
-        return {
-          kind: "failure",
-          failure: {
-            ok: false,
-            kind: "retry-exhausted",
-            stepName: step.name,
-            attempts,
-            maxRetries: retryBudget,
-            commandResult,
-            message: `Step ${JSON.stringify(step.name)} failed after ${attempts} attempt(s) (maxRetries=${retryBudget}): ${formatCommandFailureSummary(commandResult)}.`,
-            completedSteps: ctx.completedSteps,
-            runContext: ctx.runContext,
-          },
-        };
-      }
+      return {
+        kind: "failure",
+        failure: buildInterruptedResult(ctx, step.name),
+      };
+    }
+
+    if (
+      !commandResult.ok &&
+      retryBudget !== null &&
+      retriesUsed >= retryBudget
+    ) {
+      emitCommandStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: "failed",
+        attempts,
+        transition: { action: "retry-exhausted", maxRetries: retryBudget },
+      });
+
+      return {
+        kind: "failure",
+        failure: {
+          ok: false,
+          kind: "retry-exhausted",
+          stepName: step.name,
+          attempts,
+          maxRetries: retryBudget,
+          commandResult,
+          message: ctx.redactor.redact(
+            `Step ${JSON.stringify(step.name)} failed after ${attempts} attempt(s) (maxRetries=${retryBudget}): ${formatCommandFailureSummary(commandResult)}.`
+          ),
+          issueContext: ctx.issueContext,
+          sharedConversationId: ctx.sharedConversationId,
+          completedSteps: ctx.completedSteps,
+          runContext: ctx.runContext,
+        },
+      };
     }
 
     const branch: OutcomeHandlerBranch = commandResult.ok
@@ -654,12 +1374,31 @@ const executeCommandStepVisit = async (
     const resolved = await resolveOutcomeHandler(
       ctx,
       step,
+      sequence,
+      visit,
+      attempts,
       branch,
       handler,
       commandResult
     );
 
     if (!resolved.ok) {
+      emitCommandStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: resolved.interrupted ? "interrupted" : "failed",
+        attempts,
+        transition: resolved.interrupted
+          ? { action: "interrupted" }
+          : {
+              action: "outcome-handler-failed",
+              branch,
+              handlerAction: resolved.handlerAction,
+            },
+      });
+
       return { kind: "failure", failure: resolved.failure };
     }
 
@@ -691,12 +1430,26 @@ const executeCommandStepVisit = async (
     };
 
     if (nextAction.action === "continue") {
+      emitCommandStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: "succeeded",
+        attempts,
+        transition: { action: "continue", branch },
+      });
+
       return { kind: "continue", completed };
     }
 
     if (nextAction.action === "jump") {
       return {
         kind: "jump",
+        sequence,
+        visit,
+        startedAtMs,
+        attempts,
         target: nextAction.target,
         maxJumps: nextAction.maxJumps,
         branch,
@@ -705,8 +1458,28 @@ const executeCommandStepVisit = async (
     }
 
     if (nextAction.outcome === "success") {
+      emitCommandStepFinished(ctx, {
+        sequence,
+        stepName: step.name,
+        visit,
+        startedAtMs,
+        status: "succeeded",
+        attempts,
+        transition: { action: "stop", outcome: "success", branch },
+      });
+
       return { kind: "stop-success", completed };
     }
+
+    emitCommandStepFinished(ctx, {
+      sequence,
+      stepName: step.name,
+      visit,
+      startedAtMs,
+      status: "failed",
+      attempts,
+      transition: { action: "stop", outcome: "fail", branch },
+    });
 
     return {
       kind: "failure",
@@ -717,7 +1490,11 @@ const executeCommandStepVisit = async (
         branch,
         attempts,
         commandResult,
-        message: `Step ${JSON.stringify(step.name)} stopped the Pipeline with outcome "fail" (${branch}): ${formatCommandFailureSummary(commandResult)}.`,
+        message: ctx.redactor.redact(
+          `Step ${JSON.stringify(step.name)} stopped the Pipeline with outcome "fail" (${branch}): ${formatCommandFailureSummary(commandResult)}.`
+        ),
+        issueContext: ctx.issueContext,
+        sharedConversationId: ctx.sharedConversationId,
         completedSteps: ctx.completedSteps,
         runContext: ctx.runContext,
       },
@@ -730,26 +1507,40 @@ export const runPipeline = async (
 ): Promise<RunPipelineResult> => {
   assertPositiveIntegerIssueNumber(options.issueNumber);
 
-  const fetchContext = options.fetchIssueContext ?? fetchGitHubIssueContext;
+  const redactor =
+    options.redactor ?? createFallbackSecretRedactor(options.auth, options.env);
 
-  const issueContextResult = await fetchContext({
-    repo: options.repo,
-    issueNumber: options.issueNumber,
-    auth: options.auth,
-    fetch: options.fetch,
-    runGhProcess: options.runGhProcess,
-    env: options.env,
-  });
+  const now = options.now ?? defaultNow;
 
-  if (!issueContextResult.ok) {
-    return {
-      ok: false,
-      kind: "issue-fetch-failed",
-      message: issueContextResult.message,
-      failure: issueContextResult,
-      completedSteps: [],
-      runContext: [],
-    };
+  const { issueContext: preloadedIssueContext } = options;
+  let issueContext: GitHubIssueContext;
+
+  if (preloadedIssueContext === undefined) {
+    const fetchContext = options.fetchIssueContext ?? fetchGitHubIssueContext;
+
+    const issueContextResult = await fetchContext({
+      repo: options.repo,
+      issueNumber: options.issueNumber,
+      auth: options.auth,
+      fetch: options.fetch,
+      runGhProcess: options.runGhProcess,
+      env: options.env,
+    });
+
+    if (!issueContextResult.ok) {
+      return {
+        ok: false,
+        kind: "issue-fetch-failed",
+        message: redactor.redact(issueContextResult.message),
+        failure: issueContextResult,
+        completedSteps: [],
+        runContext: [],
+      };
+    }
+
+    issueContext = issueContextResult.context;
+  } else {
+    issueContext = preloadedIssueContext;
   }
 
   const stepIndexByName = new Map<string, number>();
@@ -760,8 +1551,12 @@ export const runPipeline = async (
 
   const ctx: PipelineExecutionContext = {
     options,
-    issuePreamble: formatGitHubIssuePreamble(issueContextResult.context),
+    redactor,
+    now,
+    issueContext,
+    issuePreamble: formatGitHubIssuePreamble(issueContext),
     sharedConversationId: null,
+    sequenceCounter: 0,
     jumpCounts: new Map<string, number>(),
     stepVisitCounts: new Map<string, number>(),
     runContext: [],
@@ -772,6 +1567,10 @@ export const runPipeline = async (
   let currentIndex = 0;
 
   while (currentIndex < options.pipeline.steps.length) {
+    if (isCancelled(ctx)) {
+      return buildInterruptedResult(ctx, null);
+    }
+
     const step = options.pipeline.steps[currentIndex];
 
     if (step === undefined) {
@@ -797,13 +1596,14 @@ export const runPipeline = async (
       return visitResult.failure;
     }
 
-    ctx.completedSteps.push(visitResult.completed);
-
     if (visitResult.kind === "stop-success") {
-      return buildSuccessResult(ctx, issueContextResult.context);
+      ctx.completedSteps.push(visitResult.completed);
+
+      return buildSuccessResult(ctx);
     }
 
     if (visitResult.kind === "continue") {
+      ctx.completedSteps.push(visitResult.completed);
       currentIndex += 1;
       continue;
     }
@@ -817,6 +1617,23 @@ export const runPipeline = async (
     const usedJumps = ctx.jumpCounts.get(edgeKey) ?? 0;
 
     if (usedJumps >= visitResult.maxJumps) {
+      ctx.completedSteps.push(visitResult.completed);
+
+      emitCommandStepFinished(ctx, {
+        sequence: visitResult.sequence,
+        stepName: step.name,
+        visit: visitResult.visit,
+        startedAtMs: visitResult.startedAtMs,
+        status: "failed",
+        attempts: visitResult.attempts,
+        transition: {
+          action: "jump-limit-exceeded",
+          target: visitResult.target,
+          maxJumps: visitResult.maxJumps,
+          branch: visitResult.branch,
+        },
+      });
+
       return {
         ok: false,
         kind: "jump-limit-exceeded",
@@ -824,7 +1641,11 @@ export const runPipeline = async (
         branch: visitResult.branch,
         target: visitResult.target,
         maxJumps: visitResult.maxJumps,
-        message: `Jump from step ${JSON.stringify(step.name)} (${visitResult.branch}) to ${JSON.stringify(visitResult.target)} exceeded maxJumps (${visitResult.maxJumps}).`,
+        message: ctx.redactor.redact(
+          `Jump from step ${JSON.stringify(step.name)} (${visitResult.branch}) to ${JSON.stringify(visitResult.target)} exceeded maxJumps (${visitResult.maxJumps}).`
+        ),
+        issueContext: ctx.issueContext,
+        sharedConversationId: ctx.sharedConversationId,
         completedSteps: ctx.completedSteps,
         runContext: ctx.runContext,
       };
@@ -833,21 +1654,58 @@ export const runPipeline = async (
     const targetIndex = stepIndexByName.get(visitResult.target);
 
     if (targetIndex === undefined) {
+      ctx.completedSteps.push(visitResult.completed);
+
+      emitCommandStepFinished(ctx, {
+        sequence: visitResult.sequence,
+        stepName: step.name,
+        visit: visitResult.visit,
+        startedAtMs: visitResult.startedAtMs,
+        status: "failed",
+        attempts: visitResult.attempts,
+        transition: {
+          action: "invalid-jump-target",
+          target: visitResult.target,
+          branch: visitResult.branch,
+        },
+      });
+
       return {
         ok: false,
         kind: "invalid-jump-target",
         stepName: step.name,
         branch: visitResult.branch,
         target: visitResult.target,
-        message: `Jump target ${JSON.stringify(visitResult.target)} from step ${JSON.stringify(step.name)} (${visitResult.branch}) does not exist in the Pipeline.`,
+        message: ctx.redactor.redact(
+          `Jump target ${JSON.stringify(visitResult.target)} from step ${JSON.stringify(step.name)} (${visitResult.branch}) does not exist in the Pipeline.`
+        ),
+        issueContext: ctx.issueContext,
+        sharedConversationId: ctx.sharedConversationId,
         completedSteps: ctx.completedSteps,
         runContext: ctx.runContext,
       };
     }
 
+    ctx.completedSteps.push(visitResult.completed);
+
+    emitCommandStepFinished(ctx, {
+      sequence: visitResult.sequence,
+      stepName: step.name,
+      visit: visitResult.visit,
+      startedAtMs: visitResult.startedAtMs,
+      status: "succeeded",
+      attempts: visitResult.attempts,
+      transition: {
+        action: "jump",
+        target: visitResult.target,
+        maxJumps: visitResult.maxJumps,
+        branch: visitResult.branch,
+      },
+    });
+
     ctx.jumpCounts.set(edgeKey, usedJumps + 1);
     currentIndex = targetIndex;
   }
 
-  return buildSuccessResult(ctx, issueContextResult.context);
+  return buildSuccessResult(ctx);
 };

@@ -39,7 +39,11 @@ export type {
   ResolveGitHubAuthOptions,
 } from "./github-auth.ts";
 
-export { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
+export {
+  collectKnownSecrets,
+  createFallbackSecretRedactor,
+  createSecretRedactor,
+} from "./redaction.ts";
 
 export type {
   CollectKnownSecretsOptions,
@@ -110,6 +114,7 @@ export type {
 export { setupCommand } from "./commands/setup.ts";
 
 export {
+  createTwoStageSignalController,
   HOPPER_GITHUB_REPO,
   HOPPER_RELEASES_BASE_URL,
   isStandaloneBinary,
@@ -119,7 +124,27 @@ export {
   resolveUpdateCheckCachePath,
 } from "./runtime.ts";
 
-export type { XdgPathOptions } from "./runtime.ts";
+export type {
+  SignalEventTarget,
+  TerminationSignal,
+  TwoStageSignalController,
+  TwoStageSignalControllerOptions,
+  XdgPathOptions,
+} from "./runtime.ts";
+
+export {
+  DEFAULT_CANCEL_GRACE_PERIOD_MS,
+  DEFAULT_TIMEOUT_GRACE_PERIOD_MS,
+  isAnySignalAborted,
+  isProcessGroupAlive,
+  killProcessGroup,
+  runDetachedProcess,
+} from "./process-group.ts";
+
+export type {
+  DetachedProcessResult,
+  RunDetachedProcessOptions,
+} from "./process-group.ts";
 
 export {
   BACKGROUND_REFRESH_TIMEOUT_MS,
@@ -354,6 +379,7 @@ export {
 
 export type {
   AgyPromptProcessOptions,
+  AgyPromptProcessResult,
   AgyPromptProcessRunner,
   AgyPromptTurnFailure,
   AgyPromptTurnFailureKind,
@@ -409,6 +435,12 @@ export type {
   CompletedStepResult,
   GitHubIssueContextFetcher,
   OutcomeHandlerBranch,
+  PipelineCommandStepTransition,
+  PipelineEvent,
+  PipelinePromptMainTurn,
+  PipelinePromptSourceRef,
+  PipelinePromptSummarizationResult,
+  PipelineStepStatus,
   RunPipelineFailure,
   RunPipelineOptions,
   RunPipelineResult,
