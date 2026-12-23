@@ -1,0 +1,565 @@
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, it } from "bun:test";
+import { existsSync, statSync } from "node:fs";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  createRunStore,
+  resolveRunStorePath,
+  RunStoreError,
+} from "./run-store.ts";
+import type {
+  CreateRunInput,
+  RunIssueSnapshot,
+  RunStoreErrorReason,
+  UpsertRunStepInput,
+} from "./run-store.ts";
+
+const expectRunStoreError = (
+  action: () => void,
+  expectedReason: RunStoreErrorReason,
+  expectedDbPath?: string
+): RunStoreError => {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(RunStoreError);
+
+    if (error instanceof RunStoreError) {
+      expect(error.reason).toBe(expectedReason);
+
+      if (expectedDbPath !== undefined) {
+        expect(error.dbPath).toBe(expectedDbPath);
+        expect(error.message).toContain(expectedDbPath);
+      }
+
+      return error;
+    }
+  }
+
+  throw new Error(`Expected RunStoreError(${expectedReason}) to be thrown.`);
+};
+
+const tempDirs: string[] = [];
+
+const createTempDir = async (): Promise<string> => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hopper-run-store-test-"));
+  tempDirs.push(dir);
+
+  return dir;
+};
+
+afterEach(async () => {
+  const dirs = tempDirs.splice(0);
+  await Promise.all(
+    dirs.map(async (dir) => {
+      await chmod(dir, 0o755).catch(() => {
+        // Ignore if already removed or inaccessible.
+      });
+      await rm(dir, { recursive: true, force: true });
+    })
+  );
+});
+
+const makeIssueSnapshot = (
+  overrides: Partial<RunIssueSnapshot> = {}
+): RunIssueSnapshot => ({
+  number: 42,
+  title: "Add Run Store persistence",
+  url: "https://github.com/Acme/Hopper/issues/42",
+  labels: ["feature", "ready-for-agent"],
+  issueType: "Feature",
+  parentNumber: 10,
+  ...overrides,
+});
+
+const makeCreateRunInput = (
+  overrides: Partial<Extract<CreateRunInput, { trigger: "issue" }>> = {}
+): CreateRunInput => ({
+  repo: "Acme/Hopper",
+  projectRoot: "/tmp/work/hopper",
+  pipelineName: "default",
+  conversation: "isolated",
+  trigger: "issue",
+  issue: makeIssueSnapshot(),
+  ...overrides,
+});
+
+const makePromptStepInput = (
+  overrides: Partial<UpsertRunStepInput> = {}
+): UpsertRunStepInput => ({
+  sequence: 1,
+  stepName: "plan",
+  stepType: "prompt",
+  visit: 1,
+  status: "succeeded",
+  startedAt: "2026-05-01T12:00:00.000Z",
+  finishedAt: "2026-05-01T12:00:02.000Z",
+  durationMs: 2000,
+  detail: {
+    stepType: "prompt",
+    model: "claude-sonnet",
+    permissions: "plan",
+    promptSource: { source: "inline" },
+    includedPreamble: true,
+    conversationId: "conv-123",
+    response: { text: "Looks good", truncated: false, omittedChars: 0 },
+    stderr: { text: "", truncated: false, omittedChars: 0 },
+    durationSeconds: 2,
+    numTurns: 1,
+    failure: null,
+    summarization: null,
+  },
+  ...overrides,
+});
+
+describe("resolveRunStorePath", () => {
+  it("resolves $XDG_STATE_HOME/hopper/runs.db and falls back to ~/.local/state/hopper/runs.db", () => {
+    expect(
+      resolveRunStorePath({
+        env: { XDG_STATE_HOME: "/custom/state" },
+        homeDir: "/Users/tester",
+      })
+    ).toBe("/custom/state/hopper/runs.db");
+
+    expect(
+      resolveRunStorePath({
+        env: {},
+        homeDir: "/Users/tester",
+      })
+    ).toBe("/Users/tester/.local/state/hopper/runs.db");
+  });
+});
+
+describe("createRunStore", () => {
+  it("never creates runs.db or its parent directory on read or delete when absent", async () => {
+    const dir = await createTempDir();
+    const stateRoot = path.join(dir, "state");
+    const expectedDbPath = path.join(stateRoot, "hopper", "runs.db");
+
+    using store = createRunStore({
+      env: { XDG_STATE_HOME: stateRoot },
+    });
+
+    expect(store.dbPath).toBe(expectedDbPath);
+    expect(store.listRuns()).toEqual([]);
+    expect(store.getRun("20260501-120000-abcdef")).toBeNull();
+    expect(
+      store.getRunHeaders(["20260501-120000-abcdef", "20260501-120000-abcdef"])
+    ).toEqual({
+      found: [],
+      missingIds: ["20260501-120000-abcdef"],
+    });
+    expect(store.deleteRuns(["20260501-120000-abcdef"])).toEqual({
+      deleted: false,
+      missingIds: ["20260501-120000-abcdef"],
+    });
+    expect(store.deleteRuns([])).toEqual({
+      deleted: true,
+      deletedCount: 0,
+    });
+
+    expect(existsSync(expectedDbPath)).toBe(false);
+    expect(existsSync(path.join(stateRoot, "hopper"))).toBe(false);
+  });
+
+  it("lazily creates runs.db with 0o700 dir, 0o600 file, expected pragmas, and UTC Run IDs with PK collision retry", async () => {
+    const dir = await createTempDir();
+    const stateDir = path.join(dir, "hopper-state");
+    const dbPath = path.join(stateDir, "runs.db");
+    const fixedDate = new Date("2026-05-01T09:08:07.123Z");
+
+    let calls = 0;
+
+    const store = createRunStore({
+      dbPath,
+      now: () => fixedDate,
+      generateRunId: () => {
+        calls += 1;
+
+        return calls <= 2 ? "20260501-090807-aaaaaa" : "20260501-090807-bbbbbb";
+      },
+    });
+
+    try {
+      const first = store.createRun(makeCreateRunInput());
+      expect(first.id).toBe("20260501-090807-aaaaaa");
+      expect(first.repo).toBe("Acme/Hopper");
+      expect(first.repoKey).toBe("acme/hopper");
+      expect(first.status).toBe("running");
+      expect(first.startedAt).toBe("2026-05-01T09:08:07.123Z");
+      expect(first.finishedAt).toBeNull();
+      expect(first.durationMs).toBeNull();
+      expect(first.failure).toBeNull();
+
+      const second = store.createRun(makeCreateRunInput());
+      expect(second.id).toBe("20260501-090807-bbbbbb");
+      expect(calls).toBe(3);
+
+      const dirMode = statSync(stateDir).mode % 0o1000;
+      const fileMode = statSync(dbPath).mode % 0o1000;
+      expect(dirMode).toBe(0o700);
+      expect(fileMode).toBe(0o600);
+
+      const inspectDb = new Database(dbPath, { readonly: true });
+
+      try {
+        const journalMode = inspectDb
+          .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
+          .get();
+
+        const autoVacuum = inspectDb
+          .query<{ auto_vacuum: number }, []>("PRAGMA auto_vacuum")
+          .get();
+
+        const userVersion = inspectDb
+          .query<{ user_version: number }, []>("PRAGMA user_version")
+          .get();
+
+        expect(journalMode?.journal_mode.toLowerCase()).toBe("wal");
+        expect(autoVacuum?.auto_vacuum).toBe(2);
+        expect(userVersion?.user_version).toBe(1);
+      } finally {
+        inspectDb.close();
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("generates default UTC YYYYMMDD-HHMMSS-<6-hex> Run IDs", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({
+      dbPath,
+      now: () => new Date("2026-12-23T04:05:06.000Z"),
+    });
+
+    const created = store.createRun(makeCreateRunInput());
+    expect(created.id).toMatch(/^20261223-040506-[0-9a-f]{6}$/u);
+  });
+
+  it("persists shared conversation ID, upserts steps, completes runs, and throws run-not-found on 0-row updates", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({
+      dbPath,
+      now: () => new Date("2026-05-01T12:00:00.000Z"),
+    });
+
+    const run = store.createRun(makeCreateRunInput({ conversation: "shared" }));
+
+    store.setSharedConversationId(run.id, "shared-conv-1");
+
+    store.upsertRunStep(
+      run.id,
+      makePromptStepInput({
+        sequence: 1,
+        status: "running",
+        finishedAt: null,
+        durationMs: null,
+      })
+    );
+
+    store.upsertRunStep(run.id, makePromptStepInput({ sequence: 1 }));
+
+    store.completeRun(run.id, {
+      status: "failed",
+      finishedAt: "2026-05-01T12:00:05.000Z",
+      durationMs: 5000,
+      failure: {
+        kind: "prompt-step-failed",
+        stepName: "plan",
+        message: "Model returned an error",
+      },
+    });
+
+    const loaded = store.getRun(run.id);
+    expect(loaded).not.toBeNull();
+    expect(loaded?.sharedConversationId).toBe("shared-conv-1");
+    expect(loaded?.status).toBe("failed");
+    expect(loaded?.finishedAt).toBe("2026-05-01T12:00:05.000Z");
+    expect(loaded?.durationMs).toBe(5000);
+    expect(loaded?.failure).toEqual({
+      kind: "prompt-step-failed",
+      stepName: "plan",
+      message: "Model returned an error",
+    });
+    expect(loaded?.steps).toHaveLength(1);
+    expect(loaded?.steps[0]?.status).toBe("succeeded");
+
+    expectRunStoreError(() => {
+      store.setSharedConversationId("missing-id", "conv");
+    }, "run-not-found");
+
+    expectRunStoreError(() => {
+      store.completeRun("missing-id", {
+        status: "succeeded",
+        finishedAt: "2026-05-01T12:00:05.000Z",
+        durationMs: 1000,
+      });
+    }, "run-not-found");
+
+    expectRunStoreError(() => {
+      store.upsertRunStep("missing-id", makePromptStepInput());
+    }, "run-not-found");
+  });
+
+  it("filters and orders runs by started_at DESC, id DESC and supports getRunHeaders", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    let currentTime = new Date("2026-05-01T10:00:00.000Z");
+    let seq = 0;
+
+    const ids = [
+      "20260501-100000-000001",
+      "20260501-100000-000002",
+      "20260501-110000-000003",
+    ];
+
+    using store = createRunStore({
+      dbPath,
+      now: () => currentTime,
+      generateRunId: () => {
+        const next = ids[seq] ?? "20260501-999999-ffffff";
+        seq += 1;
+
+        return next;
+      },
+    });
+
+    const run1 = store.createRun(
+      makeCreateRunInput({
+        repo: "Acme/Hopper",
+        pipelineName: "default",
+        issue: makeIssueSnapshot({ number: 1 }),
+      })
+    );
+
+    store.completeRun(run1.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T10:01:00.000Z",
+      durationMs: 60_000,
+    });
+
+    const run2 = store.createRun(
+      makeCreateRunInput({
+        repo: "acme/hopper",
+        pipelineName: "fast",
+        issue: makeIssueSnapshot({ number: 2 }),
+      })
+    );
+
+    currentTime = new Date("2026-05-01T11:00:00.000Z");
+
+    const run3 = store.createRun(
+      makeCreateRunInput({
+        repo: "Other/Repo",
+        pipelineName: "default",
+        issue: makeIssueSnapshot({ number: 1 }),
+      })
+    );
+
+    expect(store.listRuns().map((r) => r.id)).toEqual([
+      run3.id,
+      run2.id,
+      run1.id,
+    ]);
+    expect(store.listRuns({ repo: "ACME/HOPPER" }).map((r) => r.id)).toEqual([
+      run2.id,
+      run1.id,
+    ]);
+    expect(store.listRuns({ status: "succeeded" }).map((r) => r.id)).toEqual([
+      run1.id,
+    ]);
+    expect(store.listRuns({ issueNumber: 1 }).map((r) => r.id)).toEqual([
+      run3.id,
+      run1.id,
+    ]);
+    expect(store.listRuns({ pipelineName: "fast" }).map((r) => r.id)).toEqual([
+      run2.id,
+    ]);
+    expect(store.listRuns({ limit: 2 }).map((r) => r.id)).toEqual([
+      run3.id,
+      run2.id,
+    ]);
+
+    const headersResult = store.getRunHeaders([
+      run1.id,
+      "missing-1",
+      run3.id,
+      run1.id,
+    ]);
+
+    expect(headersResult.found.map((r) => r.id)).toEqual([run1.id, run3.id]);
+    expect(headersResult.missingIds).toEqual(["missing-1"]);
+  });
+
+  it("deletes runs atomically with cascading run_steps and never performs partial deletes", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+    const run1 = store.createRun(makeCreateRunInput());
+    const run2 = store.createRun(makeCreateRunInput());
+    store.upsertRunStep(run1.id, makePromptStepInput({ sequence: 1 }));
+    store.upsertRunStep(run2.id, makePromptStepInput({ sequence: 1 }));
+
+    const missingResult = store.deleteRuns([run1.id, "does-not-exist"]);
+    expect(missingResult).toEqual({
+      deleted: false,
+      missingIds: ["does-not-exist"],
+    });
+    expect(store.getRun(run1.id)).not.toBeNull();
+    expect(store.getRun(run2.id)).not.toBeNull();
+
+    const deletedResult = store.deleteRuns([run1.id, run2.id, run1.id]);
+    expect(deletedResult).toEqual({
+      deleted: true,
+      deletedCount: 2,
+    });
+    expect(store.listRuns()).toEqual([]);
+
+    const inspectDb = new Database(dbPath, { readonly: true });
+
+    try {
+      const stepCount = inspectDb
+        .query<{ count: number }, []>("SELECT COUNT(*) AS count FROM run_steps")
+        .get();
+
+      expect(stepCount?.count).toBe(0);
+    } finally {
+      inspectDb.close();
+    }
+  });
+
+  it("refuses newer schema user_version without wiping the database", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    const seedDb = new Database(dbPath, { create: true });
+    seedDb.run("CREATE TABLE sentinel (val TEXT NOT NULL)");
+    seedDb.run("INSERT INTO sentinel (val) VALUES ('keep-me')");
+    seedDb.run("PRAGMA user_version = 99");
+    seedDb.close();
+
+    using store = createRunStore({ dbPath });
+
+    expectRunStoreError(
+      () => {
+        store.listRuns();
+      },
+      "unsupported-schema-version",
+      dbPath
+    );
+
+    const verifyDb = new Database(dbPath, { readonly: true });
+
+    try {
+      const row = verifyDb
+        .query<{ val: string }, []>("SELECT val FROM sentinel")
+        .get();
+
+      expect(row?.val).toBe("keep-me");
+    } finally {
+      verifyDb.close();
+    }
+  });
+
+  it("refuses corrupt database files without wiping or overwriting them", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const corruptPayload = "not a sqlite database at all";
+    await writeFile(dbPath, corruptPayload, "utf-8");
+
+    using store = createRunStore({ dbPath });
+
+    expectRunStoreError(
+      () => {
+        store.listRuns();
+      },
+      "corrupt-database",
+      dbPath
+    );
+
+    expect(await readFile(dbPath, "utf-8")).toBe(corruptPayload);
+  });
+
+  it("throws invalid-record when persisted detail_json fails Zod validation", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+    const run = store.createRun(makeCreateRunInput());
+    store.upsertRunStep(run.id, makePromptStepInput({ sequence: 1 }));
+    store.close();
+
+    const rawDb = new Database(dbPath);
+    rawDb.run(
+      "UPDATE run_steps SET detail_json = ? WHERE run_id = ? AND sequence = 1",
+      [JSON.stringify({ stepType: "prompt", broken: true }), run.id]
+    );
+    rawDb.close();
+
+    expectRunStoreError(() => {
+      store.getRun(run.id);
+    }, "invalid-record");
+  });
+
+  it("rejects unknown keys in detail_json via strict Zod validation", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+    const run = store.createRun(makeCreateRunInput());
+    const step = makePromptStepInput({ sequence: 1 });
+    store.upsertRunStep(run.id, step);
+    store.close();
+
+    const rawDb = new Database(dbPath);
+    rawDb.run(
+      "UPDATE run_steps SET detail_json = ? WHERE run_id = ? AND sequence = 1",
+      [JSON.stringify({ ...step.detail, unexpectedKey: "nope" }), run.id]
+    );
+    rawDb.close();
+
+    expectRunStoreError(() => {
+      store.getRun(run.id);
+    }, "invalid-record");
+  });
+
+  it("reports io-error when parent path is not writable", async () => {
+    const dir = await createTempDir();
+    const lockedDir = path.join(dir, "locked");
+    await mkdir(lockedDir, { recursive: true });
+    await chmod(lockedDir, 0o555);
+
+    const dbPath = path.join(lockedDir, "sub", "runs.db");
+
+    using store = createRunStore({ dbPath });
+
+    try {
+      expectRunStoreError(
+        () => {
+          store.createRun(makeCreateRunInput());
+        },
+        "io-error",
+        dbPath
+      );
+    } finally {
+      await chmod(lockedDir, 0o755);
+    }
+  });
+});

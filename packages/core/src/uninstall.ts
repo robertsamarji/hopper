@@ -15,6 +15,7 @@ import {
   PERMISSION_ERROR_CODES,
   resolveCacheDir,
   resolveDataDir,
+  resolveStateDir,
 } from "./runtime.ts";
 import type { XdgPathOptions } from "./runtime.ts";
 
@@ -57,6 +58,8 @@ interface ResolvedUninstallTargets {
   cacheDir: string;
   dataDir: string;
   dataDirExists: boolean;
+  stateDir: string;
+  stateDirExists: boolean;
 }
 
 type ValidatedUninstallPlan =
@@ -153,6 +156,7 @@ const resolveUninstallTargets = (
 
   const cacheDir = resolveCacheDir({ env, homeDir: options.homeDir });
   const dataDir = resolveDataDir({ env, homeDir: options.homeDir });
+  const stateDir = resolveStateDir({ env, homeDir: options.homeDir });
 
   return {
     resolvedBinaryPath,
@@ -160,6 +164,8 @@ const resolveUninstallTargets = (
     cacheDir,
     dataDir,
     dataDirExists: existsSync(dataDir),
+    stateDir,
+    stateDirExists: existsSync(stateDir),
   };
 };
 
@@ -195,6 +201,7 @@ const printRemovalPlan = (
 
   if (purge) {
     stdout(`  - Credentials Store: ${targets.dataDir}`);
+    stdout(`  - Run Store: ${targets.stateDir}`);
   }
 };
 
@@ -206,7 +213,7 @@ const confirmInteractiveUninstall = async (params: {
 }): Promise<
   | { status: "cancelled" }
   | { status: "declined" }
-  | { status: "confirmed"; removeDataDir: boolean }
+  | { status: "confirmed"; removeDataDir: boolean; removeStateDir: boolean }
 > => {
   const confirmed = await params.prompt.confirm(
     "Proceed with uninstalling Hopper?",
@@ -222,28 +229,41 @@ const confirmInteractiveUninstall = async (params: {
   }
 
   if (params.purge) {
-    return { status: "confirmed", removeDataDir: true };
+    return { status: "confirmed", removeDataDir: true, removeStateDir: true };
   }
 
-  if (!params.targets.dataDirExists) {
-    return { status: "confirmed", removeDataDir: false };
+  let removeDataDir = false;
+
+  if (params.targets.dataDirExists) {
+    removeDataDir = await params.prompt.confirm(
+      `Also remove Credentials Store at ${params.targets.dataDir}?`,
+      { default: false }
+    );
+
+    if (params.signal.aborted) {
+      return { status: "cancelled" };
+    }
   }
 
-  const removeDataDir = await params.prompt.confirm(
-    `Also remove Credentials Store at ${params.targets.dataDir}?`,
-    { default: false }
-  );
+  let removeStateDir = false;
 
-  if (params.signal.aborted) {
-    return { status: "cancelled" };
+  if (params.targets.stateDirExists) {
+    removeStateDir = await params.prompt.confirm(
+      `Also remove Run Store at ${params.targets.stateDir}?`,
+      { default: false }
+    );
+
+    if (params.signal.aborted) {
+      return { status: "cancelled" };
+    }
   }
 
-  return { status: "confirmed", removeDataDir };
+  return { status: "confirmed", removeDataDir, removeStateDir };
 };
 
 const performRemoval = async (
   targets: ResolvedUninstallTargets,
-  removeDataDir: boolean,
+  removeOptions: { removeDataDir: boolean; removeStateDir: boolean },
   stdout: (line: string) => void
 ): Promise<void> => {
   const removedPaths: string[] = [];
@@ -267,9 +287,14 @@ const performRemoval = async (
     removedPaths.push(targets.cacheDir);
   }
 
-  if (removeDataDir && existsSync(targets.dataDir)) {
+  if (removeOptions.removeDataDir && existsSync(targets.dataDir)) {
     await rm(targets.dataDir, { recursive: true, force: true });
     removedPaths.push(targets.dataDir);
+  }
+
+  if (removeOptions.removeStateDir && existsSync(targets.stateDir)) {
+    await rm(targets.stateDir, { recursive: true, force: true });
+    removedPaths.push(targets.stateDir);
   }
 
   stdout("Hopper has been uninstalled.");
@@ -278,8 +303,12 @@ const performRemoval = async (
     stdout(`  Removed: ${removedPath}`);
   }
 
-  if (!removeDataDir && targets.dataDirExists) {
+  if (!removeOptions.removeDataDir && targets.dataDirExists) {
     stdout(`  Kept Credentials Store: ${targets.dataDir}`);
+  }
+
+  if (!removeOptions.removeStateDir && targets.stateDirExists) {
+    stdout(`  Kept Run Store: ${targets.stateDir}`);
   }
 };
 
@@ -381,6 +410,7 @@ export const runUninstall = async (
     printRemovalPlan(targets, plan.purge, stdout);
 
     let shouldRemoveDataDir = plan.purge;
+    let shouldRemoveStateDir = plan.purge;
 
     if (plan.kind === "interactive") {
       const decision = await confirmInteractiveUninstall({
@@ -403,9 +433,17 @@ export const runUninstall = async (
       }
 
       shouldRemoveDataDir = decision.removeDataDir;
+      shouldRemoveStateDir = decision.removeStateDir;
     }
 
-    await performRemoval(targets, shouldRemoveDataDir, stdout);
+    await performRemoval(
+      targets,
+      {
+        removeDataDir: shouldRemoveDataDir,
+        removeStateDir: shouldRemoveStateDir,
+      },
+      stdout
+    );
 
     return { exitCode: EXIT_OK };
   } catch (error) {

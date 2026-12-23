@@ -121,6 +121,7 @@ describe("executeUninstall", () => {
         env: {
           XDG_CACHE_HOME: path.join(dir, "cache"),
           XDG_DATA_HOME: path.join(dir, "data"),
+          XDG_STATE_HOME: path.join(dir, "state"),
         },
         stderr: (line) => {
           stderrLines.push(line);
@@ -174,6 +175,7 @@ describe("executeUninstall", () => {
         env: {
           XDG_CACHE_HOME: cacheRoot,
           XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
         },
         prompt,
         stdout: (line) => {
@@ -220,7 +222,11 @@ describe("executeUninstall", () => {
         isStandalone: true,
         stdinIsTTY: true,
         execPath: binaryPath,
-        env: { XDG_CACHE_HOME: cacheRoot, XDG_DATA_HOME: dataRoot },
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
+        },
         prompt,
         stdout: () => {
           // Silent
@@ -254,7 +260,11 @@ describe("executeUninstall", () => {
         isStandalone: true,
         stdinIsTTY: false,
         execPath: binaryPath,
-        env: { XDG_CACHE_HOME: cacheRoot, XDG_DATA_HOME: dataRoot },
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
+        },
         stdout: () => {
           // Silent
         },
@@ -290,7 +300,11 @@ describe("executeUninstall", () => {
         isStandalone: true,
         stdinIsTTY: true,
         execPath: binaryPath,
-        env: { XDG_CACHE_HOME: cacheRoot, XDG_DATA_HOME: dataRoot },
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
+        },
         prompt,
         stdout: () => {
           // Silent
@@ -326,6 +340,7 @@ describe("executeUninstall", () => {
         env: {
           XDG_CACHE_HOME: path.join(dir, "cache"),
           XDG_DATA_HOME: path.join(dir, "data"),
+          XDG_STATE_HOME: path.join(dir, "state"),
         },
         stdout: () => {
           // Silent
@@ -360,7 +375,11 @@ describe("executeUninstall", () => {
         isStandalone: true,
         stdinIsTTY: true,
         execPath: binaryPath,
-        env: { XDG_CACHE_HOME: cacheRoot, XDG_DATA_HOME: dataRoot },
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
+        },
         prompt,
         stdout: () => {
           // Silent
@@ -394,7 +413,11 @@ describe("executeUninstall", () => {
         isStandalone: true,
         stdinIsTTY: false,
         execPath: binaryPath,
-        env: { XDG_CACHE_HOME: cacheRoot, XDG_DATA_HOME: dataRoot },
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
+        },
         stdout: () => {
           // Silent
         },
@@ -432,7 +455,11 @@ describe("executeUninstall", () => {
         stdinIsTTY: false,
         execPath: realBinaryPath,
         argv0: symlinkPath,
-        env: { XDG_CACHE_HOME: cacheRoot, XDG_DATA_HOME: dataRoot },
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: path.join(dir, "state"),
+        },
         stdout: () => {
           // Silent
         },
@@ -445,5 +472,196 @@ describe("executeUninstall", () => {
     expect(result.exitCode).toBe(0);
     expect(existsSync(realBinaryPath)).toBe(false);
     expect(existsSync(symlinkPath)).toBe(false);
+  });
+
+  it("prompts separately for Credentials Store and Run Store in interactive mode and reports kept stores", async () => {
+    const dir = await createTempDir();
+    const binaryPath = path.join(dir, "hopper");
+    const cacheRoot = path.join(dir, "cache");
+    const dataRoot = path.join(dir, "data");
+    const stateRoot = path.join(dir, "state");
+
+    await writeFile(binaryPath, "bin", "utf-8");
+    await mkdir(path.join(cacheRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(dataRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(stateRoot, "hopper"), { recursive: true });
+
+    const stdoutLines: string[] = [];
+    const { prompt, calls } = createMockPrompt([true, false, true]);
+
+    const result = await executeUninstall(
+      {},
+      {
+        isStandalone: true,
+        stdinIsTTY: true,
+        execPath: binaryPath,
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: stateRoot,
+        },
+        prompt,
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: () => {
+          // Silent
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(3);
+    expect(calls[1]?.message).toBe(
+      `Also remove Credentials Store at ${path.join(dataRoot, "hopper")}?`
+    );
+    expect(calls[1]?.default).toBe(false);
+    expect(calls[2]?.message).toBe(
+      `Also remove Run Store at ${path.join(stateRoot, "hopper")}?`
+    );
+    expect(calls[2]?.default).toBe(false);
+
+    expect(existsSync(path.join(dataRoot, "hopper"))).toBe(true);
+    expect(existsSync(path.join(stateRoot, "hopper"))).toBe(false);
+
+    const output = stdoutLines.join("\n");
+    expect(output).toContain(
+      `Kept Credentials Store: ${path.join(dataRoot, "hopper")}`
+    );
+    expect(output).not.toContain("Kept Run Store:");
+  });
+
+  it("removes both Credentials Store and Run Store and lists both in plan when --purge is passed", async () => {
+    const dir = await createTempDir();
+    const binaryPath = path.join(dir, "hopper");
+    const cacheRoot = path.join(dir, "cache");
+    const dataRoot = path.join(dir, "data");
+    const stateRoot = path.join(dir, "state");
+
+    await writeFile(binaryPath, "bin", "utf-8");
+    await mkdir(path.join(cacheRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(dataRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(stateRoot, "hopper"), { recursive: true });
+
+    const stdoutLines: string[] = [];
+    const { prompt, calls } = createMockPrompt([true]);
+
+    const result = await executeUninstall(
+      { purge: true },
+      {
+        isStandalone: true,
+        stdinIsTTY: true,
+        execPath: binaryPath,
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: stateRoot,
+        },
+        prompt,
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: () => {
+          // Silent
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(existsSync(path.join(dataRoot, "hopper"))).toBe(false);
+    expect(existsSync(path.join(stateRoot, "hopper"))).toBe(false);
+
+    const output = stdoutLines.join("\n");
+    expect(output).toContain(
+      `  - Credentials Store: ${path.join(dataRoot, "hopper")}`
+    );
+    expect(output).toContain(
+      `  - Run Store: ${path.join(stateRoot, "hopper")}`
+    );
+  });
+
+  it("removes both Credentials Store and Run Store with --purge -y", async () => {
+    const dir = await createTempDir();
+    const binaryPath = path.join(dir, "hopper");
+    const cacheRoot = path.join(dir, "cache");
+    const dataRoot = path.join(dir, "data");
+    const stateRoot = path.join(dir, "state");
+
+    await writeFile(binaryPath, "bin", "utf-8");
+    await mkdir(path.join(cacheRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(dataRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(stateRoot, "hopper"), { recursive: true });
+
+    const result = await executeUninstall(
+      { yes: true, purge: true },
+      {
+        isStandalone: true,
+        stdinIsTTY: false,
+        execPath: binaryPath,
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: stateRoot,
+        },
+        stdout: () => {
+          // Silent
+        },
+        stderr: () => {
+          // Silent
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(path.join(dataRoot, "hopper"))).toBe(false);
+    expect(existsSync(path.join(stateRoot, "hopper"))).toBe(false);
+  });
+
+  it("keeps both Credentials Store and Run Store when -y is passed without --purge", async () => {
+    const dir = await createTempDir();
+    const binaryPath = path.join(dir, "hopper");
+    const cacheRoot = path.join(dir, "cache");
+    const dataRoot = path.join(dir, "data");
+    const stateRoot = path.join(dir, "state");
+
+    await writeFile(binaryPath, "bin", "utf-8");
+    await mkdir(path.join(cacheRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(dataRoot, "hopper"), { recursive: true });
+    await mkdir(path.join(stateRoot, "hopper"), { recursive: true });
+
+    const stdoutLines: string[] = [];
+
+    const result = await executeUninstall(
+      { yes: true },
+      {
+        isStandalone: true,
+        stdinIsTTY: false,
+        execPath: binaryPath,
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: stateRoot,
+        },
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: () => {
+          // Silent
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(path.join(dataRoot, "hopper"))).toBe(true);
+    expect(existsSync(path.join(stateRoot, "hopper"))).toBe(true);
+
+    const output = stdoutLines.join("\n");
+    expect(output).toContain(
+      `Kept Credentials Store: ${path.join(dataRoot, "hopper")}`
+    );
+    expect(output).toContain(
+      `Kept Run Store: ${path.join(stateRoot, "hopper")}`
+    );
   });
 });
