@@ -9,6 +9,7 @@ export const HOPPER_RELEASES_BASE_URL = `https://github.com/${HOPPER_GITHUB_REPO
 export const EXIT_OK = 0;
 export const EXIT_FAILURE = 1;
 export const EXIT_CANCELLED = 130;
+export const EXIT_TERMINATED = 143;
 
 export const PERMISSION_ERROR_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 

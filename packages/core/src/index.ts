@@ -513,3 +513,42 @@ export {
 } from "./run-recorder.ts";
 
 export type { CreateRunRecorderOptions, RunRecorder } from "./run-recorder.ts";
+
+export {
+  parseIssueCommandArgs,
+  parseIssueTarget,
+  verifyIssueTargetRepo,
+} from "./issue-target.ts";
+
+export type {
+  ParsedIssueTarget,
+  ParseIssueTargetResult,
+  VerifyIssueTargetRepoResult,
+} from "./issue-target.ts";
+
+export {
+  createIssueProgressRenderer,
+  formatDurationMs,
+  formatFailureExcerpt,
+  formatFlowFilterWarningReasons,
+} from "./issue-progress.ts";
+
+export type {
+  CreateIssueProgressRendererOptions,
+  IssueCompletionFooterMeta,
+  IssueProgressRenderer,
+  IssueSpinner,
+  IssueSpinnerFactory,
+  IssueStartHeader,
+} from "./issue-progress.ts";
+
+export { executeIssue } from "./issue.ts";
+
+export type {
+  IssueCommandResult,
+  IssueFlagInput,
+  IssuePrompt,
+  IssueRunOptions,
+} from "./issue.ts";
+
+export { issueCommand } from "./commands/issue.ts";
