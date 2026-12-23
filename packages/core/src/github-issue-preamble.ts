@@ -11,7 +11,6 @@ import {
 import type {
   CreateGitHubGraphqlExecutorOptions,
   FetchOpenRepositoryIssuesErrorReason,
-  FetchOpenRepositoryIssuesFailure,
   GraphqlExecutor,
 } from "./github-issues.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
@@ -24,6 +23,9 @@ const ISSUE_DETAIL_FIELDS = `
   state
   issueType {
     name
+  }
+  subIssuesSummary {
+    total
   }
   labels(first: 100) {
     nodes {
@@ -52,16 +54,22 @@ const ISSUE_DETAIL_FIELDS = `
 
 export const GITHUB_ISSUE_CONTEXT_QUERY = `query FetchGitHubIssueContext($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
-    issue(number: $number) {
-      ${ISSUE_DETAIL_FIELDS}
-      parent {
-        number
-        repository {
-          owner {
-            login
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue {
+        ${ISSUE_DETAIL_FIELDS}
+        parent {
+          number
+          repository {
+            owner {
+              login
+            }
+            name
           }
-          name
         }
+      }
+      ... on PullRequest {
+        number
       }
     }
   }
@@ -112,6 +120,9 @@ const IssueDetailsNodeSchema = z.object({
   title: z.string(),
   state: z.string(),
   issueType: z.object({ name: z.string() }).nullable(),
+  subIssuesSummary: z.object({
+    total: z.number().int().min(0),
+  }),
   labels: LabelsConnectionSchema.nullable(),
   body: z.string(),
   comments: CommentsConnectionSchema.nullable(),
@@ -128,13 +139,24 @@ const ParentIssueRefSchema = z.object({
 });
 
 const TargetIssueNodeSchema = IssueDetailsNodeSchema.extend({
+  __typename: z.literal("Issue"),
   parent: ParentIssueRefSchema.nullable(),
 });
+
+const TargetPullRequestNodeSchema = z.object({
+  __typename: z.literal("PullRequest"),
+  number: z.number().int().positive(),
+});
+
+const IssueOrPullRequestSchema = z.discriminatedUnion("__typename", [
+  TargetIssueNodeSchema,
+  TargetPullRequestNodeSchema,
+]);
 
 const TargetIssueDataSchema = z.object({
   repository: z
     .object({
-      issue: TargetIssueNodeSchema.nullable(),
+      issueOrPullRequest: IssueOrPullRequestSchema.nullable(),
     })
     .nullable(),
 });
@@ -171,6 +193,9 @@ export interface GitHubIssueDetails {
   title: string;
   state: string;
   issueType: string | null;
+  subIssuesSummary: {
+    total: number;
+  };
   labels: string[];
   body: string;
   comments: GitHubIssueComment[];
@@ -182,9 +207,15 @@ export interface GitHubIssueContext {
 }
 
 export type FetchGitHubIssueContextErrorReason =
-  FetchOpenRepositoryIssuesErrorReason;
+  | FetchOpenRepositoryIssuesErrorReason
+  | "pull-request";
 
-export type FetchGitHubIssueContextFailure = FetchOpenRepositoryIssuesFailure;
+export interface FetchGitHubIssueContextFailure {
+  ok: false;
+  reason: FetchGitHubIssueContextErrorReason;
+  message: string;
+  httpStatus: number | null;
+}
 
 export type FetchGitHubIssueContextResult =
   | {
@@ -345,6 +376,9 @@ const normalizeIssueDetails = async (
       title: node.title,
       state: node.state,
       issueType: node.issueType?.name ?? null,
+      subIssuesSummary: {
+        total: node.subIssuesSummary.total,
+      },
       labels,
       body: node.body,
       comments,
@@ -352,14 +386,12 @@ const normalizeIssueDetails = async (
   };
 };
 
-const resolveRepositoryIssueNode = <TNode>(
-  parsed: z.ZodSafeParseResult<{
-    repository: { issue: TNode | null } | null;
-  }>,
+const resolveParsedRepository = <TRepository>(
+  parsed: z.ZodSafeParseResult<{ repository: TRepository | null }>,
   repo: GitHubOriginRepo,
   issueNumber: number,
   label: "issue" | "parent issue"
-): { ok: true; node: TNode } | FetchGitHubIssueContextFailure => {
+): { ok: true; repository: TRepository } | FetchGitHubIssueContextFailure => {
   if (!parsed.success) {
     return {
       ok: false,
@@ -378,18 +410,78 @@ const resolveRepositoryIssueNode = <TNode>(
     };
   }
 
-  if (parsed.data.repository.issue === null) {
-    const prefix = label === "parent issue" ? "Parent issue" : "Issue";
+  return { ok: true, repository: parsed.data.repository };
+};
 
+const resolveTargetIssueNode = (
+  parsed: z.ZodSafeParseResult<z.infer<typeof TargetIssueDataSchema>>,
+  repo: GitHubOriginRepo,
+  issueNumber: number
+):
+  | { ok: true; node: z.infer<typeof TargetIssueNodeSchema> }
+  | FetchGitHubIssueContextFailure => {
+  const resolvedRepo = resolveParsedRepository(
+    parsed,
+    repo,
+    issueNumber,
+    "issue"
+  );
+
+  if (!resolvedRepo.ok) {
+    return resolvedRepo;
+  }
+
+  const entry = resolvedRepo.repository.issueOrPullRequest;
+
+  if (entry === null) {
     return {
       ok: false,
       reason: "not-found",
-      message: `${prefix} #${issueNumber} was not found in ${repo.owner}/${repo.repo}.`,
+      message: `Issue #${issueNumber} was not found in ${repo.owner}/${repo.repo}.`,
       httpStatus: null,
     };
   }
 
-  return { ok: true, node: parsed.data.repository.issue };
+  if (entry.__typename === "PullRequest") {
+    return {
+      ok: false,
+      reason: "pull-request",
+      message: `Issue #${issueNumber} in ${repo.owner}/${repo.repo} is a pull request, not an issue.`,
+      httpStatus: null,
+    };
+  }
+
+  return { ok: true, node: entry };
+};
+
+const resolveParentIssueNode = (
+  parsed: z.ZodSafeParseResult<z.infer<typeof ParentIssueDataSchema>>,
+  repo: GitHubOriginRepo,
+  issueNumber: number
+):
+  | { ok: true; node: z.infer<typeof IssueDetailsNodeSchema> }
+  | FetchGitHubIssueContextFailure => {
+  const resolvedRepo = resolveParsedRepository(
+    parsed,
+    repo,
+    issueNumber,
+    "parent issue"
+  );
+
+  if (!resolvedRepo.ok) {
+    return resolvedRepo;
+  }
+
+  if (resolvedRepo.repository.issue === null) {
+    return {
+      ok: false,
+      reason: "not-found",
+      message: `Parent issue #${issueNumber} was not found in ${repo.owner}/${repo.repo}.`,
+      httpStatus: null,
+    };
+  }
+
+  return { ok: true, node: resolvedRepo.repository.issue };
 };
 
 const fetchParentIssueDetails = async (
@@ -409,11 +501,10 @@ const fetchParentIssueDetails = async (
     return response;
   }
 
-  const resolved = resolveRepositoryIssueNode(
+  const resolved = resolveParentIssueNode(
     ParentIssueDataSchema.safeParse(response.data),
     repo,
-    parentIssueNumber,
-    "parent issue"
+    parentIssueNumber
   );
 
   if (!resolved.ok) {
@@ -440,11 +531,10 @@ export const fetchGitHubIssueContext = async (
     return response;
   }
 
-  const resolvedTarget = resolveRepositoryIssueNode(
+  const resolvedTarget = resolveTargetIssueNode(
     TargetIssueDataSchema.safeParse(response.data),
     options.repo,
-    options.issueNumber,
-    "issue"
+    options.issueNumber
   );
 
   if (!resolvedTarget.ok) {

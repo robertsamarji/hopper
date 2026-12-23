@@ -35,6 +35,7 @@ const makeIssueContext = (withParent: boolean): GitHubIssueContext => ({
     title: "Implement prompt steps ({{issue.number}} stays literal)",
     state: "OPEN",
     issueType: "Task",
+    subIssuesSummary: { total: 0 },
     labels: ["ready-for-agent"],
     body: "Untrusted body mentioning {{issue.number}}.",
     comments: [
@@ -52,6 +53,7 @@ const makeIssueContext = (withParent: boolean): GitHubIssueContext => ({
         title: "Parent Spec",
         state: "OPEN",
         issueType: "Feature",
+        subIssuesSummary: { total: 0 },
         labels: ["spec"],
         body: "Parent spec requirements.",
         comments: [],

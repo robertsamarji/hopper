@@ -32,7 +32,7 @@ export const isStandaloneBinary = (bunMain: string = Bun.main): boolean =>
   bunMain.startsWith(BUNFS_PREFIX);
 
 const resolveXdgSubdir = (
-  envKey: "XDG_CACHE_HOME" | "XDG_DATA_HOME",
+  envKey: "XDG_CACHE_HOME" | "XDG_DATA_HOME" | "XDG_STATE_HOME",
   fallbackSegments: readonly string[],
   options: XdgPathOptions = {}
 ): string => {
@@ -53,6 +53,9 @@ export const resolveCacheDir = (options: XdgPathOptions = {}): string =>
 
 export const resolveDataDir = (options: XdgPathOptions = {}): string =>
   resolveXdgSubdir("XDG_DATA_HOME", [".local", "share"], options);
+
+export const resolveStateDir = (options: XdgPathOptions = {}): string =>
+  resolveXdgSubdir("XDG_STATE_HOME", [".local", "state"], options);
 
 export const resolveUpdateCheckCachePath = (
   options: XdgPathOptions = {}
