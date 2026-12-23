@@ -4,6 +4,7 @@ import {
   createUpgradeCommand,
   HOPPER_CLI_NAME,
   INTERNAL_UPDATE_CHECK_ENV,
+  issueCommand,
   refreshUpdateCheckCache,
   runPeriodicUpdateCheck,
   setupCommand,
@@ -36,6 +37,8 @@ const cli = await createCLI({
 });
 
 cli.command(setupCommand);
+
+cli.command(issueCommand);
 
 cli.command(createUpgradeCommand(pkg.version));
 
