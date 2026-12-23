@@ -7,13 +7,13 @@ import {
   issueCommand,
   refreshUpdateCheckCache,
   runPeriodicUpdateCheck,
-  runsCommand,
   setupCommand,
   uninstallCommand,
 } from "@hopper/core";
 import { logger } from "@hopper/utils";
 
 import pkg from "../package.json" with { type: "json" };
+import { interactiveRunsCommand } from "./commands/runs.tsx";
 
 if (process.env[INTERNAL_UPDATE_CHECK_ENV] === "1") {
   await refreshUpdateCheckCache();
@@ -41,7 +41,7 @@ cli.command(setupCommand);
 
 cli.command(issueCommand);
 
-cli.command(runsCommand);
+cli.command(interactiveRunsCommand);
 
 cli.command(createUpgradeCommand(pkg.version));
 
