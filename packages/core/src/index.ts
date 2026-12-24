@@ -563,6 +563,54 @@ export type {
 export { issueCommand } from "./commands/issue.ts";
 
 export {
+  buildFlowQueue,
+  diffFlowQueues,
+  sortIssuesByNumberAsc,
+} from "./flow-queue.ts";
+
+export type {
+  FlowExclusionBreakdownEntry,
+  FlowFilterExclusionReasonKind,
+  FlowQueueDiff,
+  FlowQueueSnapshot,
+} from "./flow-queue.ts";
+
+export {
+  formatFlowConfirmationPreview,
+  formatFlowDriftSkipLine,
+  formatFlowDryRunReport,
+  formatFlowEmptyQueueMessage,
+  formatFlowFetchFailureLine,
+  formatFlowFinalSummary,
+  formatFlowRefreshDiffNotice,
+  formatFlowStartHeader,
+} from "./flow-progress.ts";
+
+export type {
+  FlowConfirmationPreviewInput,
+  FlowDryRunReportInput,
+  FlowEmptyQueueInput,
+  FlowFinalStatus,
+  FlowFinalSummaryInput,
+  FlowMetadataHeader,
+  FlowStartHeaderInput,
+  FlowStopReason,
+  FlowSummaryEntry,
+} from "./flow-progress.ts";
+
+export { executeFlow, parseFlowLimitFlag } from "./flow.ts";
+
+export type {
+  FlowCommandResult,
+  FlowFlagInput,
+  FlowPrompt,
+  FlowRunOptions,
+  ParseFlowLimitResult,
+} from "./flow.ts";
+
+export { flowCommand } from "./commands/flow.ts";
+
+export {
   buildListRunsFilter,
   hasActiveRunsFilters,
   parseRunsListFlags,
