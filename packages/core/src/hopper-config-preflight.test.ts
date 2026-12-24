@@ -17,6 +17,7 @@ import { DEFAULT_AGY_TIMEOUT_MS } from "./external-cli.ts";
 import type { AgyProcessRunner } from "./external-cli.ts";
 import {
   parseAgyModelsOutput,
+  pipelineUsesAgy,
   runAgyPreflight,
   runPromptFilesystemPreflight,
   selectHopperPipeline,
@@ -672,7 +673,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
 
     expect(missingResult.ok).toBe(false);
 
-    if (!missingResult.ok) {
+    if (!missingResult.ok && !("interrupted" in missingResult)) {
       expect(missingResult.phase).toBe("agy");
       expect(missingResult.issues[0].path).toBe("<root>");
       expect(formatHopperConfigValidationReport(missingResult)).toContain(
@@ -696,7 +697,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
 
     expect(offPathResult.ok).toBe(false);
 
-    if (!offPathResult.ok) {
+    if (!offPathResult.ok && !("interrupted" in offPathResult)) {
       expect(offPathResult.phase).toBe("agy");
       expect(offPathResult.issues[0].message).toContain(
         "/Users/dev/.local/bin/agy"
@@ -727,7 +728,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
 
     expect(unauthResult.ok).toBe(false);
 
-    if (!unauthResult.ok) {
+    if (!unauthResult.ok && !("interrupted" in unauthResult)) {
       expect(unauthResult.phase).toBe("agy");
       expect(unauthResult.issues[0].path).toBe("<root>");
       expect(unauthResult.issues[0].message).toContain("Not signed in");
@@ -794,7 +795,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
     for (const result of results) {
       expect(result.ok).toBe(false);
 
-      if (!result.ok) {
+      if (!result.ok && !("interrupted" in result)) {
         expect(result.phase).toBe("agy");
         expect(result.issues).toHaveLength(1);
         expect(result.issues[0].path).toBe("<root>");
@@ -902,7 +903,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
 
     expect(result.ok).toBe(false);
 
-    if (!result.ok) {
+    if (!result.ok && !("interrupted" in result)) {
       expect(result.phase).toBe("agy");
       expect(result.exitCode).toBe(1);
       expect(result.issues.map((issue) => issue.path)).toEqual([
@@ -944,7 +945,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
 
     expect(outdated.ok).toBe(false);
 
-    if (!outdated.ok) {
+    if (!outdated.ok && !("interrupted" in outdated)) {
       expect(outdated.phase).toBe("agy");
       expect(formatHopperConfigValidationReport(outdated)).toContain(
         "agy >= 1.5.28 is required."
@@ -971,7 +972,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
 
     expect(authError.ok).toBe(false);
 
-    if (!authError.ok) {
+    if (!authError.ok && !("interrupted" in authError)) {
       expect(authError.phase).toBe("agy");
       expect(authError.issues[0].message).toContain("spawn ENOENT");
     }
@@ -1074,7 +1075,7 @@ describe("validateHopperStartup (5-Phase Orchestrator)", () => {
 
     expect(result.ok).toBe(false);
 
-    if (!result.ok) {
+    if (!result.ok && !("interrupted" in result)) {
       expect(result.phase).toBe("pipeline-selection");
       expect(result.exitCode).toBe(1);
     }
@@ -1110,7 +1111,7 @@ describe("validateHopperStartup (5-Phase Orchestrator)", () => {
 
     expect(result.ok).toBe(false);
 
-    if (!result.ok) {
+    if (!result.ok && !("interrupted" in result)) {
       // Phase 4 checks whole-file across all declared pipelines
       expect(result.phase).toBe("filesystem");
       expect(result.issues[0].path).toBe(
@@ -1189,9 +1190,183 @@ describe("validateHopperStartup (5-Phase Orchestrator)", () => {
     expect(result.ok).toBe(false);
     expect(agyTouched).toBe(false);
 
-    if (!result.ok) {
+    if (!result.ok && !("interrupted" in result)) {
       expect(result.phase).toBe("parse");
       expect(result.exitCode).toBe(1);
     }
+  });
+
+  it("propagates { ok: false, interrupted: true } when agy preflight is aborted", async () => {
+    const root = await makeTempDir();
+    const config = makeValidConfig();
+    await mkdir(path.join(root, ".hopper", "prompts"), { recursive: true });
+    await writeFile(
+      path.join(root, ".hopper", "prompts", "implement.md"),
+      "Prompt body"
+    );
+    await writeFile(path.join(root, "hopper.json"), JSON.stringify(config));
+
+    const controller = new AbortController();
+
+    const result = await validateHopperStartup({
+      cwd: root,
+      pipeline: "implement",
+      agy: {
+        signal: controller.signal,
+        detectAgy: async () =>
+          await Promise.resolve({
+            status: "installed",
+            path: "/usr/local/bin/agy",
+          }),
+        checkAuth: async () => {
+          controller.abort();
+
+          return await Promise.resolve({ status: "interrupted" });
+        },
+      },
+    });
+
+    expect(result).toEqual({ ok: false, interrupted: true });
+  });
+});
+
+describe("pipelineUsesAgy", () => {
+  it("returns false for command-only pipelines without prompt outcome handlers", () => {
+    const config = makeValidConfig();
+    const reviewPipeline = config.pipelines.review;
+
+    expect(reviewPipeline).toBeDefined();
+
+    if (reviewPipeline !== undefined) {
+      expect(pipelineUsesAgy(reviewPipeline)).toBe(false);
+    }
+  });
+
+  it("returns true for pipelines with prompt steps or prompt outcome handlers", () => {
+    const config = makeValidConfig();
+    const implementPipeline = config.pipelines.implement;
+
+    expect(implementPipeline).toBeDefined();
+
+    if (implementPipeline !== undefined) {
+      expect(pipelineUsesAgy(implementPipeline)).toBe(true);
+    }
+
+    expect(
+      pipelineUsesAgy({
+        conversation: "isolated",
+        steps: [
+          {
+            name: "test",
+            type: "command",
+            command: "bun test",
+            timeoutSeconds: 30,
+            addToContext: { mode: "none" },
+            onSuccess: { action: "continue" },
+            onFail: {
+              action: "prompt",
+              model: "gemini-4-neon-high",
+              permissions: "plan",
+              timeoutSeconds: 30,
+              maxOutputChars: 1000,
+              prompt: { source: "inline", text: "Fix failures" },
+              then: { action: "stop", outcome: "fail" },
+            },
+          },
+        ],
+      })
+    ).toBe(true);
+  });
+});
+
+describe("runAgyPreflight abort handling", () => {
+  it("returns { ok: false, interrupted: true } when signal aborts before detect, during auth, or during agy models", async () => {
+    const config = makeValidConfig();
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let detectCalls = 0;
+
+    const preAbortedResult = await runAgyPreflight(
+      config,
+      "implement",
+      DEFAULT_LOCATION,
+      {
+        signal: preAborted.signal,
+        detectAgy: async () => {
+          detectCalls += 1;
+
+          return await Promise.resolve({
+            status: "installed",
+            path: "/usr/local/bin/agy",
+          });
+        },
+      }
+    );
+
+    expect(detectCalls).toBe(0);
+    expect(preAbortedResult).toEqual({ ok: false, interrupted: true });
+
+    const authAbort = new AbortController();
+    let modelsCalls = 0;
+
+    const authAbortResult = await runAgyPreflight(
+      config,
+      "implement",
+      DEFAULT_LOCATION,
+      {
+        signal: authAbort.signal,
+        detectAgy: async () =>
+          await Promise.resolve({
+            status: "installed",
+            path: "/usr/local/bin/agy",
+          }),
+        checkAuth: async (opts) => {
+          expect(opts?.signal).toBe(authAbort.signal);
+          authAbort.abort();
+
+          return await Promise.resolve({ status: "interrupted" });
+        },
+        runProcess: async () => {
+          modelsCalls += 1;
+
+          return await Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+        },
+      }
+    );
+
+    expect(modelsCalls).toBe(0);
+    expect(authAbortResult).toEqual({ ok: false, interrupted: true });
+
+    const modelsAbort = new AbortController();
+
+    const modelsAbortResult = await runAgyPreflight(
+      config,
+      "implement",
+      DEFAULT_LOCATION,
+      {
+        signal: modelsAbort.signal,
+        detectAgy: async () =>
+          await Promise.resolve({
+            status: "installed",
+            path: "/usr/local/bin/agy",
+          }),
+        checkAuth: async () =>
+          await Promise.resolve({
+            status: "authenticated",
+            detail: "Signed in",
+          }),
+        runProcess: async (_args, opts) => {
+          expect(opts.signal).toBe(modelsAbort.signal);
+          modelsAbort.abort();
+
+          return await Promise.reject(
+            new DOMException("Aborted", "AbortError")
+          );
+        },
+      }
+    );
+
+    expect(modelsAbortResult).toEqual({ ok: false, interrupted: true });
   });
 });

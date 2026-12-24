@@ -18,6 +18,7 @@ import type { GhGraphqlProcessRunner } from "./github-issues.ts";
 import { detectGitHubOriginRepo } from "./github-validation.ts";
 import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
 import {
+  pipelineUsesAgy,
   runAgyPreflight,
   runPromptFilesystemPreflight,
   selectHopperPipeline,
@@ -142,20 +143,6 @@ const normalizeSpinnerFactory = (
   }
 
   return (text?: string) => spinner(text);
-};
-
-const pipelineUsesAgy = (pipeline: Pipeline): boolean => {
-  for (const step of pipeline.steps) {
-    if (step.type === "prompt") {
-      return true;
-    }
-
-    if (step.onSuccess.action === "prompt" || step.onFail.action === "prompt") {
-      return true;
-    }
-  }
-
-  return false;
 };
 
 const withTtySpinner = async <T>(
@@ -510,10 +497,20 @@ const runRemotePreflightAndGate = async (params: {
         env,
         fetch: options.fetch,
         runGhProcess: options.runGhProcess,
+        signal: params.combinedSignal,
       })
   );
 
   if (!issueResult.ok) {
+    if (issueResult.reason === "interrupted" || params.combinedSignal.aborted) {
+      return {
+        ok: false,
+        exitCode: resolveInterruptedExitCode(
+          params.signalController.terminationSignal
+        ),
+      };
+    }
+
     stderr(issueResult.message);
 
     return { ok: false, exitCode: EXIT_FAILURE };
@@ -557,6 +554,11 @@ const runRemotePreflightAndGate = async (params: {
   }
 
   // 6. runAgyPreflight (skipped automatically for command-only pipelines)
+  const agySignal =
+    options.agy?.signal === undefined
+      ? params.combinedSignal
+      : AbortSignal.any([options.agy.signal, params.combinedSignal]);
+
   const agyResult = await withTtySpinner(
     params.stdoutIsTTY && pipelineUsesAgy(preflight.selectedPipeline),
     params.spinnerFactory,
@@ -570,11 +572,21 @@ const runRemotePreflightAndGate = async (params: {
           ...options.agy,
           env: options.agy?.env ?? env,
           homeDir: options.agy?.homeDir ?? options.homeDir,
+          signal: agySignal,
         }
       )
   );
 
   if (!agyResult.ok) {
+    if ("interrupted" in agyResult || params.combinedSignal.aborted) {
+      return {
+        ok: false,
+        exitCode: resolveInterruptedExitCode(
+          params.signalController.terminationSignal
+        ),
+      };
+    }
+
     stderr(formatHopperConfigValidationReport(agyResult));
 
     return { ok: false, exitCode: EXIT_FAILURE };

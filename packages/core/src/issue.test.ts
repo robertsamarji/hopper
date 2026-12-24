@@ -722,4 +722,111 @@ describe("executeIssue", () => {
       store.close();
     }
   });
+
+  it("exits 130/143 cleanly without stderr output when SIGINT/SIGTERM arrives mid-fetch", async () => {
+    const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
+    const store = createRunStore({ dbPath: ":memory:" });
+
+    try {
+      for (const [sig, expectedExit] of [
+        ["SIGINT", 130],
+        ["SIGTERM", 143],
+      ] as const) {
+        const fakeSignals = createFakeSignalTarget();
+        const stderrLines: string[] = [];
+
+        // oxlint-disable-next-line no-await-in-loop -- Sequential signal verification for SIGINT and SIGTERM.
+        const result = await executeIssue(
+          ["42"],
+          {},
+          {
+            cwd: projectRoot,
+            runStore: store,
+            signalTarget: fakeSignals.target,
+            detectOriginRepo: async () =>
+              await Promise.resolve({ owner: "acme", repo: "hopper" }),
+            resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+            fetchIssueContext: async (opts) => {
+              expect(opts.signal).toBeDefined();
+              fakeSignals.emit(sig);
+              expect(opts.signal?.aborted).toBe(true);
+
+              return await Promise.resolve({
+                ok: false,
+                reason: "interrupted",
+                message: "GitHub GraphQL request was interrupted.",
+                httpStatus: null,
+              });
+            },
+            stderr: (line) => {
+              stderrLines.push(line);
+            },
+          }
+        );
+
+        expect(result.exitCode).toBe(expectedExit);
+        expect(stderrLines).toEqual([]);
+        expect(store.listRuns()).toEqual([]);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("exits 130/143 cleanly without stderr output when SIGINT/SIGTERM arrives mid-agy-preflight", async () => {
+    const projectRoot = createTempProject(PROMPT_PIPELINE_CONFIG);
+    const store = createRunStore({ dbPath: ":memory:" });
+
+    try {
+      for (const [sig, expectedExit] of [
+        ["SIGINT", 130],
+        ["SIGTERM", 143],
+      ] as const) {
+        const fakeSignals = createFakeSignalTarget();
+        const stderrLines: string[] = [];
+
+        // oxlint-disable-next-line no-await-in-loop -- Sequential signal verification for SIGINT and SIGTERM.
+        const result = await executeIssue(
+          ["42"],
+          {},
+          {
+            cwd: projectRoot,
+            runStore: store,
+            signalTarget: fakeSignals.target,
+            detectOriginRepo: async () =>
+              await Promise.resolve({ owner: "acme", repo: "hopper" }),
+            resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(),
+              }),
+            agy: {
+              detectAgy: async () =>
+                await Promise.resolve({
+                  status: "installed",
+                  path: "/usr/local/bin/agy",
+                }),
+              checkAuth: async (opts) => {
+                expect(opts?.signal).toBeDefined();
+                fakeSignals.emit(sig);
+                expect(opts?.signal?.aborted).toBe(true);
+
+                return await Promise.resolve({ status: "interrupted" });
+              },
+            },
+            stderr: (line) => {
+              stderrLines.push(line);
+            },
+          }
+        );
+
+        expect(result.exitCode).toBe(expectedExit);
+        expect(stderrLines).toEqual([]);
+        expect(store.listRuns()).toEqual([]);
+      }
+    } finally {
+      store.close();
+    }
+  });
 });

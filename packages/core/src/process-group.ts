@@ -78,6 +78,134 @@ export const killProcessGroup = (pid: number, signal: NodeJS.Signals): void => {
   }
 };
 
+export interface RunAbortableProcessOptions {
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  stdin?: string;
+  signal?: AbortSignal;
+}
+
+export type AbortableProcessResult =
+  | {
+      status: "completed";
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+    }
+  | {
+      status: "timed_out";
+      timeoutMs: number;
+    }
+  | {
+      status: "interrupted";
+    };
+
+export class AbortableProcessInterruptedError extends Error {
+  constructor() {
+    super("Process was interrupted.");
+    this.name = "AbortableProcessInterruptedError";
+  }
+}
+
+export const runAbortableProcess = async (
+  options: RunAbortableProcessOptions
+): Promise<AbortableProcessResult> => {
+  if (isAnySignalAborted(options.signal)) {
+    return { status: "interrupted" };
+  }
+
+  const proc = Bun.spawn(options.args, {
+    env: options.env,
+    stdin: options.stdin === undefined ? "ignore" : new Response(options.stdin),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  let termination: "interrupted" | "timed_out" | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const listenerController = new AbortController();
+
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const onAbort = (): void => {
+    if (termination !== null) {
+      return;
+    }
+
+    termination = "interrupted";
+    clearTimer();
+    proc.kill();
+  };
+
+  options.signal?.addEventListener("abort", onAbort, {
+    once: true,
+    signal: listenerController.signal,
+  });
+
+  timer = setTimeout(() => {
+    timer = null;
+
+    if (termination !== null) {
+      return;
+    }
+
+    termination = "timed_out";
+    proc.kill();
+  }, options.timeoutMs);
+
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    if (termination === "interrupted" || isAnySignalAborted(options.signal)) {
+      return { status: "interrupted" };
+    }
+
+    if (termination === "timed_out") {
+      return { status: "timed_out", timeoutMs: options.timeoutMs };
+    }
+
+    return {
+      status: "completed",
+      exitCode,
+      stdout,
+      stderr,
+    };
+  } finally {
+    clearTimer();
+    listenerController.abort();
+  }
+};
+
+export const runAbortableProcessOrThrow = async (
+  options: RunAbortableProcessOptions
+): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+  const result = await runAbortableProcess(options);
+
+  if (result.status === "interrupted") {
+    throw new AbortableProcessInterruptedError();
+  }
+
+  if (result.status === "timed_out") {
+    throw new Error(`Command timed out after ${result.timeoutMs}ms.`);
+  }
+
+  return {
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+};
+
 export const runDetachedProcess = async (
   options: RunDetachedProcessOptions
 ): Promise<DetachedProcessResult> => {

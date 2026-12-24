@@ -2,6 +2,12 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import {
+  AbortableProcessInterruptedError,
+  isAnySignalAborted,
+  runAbortableProcessOrThrow,
+} from "./process-group.ts";
+
 export const DEFAULT_AGY_TIMEOUT_MS = 15_000;
 
 const AGY_INSTALL_COMMAND =
@@ -26,6 +32,7 @@ export interface AgyProcessResult {
 export interface AgyProcessOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  signal?: AbortSignal;
 }
 
 export type AgyProcessRunner = (
@@ -51,6 +58,7 @@ export type AgyAuthStatus =
   | { status: "authenticated"; detail: string }
   | { status: "unauthenticated"; detail: string }
   | { status: "outdated"; detail: string; upgradeHint: string }
+  | { status: "interrupted" }
   | { status: "error"; detail: string };
 
 export interface DetectGhCliOptions {
@@ -70,6 +78,7 @@ export interface DetectExternalClisOptions
 export interface CheckAgyAuthStatusOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  signal?: AbortSignal;
   runProcess?: AgyProcessRunner;
 }
 
@@ -87,38 +96,14 @@ const defaultFileExists: FileExistsCheck = async (filePath) => {
 
 export const defaultAgyProcessRunner: AgyProcessRunner = async (
   args,
-  { env, timeoutMs }
-): Promise<AgyProcessResult> => {
-  const proc = Bun.spawn(args, {
+  { env, timeoutMs, signal }
+): Promise<AgyProcessResult> =>
+  await runAbortableProcessOrThrow({
+    args,
     env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+    timeoutMs,
+    signal,
   });
-
-  let timedOut = false;
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill();
-  }, timeoutMs);
-
-  try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-
-    if (timedOut) {
-      throw new Error(`Command timed out after ${timeoutMs}ms.`);
-    }
-
-    return { exitCode, stdout, stderr };
-  } finally {
-    clearTimeout(timer);
-  }
-};
 
 const getGhInstallHint = (platform: NodeJS.Platform): string => {
   if (platform === "darwin") {
@@ -184,29 +169,9 @@ export const detectExternalClis = async (
   return { gh, agy };
 };
 
-export const checkAgyAuthStatus = async (
-  options: CheckAgyAuthStatusOptions = {}
-): Promise<AgyAuthStatus> => {
-  const env = options.env ?? process.env;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_AGY_TIMEOUT_MS;
-  const runProcess = options.runProcess ?? defaultAgyProcessRunner;
-
-  let result: AgyProcessResult;
-
-  try {
-    result = await runProcess(["agy", "login", "--status"], {
-      env,
-      timeoutMs,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-
-    return {
-      status: "error",
-      detail: `Failed to run \`agy login --status\`: ${message}`,
-    };
-  }
-
+const classifyAgyAuthProcessResult = (
+  result: AgyProcessResult
+): AgyAuthStatus => {
   const stdoutTrimmed = result.stdout.trim();
   const stderrTrimmed = result.stderr.trim();
 
@@ -249,4 +214,46 @@ export const checkAgyAuthStatus = async (
         ? combined
         : `\`agy login --status\` exited with code ${result.exitCode}.`,
   };
+};
+
+export const checkAgyAuthStatus = async (
+  options: CheckAgyAuthStatusOptions = {}
+): Promise<AgyAuthStatus> => {
+  if (isAnySignalAborted(options.signal)) {
+    return { status: "interrupted" };
+  }
+
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_AGY_TIMEOUT_MS;
+  const runProcess = options.runProcess ?? defaultAgyProcessRunner;
+
+  let result: AgyProcessResult;
+
+  try {
+    result = await runProcess(["agy", "login", "--status"], {
+      env,
+      timeoutMs,
+      signal: options.signal,
+    });
+  } catch (error) {
+    if (
+      isAnySignalAborted(options.signal) ||
+      error instanceof AbortableProcessInterruptedError
+    ) {
+      return { status: "interrupted" };
+    }
+
+    const message = error instanceof Error ? error.message : String(error);
+
+    return {
+      status: "error",
+      detail: `Failed to run \`agy login --status\`: ${message}`,
+    };
+  }
+
+  if (isAnySignalAborted(options.signal)) {
+    return { status: "interrupted" };
+  }
+
+  return classifyAgyAuthProcessResult(result);
 };

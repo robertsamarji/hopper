@@ -7,11 +7,26 @@ import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import {
   fetchOpenRepositoryIssues,
   ISSUE_LABELS_PAGE_QUERY,
+  isSystemicGitHubFetchFailure,
   OPEN_REPOSITORY_ISSUES_QUERY,
 } from "./github-issues.ts";
 import type { GhGraphqlProcessRunner } from "./github-issues.ts";
 import type { GitHubFetch } from "./github-validation.ts";
 import type { FlowFilter } from "./hopper-config-schema.ts";
+
+const createTimingOutFetch = (): GitHubFetch => async (_url, init) => {
+  const { promise, reject } = Promise.withResolvers<Response>();
+
+  init?.signal?.addEventListener(
+    "abort",
+    () => {
+      reject(new DOMException("Timed out", "TimeoutError"));
+    },
+    { once: true }
+  );
+
+  return await promise;
+};
 
 const TOKEN_AUTH: ResolvedGitHubAuth = {
   kind: "token",
@@ -646,5 +661,347 @@ describe("fetchOpenRepositoryIssues", () => {
         },
       },
     ]);
+  });
+
+  test("returns interrupted on token fetch AbortSignal abort and preserves network on timeoutMs expiry", async () => {
+    const controller = new AbortController();
+    let observedSignalAborted = false;
+
+    const abortingFetch: GitHubFetch = async (_url, init) => {
+      const requestSignal = init?.signal;
+      const { promise, reject } = Promise.withResolvers<Response>();
+
+      const onAbort = () => {
+        observedSignalAborted = requestSignal?.aborted === true;
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+
+      requestSignal?.addEventListener("abort", onAbort, { once: true });
+      controller.abort();
+
+      return await promise;
+    };
+
+    const aborted = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      fetch: abortingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+
+    expect(observedSignalAborted).toBe(true);
+    expect(aborted.ok).toBe(false);
+
+    if (!aborted.ok) {
+      expect(aborted.reason).toBe("interrupted");
+      expect(aborted.httpStatus).toBeNull();
+    }
+
+    const activeController = new AbortController();
+
+    const timedOut = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      fetch: createTimingOutFetch(),
+      signal: activeController.signal,
+      timeoutMs: 40,
+    });
+
+    expect(activeController.signal.aborted).toBe(false);
+    expect(timedOut.ok).toBe(false);
+
+    if (!timedOut.ok) {
+      expect(timedOut.reason).toBe("network");
+    }
+  });
+
+  test("returns interrupted on gh subprocess abort and preserves gh-cli-error on timeoutMs expiry", async () => {
+    const controller = new AbortController();
+    let receivedSignal: AbortSignal | undefined;
+
+    const aborted = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      signal: controller.signal,
+      runGhProcess: async (_args, options) => {
+        receivedSignal = options.signal;
+        controller.abort();
+
+        return await Promise.reject(new DOMException("Aborted", "AbortError"));
+      },
+    });
+
+    expect(receivedSignal).toBe(controller.signal);
+    expect(aborted.ok).toBe(false);
+
+    if (!aborted.ok) {
+      expect(aborted.reason).toBe("interrupted");
+    }
+
+    const activeController = new AbortController();
+
+    const timedOut = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      signal: activeController.signal,
+      runGhProcess: async () =>
+        await Promise.reject(new Error("Command timed out after 50ms.")),
+    });
+
+    expect(timedOut.ok).toBe(false);
+
+    if (!timedOut.ok) {
+      expect(timedOut.reason).toBe("gh-cli-error");
+    }
+  });
+
+  test("stops before and between issue and label pagination pages when signal aborts", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAbortedCalls = 0;
+
+    const preAbortedResult = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      signal: preAborted.signal,
+      fetch: async () => {
+        preAbortedCalls += 1;
+
+        return await Promise.resolve(new Response("{}"));
+      },
+    });
+
+    expect(preAbortedCalls).toBe(0);
+    expect(preAbortedResult.ok).toBe(false);
+
+    if (!preAbortedResult.ok) {
+      expect(preAbortedResult.reason).toBe("interrupted");
+    }
+
+    const betweenIssuePages = new AbortController();
+    let issuePageCalls = 0;
+
+    const betweenIssuePagesResult = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      signal: betweenIssuePages.signal,
+      fetch: async () => {
+        issuePageCalls += 1;
+
+        const body = {
+          data: {
+            repository: {
+              issues: {
+                nodes: [
+                  {
+                    number: 1,
+                    title: "Page 1 issue",
+                    url: "https://github.com/robertsamarji/hopper/issues/1",
+                    labels: {
+                      nodes: [],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    issueType: null,
+                    subIssuesSummary: { total: 0 },
+                    issueDependenciesSummary: { blockedBy: 0 },
+                  },
+                ],
+                pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+              },
+            },
+          },
+        };
+
+        betweenIssuePages.abort();
+
+        return await Promise.resolve(Response.json(body, { status: 200 }));
+      },
+    });
+
+    expect(issuePageCalls).toBe(1);
+    expect(betweenIssuePagesResult.ok).toBe(false);
+
+    if (!betweenIssuePagesResult.ok) {
+      expect(betweenIssuePagesResult.reason).toBe("interrupted");
+    }
+
+    const betweenLabelPages = new AbortController();
+    let labelPageCalls = 0;
+
+    const betweenLabelPagesResult = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      signal: betweenLabelPages.signal,
+      fetch: async () => {
+        labelPageCalls += 1;
+
+        if (labelPageCalls === 1) {
+          return await Promise.resolve(
+            Response.json(
+              {
+                data: {
+                  repository: {
+                    issues: {
+                      nodes: [
+                        {
+                          number: 2,
+                          title: "Many labels",
+                          url: "https://github.com/robertsamarji/hopper/issues/2",
+                          labels: {
+                            nodes: [{ name: "l1" }],
+                            pageInfo: {
+                              hasNextPage: true,
+                              endCursor: "label-c1",
+                            },
+                          },
+                          issueType: null,
+                          subIssuesSummary: { total: 0 },
+                          issueDependenciesSummary: { blockedBy: 0 },
+                        },
+                      ],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              },
+              { status: 200 }
+            )
+          );
+        }
+
+        betweenLabelPages.abort();
+
+        return await Promise.resolve(
+          Response.json(
+            {
+              data: {
+                repository: {
+                  issue: {
+                    labels: {
+                      nodes: [{ name: "l2" }],
+                      pageInfo: { hasNextPage: true, endCursor: "label-c2" },
+                    },
+                  },
+                },
+              },
+            },
+            { status: 200 }
+          )
+        );
+      },
+    });
+
+    expect(labelPageCalls).toBe(2);
+    expect(betweenLabelPagesResult.ok).toBe(false);
+
+    if (!betweenLabelPagesResult.ok) {
+      expect(betweenLabelPagesResult.reason).toBe("interrupted");
+    }
+  });
+
+  test("classifies non-GraphQL-envelope gh HTTP 401/auth and HTTP 403/429 rate-limit failures", async () => {
+    const http401 = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      runGhProcess: async () =>
+        await Promise.resolve({
+          exitCode: 1,
+          stdout: JSON.stringify({ message: "Bad credentials" }),
+          stderr: "gh: Bad credentials (HTTP 401)\n",
+        }),
+    });
+
+    expect(http401).toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "gh: Bad credentials (HTTP 401)",
+      httpStatus: 401,
+    });
+
+    const notLoggedIn = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      runGhProcess: async () =>
+        await Promise.resolve({
+          exitCode: 4,
+          stdout: "",
+          stderr:
+            "To get started with GitHub CLI, please run:  gh auth login\n",
+        }),
+    });
+
+    expect(notLoggedIn.ok).toBe(false);
+
+    if (!notLoggedIn.ok) {
+      expect(notLoggedIn.reason).toBe("unauthorized");
+      expect(notLoggedIn.httpStatus).toBeNull();
+    }
+
+    const rateLimited403 = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      runGhProcess: async () =>
+        await Promise.resolve({
+          exitCode: 1,
+          stdout: "",
+          stderr: "gh: API rate limit exceeded for user ID 12345. (HTTP 403)\n",
+        }),
+    });
+
+    expect(rateLimited403).toEqual({
+      ok: false,
+      reason: "rate-limited",
+      message: "gh: API rate limit exceeded for user ID 12345. (HTTP 403)",
+      httpStatus: 403,
+    });
+
+    const rateLimited429 = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      runGhProcess: async () =>
+        await Promise.resolve({
+          exitCode: 1,
+          stdout: "",
+          stderr: "gh: Too Many Requests (HTTP 429)\n",
+        }),
+    });
+
+    expect(rateLimited429).toEqual({
+      ok: false,
+      reason: "rate-limited",
+      message: "gh: Too Many Requests (HTTP 429)",
+      httpStatus: 429,
+    });
+
+    const forbiddenNonRateLimit = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: { kind: "gh-cli" },
+      runGhProcess: async () =>
+        await Promise.resolve({
+          exitCode: 1,
+          stdout: "",
+          stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+        }),
+    });
+
+    expect(forbiddenNonRateLimit.ok).toBe(false);
+
+    if (!forbiddenNonRateLimit.ok) {
+      expect(forbiddenNonRateLimit.reason).toBe("gh-cli-error");
+      expect(forbiddenNonRateLimit.httpStatus).toBe(403);
+    }
+  });
+
+  test("isSystemicGitHubFetchFailure returns true only for unauthorized and rate-limited", () => {
+    expect(isSystemicGitHubFetchFailure("unauthorized")).toBe(true);
+    expect(isSystemicGitHubFetchFailure("rate-limited")).toBe(true);
+    expect(isSystemicGitHubFetchFailure("not-found")).toBe(false);
+    expect(isSystemicGitHubFetchFailure("graphql-error")).toBe(false);
+    expect(isSystemicGitHubFetchFailure("network")).toBe(false);
+    expect(isSystemicGitHubFetchFailure("gh-cli-error")).toBe(false);
+    expect(isSystemicGitHubFetchFailure("invalid-response")).toBe(false);
+    expect(isSystemicGitHubFetchFailure("interrupted")).toBe(false);
+    expect(isSystemicGitHubFetchFailure("pull-request")).toBe(false);
   });
 });

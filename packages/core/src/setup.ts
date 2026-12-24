@@ -762,6 +762,12 @@ const renderStatusAgyAuthSection = (
     return false;
   }
 
+  if (agyState.auth.status === "interrupted") {
+    ctx.stdout("   Status: interrupted");
+
+    return false;
+  }
+
   ctx.stdout(`   Status: error (${agyState.auth.detail})`);
 
   return false;
