@@ -2,6 +2,7 @@
 import { createCLI } from "@bunli/core";
 import {
   createUpgradeCommand,
+  flowCommand,
   HOPPER_CLI_NAME,
   INTERNAL_UPDATE_CHECK_ENV,
   issueCommand,
@@ -40,6 +41,8 @@ const cli = await createCLI({
 cli.command(setupCommand);
 
 cli.command(issueCommand);
+
+cli.command(flowCommand);
 
 cli.command(interactiveRunsCommand);
 
