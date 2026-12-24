@@ -5,11 +5,9 @@ description: Apply exact 4x4 RGBA transforms to selected or uniform FrameBuffer 
 
 # FrameBuffer color matrices
 
-This supported advanced API transforms stored foreground and background colors in an `OptimizedBuffer`. Use it when a
-[FrameBuffer](/docs/components/frame-buffer) needs a cell-level color transform.
+This supported advanced API transforms stored foreground and background colors in an `OptimizedBuffer`. Use it when a [FrameBuffer](/docs/components/frame-buffer) needs a cell-level color transform.
 
-Buffer positions are terminal cells, not image pixels. Read [Colors](/docs/core-concepts/colors) for normal color input
-and terminal palette behavior.
+Buffer positions are terminal cells, not image pixels. Read [Colors](/docs/core-concepts/colors) for normal color input and terminal palette behavior.
 
 ## Methods
 
@@ -30,12 +28,9 @@ frameBuffer.colorMatrixUniform(
 )
 ```
 
-Both methods mutate the buffer and return `void`. The matrix must contain exactly 16 floats. A different length throws
-`RangeError` before the native call. A non-finite `strength` also throws `RangeError`.
+Both methods mutate the buffer and return `void`. The matrix must contain exactly 16 floats. A different length throws `RangeError` before the native call. A non-finite `strength` also throws `RangeError`.
 
-Native code rejects a non-finite matrix coefficient, a target that is not a `TargetChannel` value, and a mask with more
-triplets than the Context's `renderCellsMax`. A direct call then throws `NativeError`. In a paint hook, the frame fails
-when native code plays the recording.
+Native code rejects a non-finite matrix coefficient, a target that is not a `TargetChannel` value, and a mask with more triplets than the Context's `renderCellsMax`. A direct call then throws `NativeError`. In a paint hook, the frame fails when native code plays the recording.
 
 `colorMatrix()` transforms only mask entries. `colorMatrixUniform()` transforms every buffer cell.
 
@@ -57,12 +52,9 @@ transformed = M * C
 result = C + (transformed - C) * effectiveStrength
 ```
 
-`strength = 0` keeps the original value. `strength = 1` uses the complete matrix result. Strength is not clamped, so a
-negative value or a value above one extrapolates.
+`strength = 0` keeps the original value. `strength = 1` uses the complete matrix result. Strength is not clamped, so a negative value or a value above one extrapolates.
 
-Intermediate calculations can be below `0` or above `1`. The stored buffer is RGBA8. Native code clamps each final
-channel to `0..1`, rounds it to `0..255`, and writes it to storage. The native source comments that say no clamping
-describe the float calculation, not the RGBA8 write.
+Intermediate calculations can be below `0` or above `1`. The stored buffer is RGBA8. Native code clamps each final channel to `0..1`, rounds it to `0..255`, and writes it to storage. The native source comments that say no clamping describe the float calculation, not the RGBA8 write.
 
 Native code stores a calculated channel that is not finite, for example after overflow, as zero.
 
@@ -95,30 +87,23 @@ Mask behavior is exact:
 - Native code skips a triplet whose effective strength is zero or not finite.
 - Duplicate coordinates apply the matrix more than once, in mask order.
 
-The mask ignores the active scissor and opacity stacks. Limit coordinates in the mask when the transform must stay in a
-clipped region.
+The mask ignores the active scissor and opacity stacks. Limit coordinates in the mask when the transform must stay in a clipped region.
 
 ## Uniform behavior
 
-`colorMatrixUniform()` uses a four-cell SIMD path and a scalar remainder. With `strength === 0`, native code returns
-without a change.
+`colorMatrixUniform()` uses a four-cell SIMD path and a scalar remainder. With `strength === 0`, native code returns without a change.
 
-Uniform transforms ignore the active scissor and opacity stacks. They process `width * height` stored cells, including
-blank and continuation cells.
+Uniform transforms ignore the active scissor and opacity stacks. They process `width * height` stored cells, including blank and continuation cells.
 
-In a paint hook, native code plays the transform on the frame at that node's place in paint order. A uniform transform
-then changes the whole frame as painted up to that point, not only the node's area.
+In a paint hook, native code plays the transform on the frame at that node's place in paint order. A uniform transform then changes the whole frame as painted up to that point, not only the node's area.
 
 ## Cell color semantics
 
-Each cell color stores RGBA8 values plus terminal color-intent metadata. The matrix reads the resolved RGBA channels.
-It then writes a new explicit RGB color. A transformed indexed or default color loses its palette or default intent.
+Each cell color stores RGBA8 values plus terminal color-intent metadata. The matrix reads the resolved RGBA channels. It then writes a new explicit RGB color. A transformed indexed or default color loses its palette or default intent.
 
-The methods do not change characters, continuation tags, image placements, text attributes, or hyperlink IDs. They
-can change foreground and background alpha if the fourth matrix row does so.
+The methods do not change characters, continuation tags, image placements, text attributes, or hyperlink IDs. They can change foreground and background alpha if the fourth matrix row does so.
 
-The transform has no retained allocation or cleanup method. Native code reads the supplied arrays only during the
-call. In a paint hook, the recording keeps a copy of them.
+The transform has no retained allocation or cleanup method. Native code reads the supplied arrays only during the call. In a paint hook, the recording keeps a copy of them.
 
 ## Exported matrices
 
@@ -146,19 +131,19 @@ These constants encode calculations. Their names do not promise accessibility ou
 ## Apply a uniform matrix
 
 ```typescript
-import { INVERT_MATRIX, TargetChannel } from "@opentui/core"
+import { INVERT_MATRIX, TargetChannel } from "@opentui/core";
 
-frameBuffer.colorMatrixUniform(INVERT_MATRIX, 1, TargetChannel.Both)
+frameBuffer.colorMatrixUniform(INVERT_MATRIX, 1, TargetChannel.Both);
 ```
 
 ## Apply a cell mask
 
 ```typescript
-import { SEPIA_MATRIX, TargetChannel } from "@opentui/core"
+import { SEPIA_MATRIX, TargetChannel } from "@opentui/core";
 
-const cells = new Float32Array([5, 2, 1, 6, 2, 0.5, 7, 2, 0.25])
+const cells = new Float32Array([5, 2, 1, 6, 2, 0.5, 7, 2, 0.25]);
 
-frameBuffer.colorMatrix(SEPIA_MATRIX, cells, 0.8, TargetChannel.FG)
+frameBuffer.colorMatrix(SEPIA_MATRIX, cells, 0.8, TargetChannel.FG);
 ```
 
 The effective strengths in this example are `0.8`, `0.4`, and `0.2`.

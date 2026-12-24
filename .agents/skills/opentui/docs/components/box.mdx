@@ -22,9 +22,13 @@ description: Group and lay out child content with borders and backgrounds
 ### Renderable API
 
 ```typescript
-import { BoxRenderable, TextRenderable, createCliRenderer } from "@opentui/core"
+import {
+  BoxRenderable,
+  TextRenderable,
+  createCliRenderer,
+} from "@opentui/core";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 
 const panel = new BoxRenderable(renderer, {
   id: "panel",
@@ -33,9 +37,9 @@ const panel = new BoxRenderable(renderer, {
   backgroundColor: "#333366",
   borderStyle: "double",
   borderColor: "#FFFFFF",
-})
+});
 
-renderer.root.add(panel)
+renderer.root.add(panel);
 ```
 
 ## Border styles
@@ -43,26 +47,26 @@ renderer.root.add(panel)
 ```typescript
 // No border
 {
-  border: false
+  border: false;
 }
 
 // Simple border (default style)
 {
-  border: true
+  border: true;
 }
 
 // Specific border styles
 {
-  borderStyle: "single"
+  borderStyle: "single";
 } // Single line: ┌─┐│└─┘
 {
-  borderStyle: "double"
+  borderStyle: "double";
 } // Double line: ╔═╗║╚═╝
 {
-  borderStyle: "rounded"
+  borderStyle: "rounded";
 } // Rounded corners: ╭─╮│╰─╯
 {
-  borderStyle: "heavy"
+  borderStyle: "heavy";
 } // Heavy lines: ┏━┓┃┗━┛
 ```
 
@@ -91,7 +95,7 @@ const panel = new BoxRenderable(renderer, {
   borderTopStyle: "double",
   borderTopColor: "#ff0000",
   borderLeftStyle: "heavy",
-})
+});
 ```
 
 ```text
@@ -127,30 +131,30 @@ const panel = new BoxRenderable(renderer, {
   titleAlignment: "center",
   bottomTitle: "Footer",
   bottomTitleAlignment: "center",
-})
+});
 ```
 
 ### Title alignment (both top and bottom titles)
 
 ```typescript
 {
-  titleAlignment: "left"
+  titleAlignment: "left";
 } // ┌─ Title ────────┐
 {
-  titleAlignment: "center"
+  titleAlignment: "center";
 } // ┌──── Title ─────┐
 {
-  titleAlignment: "right"
+  titleAlignment: "right";
 } // ┌────────── Title ┐
 
 {
-  bottomTitleAlignment: "left"
+  bottomTitleAlignment: "left";
 } // └─ Title ────────┘
 {
-  bottomTitleAlignment: "center"
+  bottomTitleAlignment: "center";
 } // └──── Title ─────┘
 {
-  bottomTitleAlignment: "right"
+  bottomTitleAlignment: "right";
 } // └────────── Title ┘
 ```
 
@@ -173,13 +177,16 @@ const container = new BoxRenderable(renderer, {
   height: 20,
   padding: 1,
   gap: 1,
-})
-const content = new BoxRenderable(renderer, { flexGrow: 1, backgroundColor: "#222" })
+});
+const content = new BoxRenderable(renderer, {
+  flexGrow: 1,
+  backgroundColor: "#222",
+});
 
-content.add(new TextRenderable(renderer, { content: "Content area" }))
-container.add(new TextRenderable(renderer, { content: "Header" }))
-container.add(content)
-container.add(new TextRenderable(renderer, { content: "Footer" }))
+content.add(new TextRenderable(renderer, { content: "Content area" }));
+container.add(new TextRenderable(renderer, { content: "Header" }));
+container.add(content);
+container.add(new TextRenderable(renderer, { content: "Footer" }));
 ```
 
 ## Mouse events
@@ -194,44 +201,44 @@ const button = new BoxRenderable(renderer, {
   border: true,
   backgroundColor: "#444",
   onMouseDown: () => {
-    console.log("Button clicked!")
+    console.log("Button clicked!");
   },
   onMouseOver: () => {
-    button.backgroundColor = "#666"
+    button.backgroundColor = "#666";
   },
   onMouseOut: () => {
-    button.backgroundColor = "#444"
+    button.backgroundColor = "#444";
   },
-})
+});
 ```
 
 ## Properties
 
-| Property                                                                     | Type                                                    | Default             | Description                               |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------- | ----------------------------------------- |
-| `width`                                                                      | `number \| string`                                      | -                   | Width in terminal columns or percentage   |
-| `height`                                                                     | `number \| string`                                      | -                   | Height in rows or percentage              |
-| `backgroundColor`                                                            | `string \| RGBA`                                        | `transparent`       | Background fill color                     |
-| `border`                                                                     | `boolean \| ("top" \| "right" \| "bottom" \| "left")[]` | `false`             | Show the border, or only the listed sides |
-| `borderStyle`                                                                | `"single" \| "double" \| "rounded" \| "heavy"`          | `"single"`          | Border style                              |
-| `borderColor`                                                                | `string \| RGBA`                                        | `#FFFFFF`           | Border color                              |
-| `borderTopStyle`, `borderRightStyle`, `borderBottomStyle`, `borderLeftStyle` | `BorderStyle \| undefined`                              | -                   | One side's style over `borderStyle`       |
-| `borderTopColor`, `borderRightColor`, `borderBottomColor`, `borderLeftColor` | `string \| RGBA \| undefined`                           | -                   | One side's color over `borderColor`       |
-| `title`                                                                      | `string`                                                | -                   | Title text in border                      |
-| `titleColor`                                                                 | `string \| RGBA`                                        | Side's border color | Color of the title text                   |
-| `titleAlignment`                                                             | `string`                                                | `"left"`            | Title position                            |
-| `bottomTitle`                                                                | `string`                                                | -                   | Bottom title text in border               |
-| `bottomTitleAlignment`                                                       | `string`                                                | `"left"`            | Bottom title position                     |
-| `padding`                                                                    | `number`                                                | `0`                 | Internal padding                          |
-| `gap`                                                                        | `number \| string`                                      | -                   | Gap between children                      |
-| `flexDirection`                                                              | `string`                                                | `"column"`          | Child layout direction                    |
-| `justifyContent`                                                             | `string`                                                | `"flex-start"`      | Main axis alignment                       |
-| `alignItems`                                                                 | `string`                                                | `"stretch"`         | Cross axis alignment                      |
+| Property | Type | Default | Description |
+| --- | --- | --- | --- |
+| `width` | `number \| string` | - | Width in terminal columns or percentage |
+| `height` | `number \| string` | - | Height in rows or percentage |
+| `backgroundColor` | `string \| RGBA` | `transparent` | Background fill color |
+| `border` | `boolean \| ("top" \| "right" \| "bottom" \| "left")[]` | `false` | Show the border, or only the listed sides |
+| `borderStyle` | `"single" \| "double" \| "rounded" \| "heavy"` | `"single"` | Border style |
+| `borderColor` | `string \| RGBA` | `#FFFFFF` | Border color |
+| `borderTopStyle`, `borderRightStyle`, `borderBottomStyle`, `borderLeftStyle` | `BorderStyle \| undefined` | - | One side's style over `borderStyle` |
+| `borderTopColor`, `borderRightColor`, `borderBottomColor`, `borderLeftColor` | `string \| RGBA \| undefined` | - | One side's color over `borderColor` |
+| `title` | `string` | - | Title text in border |
+| `titleColor` | `string \| RGBA` | Side's border color | Color of the title text |
+| `titleAlignment` | `string` | `"left"` | Title position |
+| `bottomTitle` | `string` | - | Bottom title text in border |
+| `bottomTitleAlignment` | `string` | `"left"` | Bottom title position |
+| `padding` | `number` | `0` | Internal padding |
+| `gap` | `number \| string` | - | Gap between children |
+| `flexDirection` | `string` | `"column"` | Child layout direction |
+| `justifyContent` | `string` | `"flex-start"` | Main axis alignment |
+| `alignItems` | `string` | `"stretch"` | Cross axis alignment |
 
 ## Example: card component
 
 ```typescript
-import { BoxRenderable, TextRenderable, t, bold, fg } from "@opentui/core"
+import { BoxRenderable, TextRenderable, t, bold, fg } from "@opentui/core";
 
 function Card(props: { title: string; description: string }) {
   const card = new BoxRenderable(renderer, {
@@ -240,26 +247,35 @@ function Card(props: { title: string; description: string }) {
     borderColor: "#666",
     padding: 1,
     margin: 1,
-  })
+  });
   card.add(
     new TextRenderable(renderer, {
       content: t`${bold(fg("#00FFFF")(props.title))}`,
-    }),
-  )
+    })
+  );
   card.add(
     new TextRenderable(renderer, {
       content: props.description,
       fg: "#AAAAAA",
-    }),
-  )
-  return card
+    })
+  );
+  return card;
 }
 
-const cards = new BoxRenderable(renderer, { flexDirection: "row", flexWrap: "wrap" })
-cards.add(Card({ title: "Feature 1", description: "Description of feature 1" }))
-cards.add(Card({ title: "Feature 2", description: "Description of feature 2" }))
-cards.add(Card({ title: "Feature 3", description: "Description of feature 3" }))
-renderer.root.add(cards)
+const cards = new BoxRenderable(renderer, {
+  flexDirection: "row",
+  flexWrap: "wrap",
+});
+cards.add(
+  Card({ title: "Feature 1", description: "Description of feature 1" })
+);
+cards.add(
+  Card({ title: "Feature 2", description: "Description of feature 2" })
+);
+cards.add(
+  Card({ title: "Feature 3", description: "Description of feature 3" })
+);
+renderer.root.add(cards);
 ```
 
 ## Related concepts

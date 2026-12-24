@@ -5,15 +5,11 @@ description: Layered key bindings, named commands, and key sequences in Rust wit
 
 # Rust keymap
 
-`opentui::keymap` gives an app layered key bindings and named commands.
-Use it when per-widget bindings are not enough: for multi-key sequences such as `gg`, a leader key, modes such as Vim's normal and insert modes, or a command palette that lists every command with its keys.
+`opentui::keymap` gives an app layered key bindings and named commands. Use it when per-widget bindings are not enough: for multi-key sequences such as `gg`, a leader key, modes such as Vim's normal and insert modes, or a command palette that lists every command with its keys.
 
-It is the Rust version of [`@opentui/keymap`](/docs/keymap/overview), and binding strings mean the same thing in both.
-It is plain Rust and owns no event loop.
-Your app passes it key events and focus changes, and it tells you whether it consumed each key.
+It is the Rust version of [`@opentui/keymap`](/docs/keymap/overview), and binding strings mean the same thing in both. It is plain Rust and owns no event loop. Your app passes it key events and focus changes, and it tells you whether it consumed each key.
 
-This keymap is not the `Keymap` in the prelude.
-That one maps keys to a single widget's actions; see [Widget key bindings](/docs/bindings/rust/input#widget-key-bindings).
+This keymap is not the `Keymap` in the prelude. That one maps keys to a single widget's actions; see [Widget key bindings](/docs/bindings/rust/input#widget-key-bindings).
 
 ## A first binding
 
@@ -40,17 +36,11 @@ drop(layer);
 assert!(!keymap.handle_key(&KeyEvent::new(KeyCode::Char('s'), Modifiers::CTRL)).handled);
 ```
 
-`register_layer` returns a `Disposer`.
-Dropping it removes the layer, as `drop(layer)` does above.
-To keep the layer for as long as the keymap lives, call `Disposer::forget`.
-Every other registration returns a `Disposer` too.
+`register_layer` returns a `Disposer`. Dropping it removes the layer, as `drop(layer)` does above. To keep the layer for as long as the keymap lives, call `Disposer::forget`. Every other registration returns a `Disposer` too.
 
 ## Keymaps, layers, bindings, and commands
 
-A `Keymap<T>` is a cheap-to-clone handle to shared state.
-`T` is the type that identifies focus targets, such as a widget ID.
-Commands, conditions, and intercepts are closures.
-They may call back into the keymap while it handles a key, for example to set data, register a layer, or dispatch a command.
+A `Keymap<T>` is a cheap-to-clone handle to shared state. `T` is the type that identifies focus targets, such as a widget ID. Commands, conditions, and intercepts are closures. They may call back into the keymap while it handles a key, for example to set data, register a layer, or dispatch a command.
 
 A `Layer<T>` groups bindings and commands. It has these options:
 
@@ -68,12 +58,9 @@ A `Binding<T>` maps a key to a command:
 - `prevent_default` (default `true`) and `fallthrough` (default `false`) control what happens to the key after the command runs.
 - `desc` and `group` are metadata for help screens.
 
-A `Command<T>` has a name and a handler that returns whether it handled the key or rejected it.
-It can also have an `enabled` condition, the metadata `title`, `desc`, `category`, and `namespace`, and a `data` value for your app.
+A `Command<T>` has a name and a handler that returns whether it handled the key or rejected it. It can also have an `enabled` condition, the metadata `title`, `desc`, `category`, and `namespace`, and a `data` value for your app.
 
-A binding to a command name works only while a command of that name is reachable, that is, registered in an active, enabled layer.
-If several commands share a name, the first reachable one runs.
-If it rejects, the next one of the same name runs.
+A binding to a command name works only while a command of that name is reachable, that is, registered in an active, enabled layer. If several commands share a name, the first reachable one runs. If it rejects, the next one of the same name runs.
 
 ## Connect it to the app
 
@@ -82,8 +69,7 @@ The keymap knows nothing about your widgets. The app tells it two things:
 - **Keys:** call `keymap.handle_key(&key)` from a key handler. The returned `KeyResult` says whether the keymap consumed the key.
 - **Focus:** call `keymap.set_focus(path)` when focus moves. The path is the focused target followed by its ancestors. A focus change clears any half-typed key sequence.
 
-`Stroke::from_event` converts an `opentui::input::KeyEvent` to the keymap's key names.
-For example, Enter is `return`, Shift with a letter is `shift` plus the lower-case letter, and Alt or Meta is `meta`.
+`Stroke::from_event` converts an `opentui::input::KeyEvent` to the keymap's key names. For example, Enter is `return`, Shift with a letter is `shift` plus the lower-case letter, and Alt or Meta is `meta`.
 
 ## How a key is resolved
 
@@ -91,9 +77,7 @@ For example, Enter is `return`, Shift with a letter is `shift` plus the lower-ca
 2. If a sequence is pending, the key either continues it or clears it. A key that does not continue the sequence clears it and is not consumed.
 3. Otherwise, each active layer in order either runs an exact binding or starts a sequence.
 
-When one layer binds a key exactly and another uses it as the start of a longer sequence, the sequence wins.
-Defining both in the same layer is an error.
-A sequence prefix also collects the matching continuations from every lower layer.
+When one layer binds a key exactly and another uses it as the start of a longer sequence, the sequence wins. Defining both in the same layer is an error. A sequence prefix also collects the matching continuations from every lower layer.
 
 ## API
 

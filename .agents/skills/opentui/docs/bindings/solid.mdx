@@ -12,10 +12,7 @@ Use Solid components and reactive primitives to build an OpenTUI application.
 
 ## Requirements
 
-`@opentui/solid` supports Solid 1.x from `solid-js` 1.9.12 (`^1.9.12`). Use the latest 1.9.x release: releases
-before 1.9.16 depend on a Seroval version with known security advisories. See
-[Runtime and platform support](/docs/getting-started/runtime-support) for the current runtime, operating system,
-architecture, and native renderer matrix.
+`@opentui/solid` supports Solid 1.x from `solid-js` 1.9.12 (`^1.9.12`). Use the latest 1.9.x release: releases before 1.9.16 depend on a Seroval version with known security advisories. See [Runtime and platform support](/docs/getting-started/runtime-support) for the current runtime, operating system, architecture, and native renderer matrix.
 
 ## Installation
 
@@ -51,27 +48,27 @@ preload = ["@opentui/solid/preload"]
 The Node path requires compiled Solid TSX. Use Solid's universal transform semantics:
 
 ```js
-import ts from "@babel/preset-typescript"
-import solid from "babel-preset-solid"
+import ts from "@babel/preset-typescript";
+import solid from "babel-preset-solid";
 
 export default {
-  presets: [[solid, { moduleName: "@opentui/solid", generate: "universal" }], [ts]],
-}
+  presets: [
+    [solid, { moduleName: "@opentui/solid", generate: "universal" }],
+    [ts],
+  ],
+};
 ```
 
-Run Node.js 26.4.0 or later with `--conditions=browser` so `solid-js` resolves to its client runtime, and
-`--experimental-ffi`. If you enable the Node permission model, also pass `--permission`, `--allow-ffi`, and the
-filesystem permissions that the application needs. The Solid Node source lane in CI compiles TSX and runs on Linux
-x64.
+Run Node.js 26.4.0 or later with `--conditions=browser` so `solid-js` resolves to its client runtime, and `--experimental-ffi`. If you enable the Node permission model, also pass `--permission`, `--allow-ffi`, and the filesystem permissions that the application needs. The Solid Node source lane in CI compiles TSX and runs on Linux x64.
 
 ### 4. Create the app
 
 ```tsx
-import { render } from "@opentui/solid"
+import { render } from "@opentui/solid";
 
-const App = () => <text>Hello, World!</text>
+const App = () => <text>Hello, World!</text>;
 
-await render(App)
+await render(App);
 ```
 
 Run the app with `bun index.tsx`.
@@ -81,20 +78,16 @@ Run the app with `bun index.tsx`.
 Solid hosts that load TSX modules at runtime use this framework-specific import:
 
 ```ts
-import "@opentui/solid/runtime-plugin-support"
+import "@opentui/solid/runtime-plugin-support";
 ```
 
-See [Load plugins and modules at runtime](/docs/extend/runtime-plugins) for Bun setup, import order, module maps, and
-trust boundaries.
+See [Load plugins and modules at runtime](/docs/extend/runtime-plugins) for Bun setup, import order, module maps, and trust boundaries.
 
 ## Components
 
-Solid JSX intrinsic elements map to Core renderables. Multi-word intrinsic names use snake_case, such as
-`<ascii_font>` and `<tab_select>`. See the [Components overview](/docs/components) for availability and
-registration requirements.
+Solid JSX intrinsic elements map to Core renderables. Multi-word intrinsic names use snake_case, such as `<ascii_font>` and `<tab_select>`. See the [Components overview](/docs/components) for availability and registration requirements.
 
-Per-side border overrides such as `borderTopStyle` and `borderLeftColor` work as `<box>` props and as `style` keys. A
-value that becomes `undefined` removes the override; see [Per-side borders](/docs/components/box#per-side-borders).
+Per-side border overrides such as `borderTopStyle` and `borderLeftColor` work as `<box>` props and as `style` keys. A value that becomes `undefined` removes the override; see [Per-side borders](/docs/components/box#per-side-borders).
 
 ## API reference
 
@@ -103,18 +96,18 @@ value that becomes `undefined` removes the override; see [Per-side borders](/doc
 Render a Solid component tree into a CLI renderer. Pass an existing `CliRenderer` or a `CliRendererConfig`.
 
 ```tsx
-import { render } from "@opentui/solid"
+import { render } from "@opentui/solid";
 
-const App = () => <text>Hello, Solid!</text>
+const App = () => <text>Hello, Solid!</text>;
 
 // Simple usage
-await render(() => <App />)
+await render(() => <App />);
 
 // With renderer config
 await render(() => <App />, {
   targetFps: 30,
   exitOnCtrlC: false,
-})
+});
 ```
 
 Parameters:
@@ -127,10 +120,10 @@ Parameters:
 Create a test renderer for frame and interaction tests.
 
 ```tsx
-import { testRender } from "@opentui/solid"
+import { testRender } from "@opentui/solid";
 
-const App = () => <text>Ready</text>
-const testSetup = await testRender(() => <App />, { width: 40, height: 10 })
+const App = () => <text>Ready</text>;
+const testSetup = await testRender(() => <App />, { width: 40, height: 10 });
 ```
 
 ### `extend(components)`
@@ -138,22 +131,19 @@ const testSetup = await testRender(() => <App />, { width: 40, height: 10 })
 Register custom renderables as JSX intrinsic elements.
 
 ```tsx
-import { BoxRenderable } from "@opentui/core"
-import { extend } from "@opentui/solid"
+import { BoxRenderable } from "@opentui/core";
+import { extend } from "@opentui/solid";
 
 declare module "@opentui/solid" {
   interface OpenTUIComponents {
-    custom_box: typeof BoxRenderable
+    custom_box: typeof BoxRenderable;
   }
 }
 
-extend({ custom_box: BoxRenderable })
+extend({ custom_box: BoxRenderable });
 ```
 
-The `declare module` block adds the element to the JSX types.
-Solid calls the constructor with `{ id }` only. After construction, Solid applies each JSX prop to the instance.
-A class that reads a value only from its constructor options does not get that value from JSX.
-Read [Custom renderables](/docs/extend/custom-renderables) to draw custom content and to adapt such classes.
+The `declare module` block adds the element to the JSX types. Solid calls the constructor with `{ id }` only. After construction, Solid applies each JSX prop to the instance. A class that reads a value only from its constructor options does not get that value from JSX. Read [Custom renderables](/docs/extend/custom-renderables) to draw custom content and to adapt such classes.
 
 ### `getComponentCatalogue()`
 
@@ -163,12 +153,9 @@ For plugin slots, see [Plugin slots](/docs/plugins/slots) and [Solid plugin slot
 
 ## Lifecycle and cleanup
 
-`render()` returns a promise that resolves after the initial mount. It does not return a disposer. When you pass a
-renderer, Solid adopts it but does not take application ownership. The code that created that renderer must destroy it.
+`render()` returns a promise that resolves after the initial mount. It does not return a disposer. When you pass a renderer, Solid adopts it but does not take application ownership. The code that created that renderer must destroy it.
 
-Renderer destruction disposes the Solid root. Disposal runs `onCleanup` callbacks and removes subscriptions created by
-the Solid hooks. If `render()` creates the renderer from a config object, a component can get it with `useRenderer()`
-and call `renderer.destroy()` during application shutdown.
+Renderer destruction disposes the Solid root. Disposal runs `onCleanup` callbacks and removes subscriptions created by the Solid hooks. If `render()` creates the renderer from a config object, a component can get it with `useRenderer()` and call `renderer.destroy()` during application shutdown.
 
 See [Lifecycle and cleanup](/docs/core-concepts/lifecycle) for renderer shutdown and failure handling.
 
@@ -181,9 +168,11 @@ In [`split-footer`](/docs/core-concepts/renderer#choose-a-screen-mode) mode with
 Render a JSX node once and append it as a scrollback commit.
 
 ```tsx
-import { writeSolidToScrollback } from "@opentui/solid"
+import { writeSolidToScrollback } from "@opentui/solid";
 
-writeSolidToScrollback(renderer, () => <text fg="#8BD5CA">api responded in 12ms</text>)
+writeSolidToScrollback(renderer, () => (
+  <text fg="#8BD5CA">api responded in 12ms</text>
+));
 ```
 
 ### `createScrollbackWriter(node, options?)`
@@ -191,26 +180,27 @@ writeSolidToScrollback(renderer, () => <text fg="#8BD5CA">api responded in 12ms<
 If you need to pass the same JSX rendering to multiple `writeToScrollback` calls (or hold onto the writer inside your own code), use the lower-level factory:
 
 ```tsx
-import { createScrollbackWriter } from "@opentui/solid"
+import { createScrollbackWriter } from "@opentui/solid";
 
-const writer = createScrollbackWriter(() => <text>logged at {new Date().toISOString()}</text>, { startOnNewLine: true })
+const writer = createScrollbackWriter(
+  () => <text>logged at {new Date().toISOString()}</text>,
+  { startOnNewLine: true }
+);
 
-renderer.writeToScrollback(writer)
+renderer.writeToScrollback(writer);
 ```
 
 ### Options
 
-| Option            | Type      | Default        | Description                                                              |
-| ----------------- | --------- | -------------- | ------------------------------------------------------------------------ |
-| `width`           | `number`  | renderer width | Override the snapshot width in columns                                   |
-| `height`          | `number`  | measured auto  | Override the snapshot height in rows (otherwise measured from layout)    |
-| `rowColumns`      | `number`  | snapshot width | Explicit last-row column count for tail tracking                         |
-| `startOnNewLine`  | `boolean` | `true`         | Insert a newline before this commit if the previous commit ended mid-row |
-| `trailingNewline` | `boolean` | `true`         | Append a newline after the final row                                     |
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `width` | `number` | renderer width | Override the snapshot width in columns |
+| `height` | `number` | measured auto | Override the snapshot height in rows (otherwise measured from layout) |
+| `rowColumns` | `number` | snapshot width | Explicit last-row column count for tail tracking |
+| `startOnNewLine` | `boolean` | `true` | Insert a newline before this commit if the previous commit ended mid-row |
+| `trailingNewline` | `boolean` | `true` | Append a newline after the final row |
 
-The writer returns a `ScrollbackSnapshot`. Its teardown disposes the inner Solid subtree after the snapshot renders.
-Use the Core [`ScrollbackSurface`](/docs/core-concepts/renderer#choose-a-screen-mode) APIs for streaming commits that
-render the same tree more than once.
+The writer returns a `ScrollbackSnapshot`. Its teardown disposes the inner Solid subtree after the snapshot renders. Use the Core [`ScrollbackSurface`](/docs/core-concepts/renderer#choose-a-screen-mode) APIs for streaming commits that render the same tree more than once.
 
 ## Hooks
 
@@ -221,19 +211,19 @@ The event hooks subscribe after mount and remove their listeners during Solid ow
 Access the OpenTUI renderer instance.
 
 ```tsx
-import { useRenderer } from "@opentui/solid"
-import { onMount } from "solid-js"
+import { useRenderer } from "@opentui/solid";
+import { onMount } from "solid-js";
 
 const App = () => {
-  const renderer = useRenderer()
+  const renderer = useRenderer();
 
   onMount(() => {
-    renderer.console.show()
-    console.log("Hello from console!")
-  })
+    renderer.console.show();
+    console.log("Hello from console!");
+  });
 
-  return <box />
-}
+  return <box />;
+};
 ```
 
 ### `useKeyboard(handler, options?)`
@@ -241,46 +231,46 @@ const App = () => {
 Subscribe to keyboard events.
 
 ```tsx
-import { useKeyboard, useRenderer } from "@opentui/solid"
+import { useKeyboard, useRenderer } from "@opentui/solid";
 
 const App = () => {
-  const renderer = useRenderer()
+  const renderer = useRenderer();
 
   useKeyboard((key) => {
     if (key.name === "escape") {
-      renderer.destroy()
+      renderer.destroy();
     }
-  })
+  });
 
-  return <text>Press ESC to close</text>
-}
+  return <text>Press ESC to close</text>;
+};
 ```
 
 With release events:
 
 ```tsx
-import { createSignal } from "solid-js"
+import { createSignal } from "solid-js";
 
 const App = () => {
-  const [pressedKeys, setPressedKeys] = createSignal(new Set<string>())
+  const [pressedKeys, setPressedKeys] = createSignal(new Set<string>());
 
   useKeyboard(
     (event) => {
       setPressedKeys((keys) => {
-        const newKeys = new Set(keys)
+        const newKeys = new Set(keys);
         if (event.eventType === "release") {
-          newKeys.delete(event.name)
+          newKeys.delete(event.name);
         } else {
-          newKeys.add(event.name)
+          newKeys.add(event.name);
         }
-        return newKeys
-      })
+        return newKeys;
+      });
     },
-    { release: true },
-  )
+    { release: true }
+  );
 
-  return <text>Pressed: {Array.from(pressedKeys()).join(", ") || "none"}</text>
-}
+  return <text>Pressed: {Array.from(pressedKeys()).join(", ") || "none"}</text>;
+};
 ```
 
 ### `onResize(callback)`
@@ -288,15 +278,15 @@ const App = () => {
 Handle terminal resize events.
 
 ```tsx
-import { onResize } from "@opentui/solid"
+import { onResize } from "@opentui/solid";
 
 const App = () => {
   onResize((width, height) => {
-    console.log(`Resized to ${width}x${height}`)
-  })
+    console.log(`Resized to ${width}x${height}`);
+  });
 
-  return <text>Resize-aware component</text>
-}
+  return <text>Resize-aware component</text>;
+};
 ```
 
 ### `onFocus(callback)`
@@ -304,15 +294,15 @@ const App = () => {
 Run side effects when the terminal window gains focus.
 
 ```tsx
-import { onFocus } from "@opentui/solid"
+import { onFocus } from "@opentui/solid";
 
 const App = () => {
   onFocus(() => {
-    console.log("Terminal focused")
-  })
+    console.log("Terminal focused");
+  });
 
-  return <text>Switch away and back to trigger focus events</text>
-}
+  return <text>Switch away and back to trigger focus events</text>;
+};
 ```
 
 ### `onBlur(callback)`
@@ -320,15 +310,15 @@ const App = () => {
 Run side effects when the terminal window loses focus.
 
 ```tsx
-import { onBlur } from "@opentui/solid"
+import { onBlur } from "@opentui/solid";
 
 const App = () => {
   onBlur(() => {
-    console.log("Terminal blurred")
-  })
+    console.log("Terminal blurred");
+  });
 
-  return <text>Switch away and back to trigger blur events</text>
-}
+  return <text>Switch away and back to trigger blur events</text>;
+};
 ```
 
 These hooks listen for terminal focus-in/focus-out events when the terminal emulator supports them.
@@ -338,17 +328,17 @@ These hooks listen for terminal focus-in/focus-out events when the terminal emul
 Get reactive terminal dimensions (returns a Solid signal).
 
 ```tsx
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "@opentui/solid";
 
 const App = () => {
-  const dimensions = useTerminalDimensions()
+  const dimensions = useTerminalDimensions();
 
   return (
     <text>
       Terminal: {dimensions().width}x{dimensions().height}
     </text>
-  )
-}
+  );
+};
 ```
 
 ### `usePaste(handler)`
@@ -356,17 +346,17 @@ const App = () => {
 Subscribe to paste events.
 
 ```tsx
-import { usePaste } from "@opentui/solid"
+import { usePaste } from "@opentui/solid";
 
-const textDecoder = new TextDecoder()
+const textDecoder = new TextDecoder();
 
 const App = () => {
   usePaste((event) => {
-    console.log("Pasted:", textDecoder.decode(event.bytes))
-  })
+    console.log("Pasted:", textDecoder.decode(event.bytes));
+  });
 
-  return <text>Paste something!</text>
-}
+  return <text>Paste something!</text>;
+};
 ```
 
 ### `useSelectionHandler(callback)`
@@ -374,33 +364,31 @@ const App = () => {
 Handle text selection events.
 
 ```tsx
-import { useSelectionHandler } from "@opentui/solid"
+import { useSelectionHandler } from "@opentui/solid";
 
 const App = () => {
   useSelectionHandler((selection) => {
-    console.log("Selected:", selection)
-  })
+    console.log("Selected:", selection);
+  });
 
-  return <text selectable>Select me!</text>
-}
+  return <text selectable>Select me!</text>;
+};
 ```
 
 ### `useTimeline(options?)`
 
-`useTimeline()` creates and returns one `Timeline` during component setup. It registers the timeline on mount and starts
-it unless `autoplay` is `false`. Solid pauses and unregisters it during owner cleanup.
+`useTimeline()` creates and returns one `Timeline` during component setup. It registers the timeline on mount and starts it unless `autoplay` is `false`. Solid pauses and unregisters it during owner cleanup.
 
 ```tsx
-import { useTimeline } from "@opentui/solid"
+import { useTimeline } from "@opentui/solid";
 
 const App = () => {
-  const timeline = useTimeline({ autoplay: false })
-  return <text>{timeline.isPlaying ? "Playing" : "Paused"}</text>
-}
+  const timeline = useTimeline({ autoplay: false });
+  return <text>{timeline.isPlaying ? "Playing" : "Paused"}</text>;
+};
 ```
 
-The hook reads its options during component setup. Read
-[Animation and Timeline](/docs/application-apis/animation) for scheduling, callbacks, engine ownership, and cleanup.
+The hook reads its options during component setup. Read [Animation and Timeline](/docs/application-apis/animation) for scheduling, callbacks, engine ownership, and cleanup.
 
 ## Special components
 
@@ -409,10 +397,10 @@ The hook reads its options during component setup. Read
 Render children into a different mount point. Use this for content such as modals and overlays.
 
 ```tsx
-import { Portal, useRenderer } from "@opentui/solid"
+import { Portal, useRenderer } from "@opentui/solid";
 
 const App = () => {
-  const renderer = useRenderer()
+  const renderer = useRenderer();
 
   return (
     <box>
@@ -421,8 +409,8 @@ const App = () => {
         <box border>Overlay</box>
       </Portal>
     </box>
-  )
-}
+  );
+};
 ```
 
 ### `Dynamic`
@@ -430,81 +418,79 @@ const App = () => {
 Render arbitrary intrinsic elements or components dynamically.
 
 ```tsx
-import { Dynamic } from "@opentui/solid"
-import { createSignal } from "solid-js"
+import { Dynamic } from "@opentui/solid";
+import { createSignal } from "solid-js";
 
 const App = () => {
-  const [isMultiline, setIsMultiline] = createSignal(false)
+  const [isMultiline, setIsMultiline] = createSignal(false);
 
-  return <Dynamic component={isMultiline() ? "textarea" : "input"} />
-}
+  return <Dynamic component={isMultiline() ? "textarea" : "input"} />;
+};
 ```
 
 ## Testing
 
-`testRender(node, options?)` mounts a Solid root on a Core test renderer. It returns the Core `TestRendererSetup`.
-Destroying the test renderer disposes the Solid root and runs `onCleanup` callbacks.
+`testRender(node, options?)` mounts a Solid root on a Core test renderer. It returns the Core `TestRendererSetup`. Destroying the test renderer disposes the Solid root and runs `onCleanup` callbacks.
 
 ```tsx
-import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
+import { expect, test } from "bun:test";
+import { testRender } from "@opentui/solid";
 
-const App = () => <text>Ready</text>
+const App = () => <text>Ready</text>;
 
 test("renders the application", async () => {
-  const setup = await testRender(() => <App />, { width: 20, height: 4 })
+  const setup = await testRender(() => <App />, { width: 20, height: 4 });
 
   try {
-    await setup.renderOnce()
-    expect(setup.captureCharFrame()).toContain("Ready")
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Ready");
   } finally {
-    setup.renderer.destroy()
+    setup.renderer.destroy();
   }
-})
+});
 ```
 
-Use the returned setup for frame capture, waits, resize, keyboard and mouse input, native stats, and external output.
-Always destroy the renderer during test cleanup.
+Use the returned setup for frame capture, waits, resize, keyboard and mouse input, native stats, and external output. Always destroy the renderer during test cleanup.
 
 ## Example: counter
 
 ```tsx
-import { render, useKeyboard, useRenderer } from "@opentui/solid"
-import { createSignal } from "solid-js"
+import { render, useKeyboard, useRenderer } from "@opentui/solid";
+import { createSignal } from "solid-js";
 
 const App = () => {
-  const [count, setCount] = createSignal(0)
-  const renderer = useRenderer()
+  const [count, setCount] = createSignal(0);
+  const renderer = useRenderer();
 
   useKeyboard((key) => {
-    if (key.name === "up") setCount((c) => c + 1)
-    if (key.name === "down") setCount((c) => c - 1)
-    if (key.name === "escape") renderer.destroy()
-  })
+    if (key.name === "up") setCount((c) => c + 1);
+    if (key.name === "down") setCount((c) => c - 1);
+    if (key.name === "escape") renderer.destroy();
+  });
 
   return (
     <box border padding={2}>
       <text>Count: {count()}</text>
       <text fg="#888">Up/Down to change, ESC to close</text>
     </box>
-  )
-}
+  );
+};
 
-await render(App)
+await render(App);
 ```
 
 ## React and Solid differences
 
-| Aspect                            | React                                                    | Solid                                                  |
-| --------------------------------- | -------------------------------------------------------- | ------------------------------------------------------ |
-| Render function                   | `createRoot(renderer).render(<App />)`                   | `render(() => <App />)`                                |
-| Component naming                  | kebab-case (`ascii-font`)                                | snake_case (`ascii_font`)                              |
-| State                             | `useState`                                               | `createSignal`                                         |
-| Effects                           | `useEffect`                                              | `onMount`, `onCleanup`                                 |
-| Resize hook                       | `useOnResize(callback)`                                  | `onResize(callback)`                                   |
-| Dimensions                        | Returns object: `dimensions.width`                       | Returns signal: `dimensions().width`                   |
+| Aspect | React | Solid |
+| --- | --- | --- |
+| Render function | `createRoot(renderer).render(<App />)` | `render(() => <App />)` |
+| Component naming | kebab-case (`ascii-font`) | snake_case (`ascii_font`) |
+| State | `useState` | `createSignal` |
+| Effects | `useEffect` | `onMount`, `onCleanup` |
+| Resize hook | `useOnResize(callback)` | `onResize(callback)` |
+| Dimensions | Returns object: `dimensions.width` | Returns signal: `dimensions().width` |
 | Focus, blur, paste, and selection | `useFocus`, `useBlur`, `usePaste`, `useSelectionHandler` | `onFocus`, `onBlur`, `usePaste`, `useSelectionHandler` |
-| Special components                | None                                                     | `Portal`, `Dynamic`                                    |
+| Special components | None | `Portal`, `Dynamic` |
 
 ## Next
 

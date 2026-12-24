@@ -43,7 +43,7 @@ declare module "@bunli/core" {
 
 ```typescript
 type Handler<TFlags, TStore, TCommandName> = (
-  args: HandlerArgs<TFlags, TStore, TCommandName>,
+  args: HandlerArgs<TFlags, TStore, TCommandName>
 ) => void | Promise<void>;
 
 interface HandlerArgs<TFlags, TStore, TCommandName> {
@@ -58,6 +58,8 @@ interface HandlerArgs<TFlags, TStore, TCommandName> {
   terminal: TerminalInfo;
   runtime: RuntimeInfo;
   signal: AbortSignal;
-  context?: import("@bunli/core/plugin").CommandContext<Record<string, unknown>>;
+  context?: import("@bunli/core/plugin").CommandContext<
+    Record<string, unknown>
+  >;
 }
 ```

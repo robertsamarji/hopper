@@ -9,13 +9,13 @@ description: Add a line number gutter to code and editor renderables
 
 ## Availability
 
-| Field           | Availability                                                                 |
-| --------------- | ---------------------------------------------------------------------------- |
-| Package         | `@opentui/core`                                                              |
-| Core renderable | `LineNumberRenderable`                                                       |
-| React           | `<line-number>` (automatic)                                                  |
-| Solid           | `<line_number>` is runtime built in. Its exact props declaration is missing. |
-| Status          | Built in with a Solid typing limitation                                      |
+| Field | Availability |
+| --- | --- |
+| Package | `@opentui/core` |
+| Core renderable | `LineNumberRenderable` |
+| React | `<line-number>` (automatic) |
+| Solid | `<line_number>` is runtime built in. Its exact props declaration is missing. |
+| Status | Built in with a Solid typing limitation |
 
 ## Basic usage
 
@@ -29,16 +29,16 @@ import {
   SyntaxStyle,
   RGBA,
   createCliRenderer,
-} from "@opentui/core"
+} from "@opentui/core";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 
 const syntaxStyle = SyntaxStyle.fromStyles(
   {
     default: { fg: RGBA.fromHex("#E6EDF3") },
   },
-  renderer.nativeScene,
-)
+  renderer.nativeScene
+);
 
 const code = new CodeRenderable(renderer, {
   id: "code",
@@ -46,7 +46,7 @@ const code = new CodeRenderable(renderer, {
   filetype: "typescript",
   syntaxStyle,
   width: "100%",
-})
+});
 
 const lineNumbers = new LineNumberRenderable(renderer, {
   id: "code-lines",
@@ -55,17 +55,17 @@ const lineNumbers = new LineNumberRenderable(renderer, {
   paddingRight: 1,
   fg: "#6b7280",
   bg: "#161b22",
-})
+});
 
 const scrollbox = new ScrollBoxRenderable(renderer, {
   id: "scrollbox",
   width: 70,
   height: 18,
-})
+});
 
-lineNumbers.setLineSign(1, { before: ">" })
-scrollbox.add(lineNumbers)
-renderer.root.add(scrollbox)
+lineNumbers.setLineSign(1, { before: ">" });
+scrollbox.add(lineNumbers);
+renderer.root.add(scrollbox);
 ```
 
 ```text terminal=line-number-editor surface
@@ -84,19 +84,19 @@ Set one background color for a line, or set separate gutter and content colors w
 
 ```typescript
 // Shorthand: applies the color to the gutter and a 20%-darker color to the content
-lineNumbers.setLineColor(3, "#2b6cb0")
+lineNumbers.setLineColor(3, "#2b6cb0");
 
 // Split config: different gutter vs content background
 lineNumbers.setLineColor(3, {
   gutter: "#2b6cb0",
   content: "#1f2937",
-})
+});
 
-lineNumbers.setLineSign(3, { before: ">", beforeColor: "#2b6cb0" })
+lineNumbers.setLineSign(3, { before: ">", beforeColor: "#2b6cb0" });
 
 // Clear
-lineNumbers.clearLineColor(3)
-lineNumbers.clearLineSign(3)
+lineNumbers.clearLineColor(3);
+lineNumbers.clearLineSign(3);
 ```
 
 The shorthand color becomes the gutter background. The content background uses the same color, 20% darker. A `LineColorConfig` with only `gutter` uses the same rule for the content background.
@@ -106,8 +106,8 @@ The shorthand color becomes the gutter background. The content background uses t
 You can change the gutter text and background colors after construction:
 
 ```typescript
-lineNumbers.fg = "#6b7280"
-lineNumbers.bg = "#161b22"
+lineNumbers.fg = "#6b7280";
+lineNumbers.bg = "#161b22";
 ```
 
 Assign `undefined` to restore the defaults: a `#888888` foreground and a transparent background.
@@ -117,25 +117,25 @@ Assign `undefined` to restore the defaults: a `#888888` foreground and a transpa
 The constructor ignores the `showLineNumbers` option. To hide the gutter at the start, set the property after construction:
 
 ```typescript
-const lineNumbers = new LineNumberRenderable(renderer, { target: code })
-lineNumbers.showLineNumbers = false
+const lineNumbers = new LineNumberRenderable(renderer, { target: code });
+lineNumbers.showLineNumbers = false;
 ```
 
 ## Properties
 
-| Property           | Type                                             | Default     | Description                    |
-| ------------------ | ------------------------------------------------ | ----------- | ------------------------------ |
-| `target`           | `Renderable & LineInfoProvider`                  | -           | Target renderable to number    |
-| `fg`               | `string` or `RGBA`                               | `#888888`   | Gutter text color              |
-| `bg`               | `string` or `RGBA`                               | transparent | Gutter background color        |
-| `minWidth`         | `number`                                         | `3`         | Minimum gutter width           |
-| `paddingRight`     | `number`                                         | `1`         | Right padding for gutter       |
-| `lineColors`       | `Map<number, string \| RGBA \| LineColorConfig>` | -           | Per-line background colors     |
-| `lineSigns`        | `Map<number, LineSign>`                          | -           | Per-line signs (before/after)  |
-| `lineNumberOffset` | `number`                                         | `0`         | Offset for line numbering      |
-| `hideLineNumbers`  | `Set<number>`                                    | -           | Lines to hide numbers for      |
-| `lineNumbers`      | `Map<number, number>`                            | -           | Override line numbers per line |
-| `showLineNumbers`  | `boolean`                                        | `true`      | Toggle gutter visibility       |
+| Property | Type | Default | Description |
+| --- | --- | --- | --- |
+| `target` | `Renderable & LineInfoProvider` | - | Target renderable to number |
+| `fg` | `string` or `RGBA` | `#888888` | Gutter text color |
+| `bg` | `string` or `RGBA` | transparent | Gutter background color |
+| `minWidth` | `number` | `3` | Minimum gutter width |
+| `paddingRight` | `number` | `1` | Right padding for gutter |
+| `lineColors` | `Map<number, string \| RGBA \| LineColorConfig>` | - | Per-line background colors |
+| `lineSigns` | `Map<number, LineSign>` | - | Per-line signs (before/after) |
+| `lineNumberOffset` | `number` | `0` | Offset for line numbering |
+| `hideLineNumbers` | `Set<number>` | - | Lines to hide numbers for |
+| `lineNumbers` | `Map<number, number>` | - | Override line numbers per line |
+| `showLineNumbers` | `boolean` | `true` | Toggle gutter visibility |
 
 ## Methods
 

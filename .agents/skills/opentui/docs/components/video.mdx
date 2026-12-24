@@ -24,9 +24,9 @@ With a [build without FFmpeg](/docs/ship/deploy#native-library-and-ffmpeg), open
 ## Renderable API
 
 ```typescript
-import { VideoRenderable, createCliRenderer } from "@opentui/core"
+import { VideoRenderable, createCliRenderer } from "@opentui/core";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 const video = new VideoRenderable(renderer, {
   id: "player",
   source: "./clip.mp4",
@@ -35,9 +35,9 @@ const video = new VideoRenderable(renderer, {
   autoplay: true,
   loop: true,
   onError: console.error,
-})
+});
 
-renderer.root.add(video)
+renderer.root.add(video);
 ```
 
 `source` is a file path. Opening is synchronous: `ready` and `videoMetadata` are set when the setter returns. `onReady`, `onError`, and the `onPlay` of an autoplay run in a microtask, so callbacks assigned after `source` still receive the result. Playback that the open starts (autoplay, or a replaced source that was playing) starts in that microtask too, so options such as `audio` set after `source` apply first; `playing` is `true` from the start. Setting `autoplay` after `source` starts the open source if it has not started yet. Replacing `source` keeps playback running if it was. Setting it to `undefined` closes the player. Changing `audio` reopens an open source the same way, from the start.
@@ -51,27 +51,39 @@ const tile = new VideoRenderable(renderer, {
   crop: { left: 0, top: 0, width: 960, height: 540 },
   width: 30,
   height: 10,
-})
+});
 ```
 
 ## React
 
 ```tsx
-import { createCliRenderer } from "@opentui/core"
-import { createRoot } from "@opentui/react"
+import { createCliRenderer } from "@opentui/core";
+import { createRoot } from "@opentui/react";
 
-const renderer = await createCliRenderer()
-createRoot(renderer).render(<video source="./clip.mp4" autoplay loop style={{ width: 60, height: 20 }} />)
+const renderer = await createCliRenderer();
+createRoot(renderer).render(
+  <video source="./clip.mp4" autoplay loop style={{ width: 60, height: 20 }} />
+);
 ```
 
 ## Solid
 
 ```tsx
-import { createCliRenderer } from "@opentui/core"
-import { render } from "@opentui/solid"
+import { createCliRenderer } from "@opentui/core";
+import { render } from "@opentui/solid";
 
-const renderer = await createCliRenderer()
-await render(() => <video source="./clip.mp4" autoplay loop style={{ width: 60, height: 20 }} />, renderer)
+const renderer = await createCliRenderer();
+await render(
+  () => (
+    <video
+      source="./clip.mp4"
+      autoplay
+      loop
+      style={{ width: 60, height: 20 }}
+    />
+  ),
+  renderer
+);
 ```
 
 ## Playback
@@ -88,28 +100,28 @@ await render(() => <video source="./clip.mp4" autoplay loop style={{ width: 60, 
 
 ## Options and state
 
-| Member              | Type                               | Description                                                                     |
-| ------------------- | ---------------------------------- | ------------------------------------------------------------------------------- |
-| `source`            | `string \| undefined`              | MP4 file path. An empty string closes the player                                |
-| `fit`               | `"fit" \| "cover" \| "fill"`       | Destination sizing. Defaults to `"fit"`                                         |
-| `crop`              | `ExtractOptions \| undefined`      | Source region `{ left, top, width, height }` in pixels. `fit` applies to it     |
-| `autoplay`          | `boolean`                          | Plays each source once it opens                                                 |
-| `loop`              | `boolean`                          | Restarts at the end                                                             |
-| `audio`             | `boolean`                          | Opens the audio track. Defaults to `true`. Changing it reopens an open source   |
-| `muted`             | `boolean`                          | Silences audio. The audio clock keeps running                                   |
-| `volume`            | `number`                           | Non-negative and within the 32-bit float range. Defaults to `1`                 |
-| `avSyncOffsetMs`    | `number`                           | From -60000 to 60000. Positive values show frames earlier relative to the audio |
-| `maxFps`            | `number`                           | Integer presentation-rate cap from 1 to 120. Defaults to 30                     |
-| `ready`             | `boolean`                          | Whether a source is open                                                        |
-| `videoMetadata`     | `VideoMetadata \| null`            | `width`, `height`, `fps`, `duration`, and `hasAudio`. Zero is unknown           |
-| `playing`, `paused` | `boolean`                          | Playback state. Before a source opens, the requested state                      |
-| `ended`             | `boolean`                          | Whether playback reached the end without looping                                |
-| `currentTime`       | `number`                           | Media time in seconds. Assigning it seeks                                       |
-| `duration`          | `number`                           | Duration in seconds                                                             |
-| `qualityTier`       | `number`                           | Adaptive decode-size step for Kitty output                                      |
-| `play()`, `pause()` | `() => void`                       | Start or stop playback. `toggle()` switches                                     |
-| `seek(time)`        | `(seconds: number) => void`        | Seek. `seekBy(delta)` and `seekToMs(ms)` are relative and millisecond           |
-| Callbacks           | `onReady`, `onError`, `onEnd`, ... | `onPlay`, `onPause`, `onSeek`, and `onTimeUpdate` report changes                |
+| Member | Type | Description |
+| --- | --- | --- |
+| `source` | `string \| undefined` | MP4 file path. An empty string closes the player |
+| `fit` | `"fit" \| "cover" \| "fill"` | Destination sizing. Defaults to `"fit"` |
+| `crop` | `ExtractOptions \| undefined` | Source region `{ left, top, width, height }` in pixels. `fit` applies to it |
+| `autoplay` | `boolean` | Plays each source once it opens |
+| `loop` | `boolean` | Restarts at the end |
+| `audio` | `boolean` | Opens the audio track. Defaults to `true`. Changing it reopens an open source |
+| `muted` | `boolean` | Silences audio. The audio clock keeps running |
+| `volume` | `number` | Non-negative and within the 32-bit float range. Defaults to `1` |
+| `avSyncOffsetMs` | `number` | From -60000 to 60000. Positive values show frames earlier relative to the audio |
+| `maxFps` | `number` | Integer presentation-rate cap from 1 to 120. Defaults to 30 |
+| `ready` | `boolean` | Whether a source is open |
+| `videoMetadata` | `VideoMetadata \| null` | `width`, `height`, `fps`, `duration`, and `hasAudio`. Zero is unknown |
+| `playing`, `paused` | `boolean` | Playback state. Before a source opens, the requested state |
+| `ended` | `boolean` | Whether playback reached the end without looping |
+| `currentTime` | `number` | Media time in seconds. Assigning it seeks |
+| `duration` | `number` | Duration in seconds |
+| `qualityTier` | `number` | Adaptive decode-size step for Kitty output |
+| `play()`, `pause()` | `() => void` | Start or stop playback. `toggle()` switches |
+| `seek(time)` | `(seconds: number) => void` | Seek. `seekBy(delta)` and `seekToMs(ms)` are relative and millisecond |
+| Callbacks | `onReady`, `onError`, `onEnd`, ... | `onPlay`, `onPause`, `onSeek`, and `onTimeUpdate` report changes |
 
 Options set before a source opens apply when it opens. An option value out of range throws a `RangeError` and keeps the previous value. A `crop` that is not whole pixels with a positive size, or lies outside the open source, calls `onError` and keeps the previous crop. Each source checks the crop when it opens; until one fits, the video shows the whole frame.
 

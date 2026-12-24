@@ -59,7 +59,9 @@ const plugin = mcpPlugin({
   toolsProvider: async () => [
     {
       namespace: "server",
-      tools: [{ name: "tool1", description: "...", inputSchema: { type: "object" } }],
+      tools: [
+        { name: "tool1", description: "...", inputSchema: { type: "object" } },
+      ],
     },
   ],
   createHandler:
@@ -85,6 +87,6 @@ const app = composePlugins(
   aiAgentPlugin(),
   configMergerPlugin({ sources: [] }),
   completionsPlugin(),
-  mcpPlugin({ toolsProvider, createHandler }),
+  mcpPlugin({ toolsProvider, createHandler })
 );
 ```

@@ -30,8 +30,7 @@ s.info("Info!"); // Info line
 s.update("Updated"); // Update text while spinning
 ```
 
-Passing a string to `spinner("Loading...")` is shorthand for `{ text: "Loading..." }`.
-If `text` is provided, the spinner auto-starts.
+Passing a string to `spinner("Loading...")` is shorthand for `{ text: "Loading..." }`. If `text` is provided, the spinner auto-starts.
 
 ## Options
 

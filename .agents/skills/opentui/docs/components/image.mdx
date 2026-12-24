@@ -25,9 +25,9 @@ Use [`NativeImage`](/docs/reference/native-image) when you need to decode, inspe
 ## Renderable API
 
 ```typescript
-import { ImageRenderable, createCliRenderer } from "@opentui/core"
+import { ImageRenderable, createCliRenderer } from "@opentui/core";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 const image = new ImageRenderable(renderer, {
   id: "cover",
   source: "./cover.webp",
@@ -36,10 +36,10 @@ const image = new ImageRenderable(renderer, {
   fit: "cover",
   protocol: "auto",
   onError: console.error,
-})
+});
 
-renderer.root.add(image)
-await image.loadPromise
+renderer.root.add(image);
+await image.loadPromise;
 ```
 
 `source` accepts every `ImageSource` form: a path, `file:`/HTTP(S)/`blob:`/`data:` URL, `URL`, `Blob`, `Response`, `Uint8Array`, or `ArrayBuffer`. It also accepts `NativeImage`. Format detection uses encoded bytes when the source needs decoding. Encoded sources decode into the renderer's Context, so displaying them needs no copy between Contexts. `ImageRenderable` retains an existing `NativeImage`. You still own and must dispose the source reference.
@@ -47,26 +47,38 @@ await image.loadPromise
 ## React
 
 ```tsx
-import { createCliRenderer } from "@opentui/core"
-import { createRoot } from "@opentui/react"
+import { createCliRenderer } from "@opentui/core";
+import { createRoot } from "@opentui/react";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 createRoot(renderer).render(
-  <image source="./cover.webp" fit="cover" protocol="auto" style={{ width: 40, height: 15 }} />,
-)
+  <image
+    source="./cover.webp"
+    fit="cover"
+    protocol="auto"
+    style={{ width: 40, height: 15 }}
+  />
+);
 ```
 
 ## Solid
 
 ```tsx
-import { createCliRenderer } from "@opentui/core"
-import { render } from "@opentui/solid"
+import { createCliRenderer } from "@opentui/core";
+import { render } from "@opentui/solid";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 await render(
-  () => <image source="./cover.webp" fit="cover" protocol="auto" style={{ width: 40, height: 15 }} />,
-  renderer,
-)
+  () => (
+    <image
+      source="./cover.webp"
+      fit="cover"
+      protocol="auto"
+      style={{ width: 40, height: 15 }}
+    />
+  ),
+  renderer
+);
 ```
 
 You can update `source`, callbacks, fit, crop, and protocol after construction. Replacing `source` keeps the current image visible until the replacement succeeds. It cancels obsolete loading and disposes stale native images. Setting `source` to `undefined` clears it. Clearing `fit` or `protocol` restores `"fit"` or `"auto"`.
@@ -83,19 +95,19 @@ You can update `source`, callbacks, fit, crop, and protocol after construction. 
 
 ```typescript
 // The top-right quarter of a 1920x1080 image, fitted into the renderable.
-image.crop = { left: 960, top: 0, width: 960, height: 540 }
+image.crop = { left: 960, top: 0, width: 960, height: 540 };
 ```
 
 Sizing uses terminal pixel resolution when available and a 2:1 cell-height fallback otherwise. During startup and resize, Sixel images temporarily use blocks until current pixel geometry arrives.
 
 ## Rendering protocol
 
-| `protocol` | Behavior                                                            |
-| ---------- | ------------------------------------------------------------------- |
-| `auto`     | Global override, then Kitty, then Sixel, then Unicode blocks        |
-| `kitty`    | Force Kitty graphics                                                |
-| `sixel`    | Force Sixel. Falls back to blocks without terminal pixel resolution |
-| `blocks`   | Portable Unicode quadrant-block rendering                           |
+| `protocol` | Behavior |
+| --- | --- |
+| `auto` | Global override, then Kitty, then Sixel, then Unicode blocks |
+| `kitty` | Force Kitty graphics |
+| `sixel` | Force Sixel. Falls back to blocks without terminal pixel resolution |
+| `blocks` | Portable Unicode quadrant-block rendering |
 
 In terminals built on xterm.js, such as VS Code's, `auto` skips Kitty, because xterm.js does not show Kitty images the way OpenTUI places them.
 
@@ -131,10 +143,10 @@ Split-footer scrollback snapshots use the same protocol resolution as live image
 Set `kittyImageTransport` when you create the renderer, or assign `renderer.kittyImageTransport` to change it at runtime. It controls image transmission, not protocol selection or placement. Kitty commands still use the renderer's output backend.
 
 ```typescript
-const renderer = await createCliRenderer({ kittyImageTransport: "zlib" })
-renderer.kittyImageTransport = "file"
+const renderer = await createCliRenderer({ kittyImageTransport: "zlib" });
+renderer.kittyImageTransport = "file";
 // After a transmission, inspect the actual choice rather than assuming the request succeeded.
-const status = renderer.kittyImageTransportStatus
+const status = renderer.kittyImageTransportStatus;
 ```
 
 - `"raw"` is the default. It sends existing encoded PNG data unchanged. Otherwise, opaque pixels use RGB24, and other pixels use RGBA32.
@@ -167,20 +179,20 @@ Timeouts, terminal or output errors, `cancelKittyImageTransport()`, suspend, and
 
 ## Options and state
 
-| Member               | Type                                                        | Description                                                     |
-| -------------------- | ----------------------------------------------------------- | --------------------------------------------------------------- |
-| `source`             | `ImageRenderableSource`                                     | Encoded image source or `NativeImage`. Optional                 |
-| `fit`                | `"fit" \| "cover" \| "fill"`                                | Destination sizing                                              |
-| `crop`               | `ExtractOptions \| undefined`                               | Source region in source pixels. `fit` applies to it             |
-| `protocol`           | `"auto" \| "kitty" \| "sixel" \| "blocks"`                  | Requested rendering protocol                                    |
-| `onLoad`             | `(image: NativeImage) => void`                              | Called after the current source loads                           |
-| `onError`            | `(error: unknown) => void`                                  | Called when the current source fails                            |
-| `image`              | `NativeImage \| null`                                       | Currently displayed renderable-owned image                      |
-| `loading`            | `boolean`                                                   | Whether the current source is loading                           |
-| `loadError`          | `unknown`                                                   | Current load error, otherwise `null`                            |
-| `loadPromise`        | `Promise<void> \| null`                                     | Settles after the current load attempt                          |
-| `effectiveProtocol`  | `kitty \| sixel \| blocks`                                  | Current resolved protocol. Can change with capabilities or size |
-| `cellAspectRatio`    | `number`                                                    | Physical or fallback cell aspect ratio                          |
+| Member | Type | Description |
+| --- | --- | --- |
+| `source` | `ImageRenderableSource` | Encoded image source or `NativeImage`. Optional |
+| `fit` | `"fit" \| "cover" \| "fill"` | Destination sizing |
+| `crop` | `ExtractOptions \| undefined` | Source region in source pixels. `fit` applies to it |
+| `protocol` | `"auto" \| "kitty" \| "sixel" \| "blocks"` | Requested rendering protocol |
+| `onLoad` | `(image: NativeImage) => void` | Called after the current source loads |
+| `onError` | `(error: unknown) => void` | Called when the current source fails |
+| `image` | `NativeImage \| null` | Currently displayed renderable-owned image |
+| `loading` | `boolean` | Whether the current source is loading |
+| `loadError` | `unknown` | Current load error, otherwise `null` |
+| `loadPromise` | `Promise<void> \| null` | Settles after the current load attempt |
+| `effectiveProtocol` | `kitty \| sixel \| blocks` | Current resolved protocol. Can change with capabilities or size |
+| `cellAspectRatio` | `number` | Physical or fallback cell aspect ratio |
 | `getFittedSize(...)` | `(width, height, cellAspect?, sourceWidth?, sourceHeight?)` | Resolve destination cells. Omitted overrides use current values |
 
 The renderable owns `image` and the `NativeImage` passed to `onLoad`. Do not dispose or transfer them. Images loaded from an encoded source, and images retained or derived from them, belong to the renderer's Context and stop working when the renderer is destroyed. To keep an image beyond the renderer, create it yourself (for example with `NativeImage.load()`) and pass it as `source`. Current-source failures set `loadError`, call `onError`, and resolve `loadPromise`. Superseded, cleared, or destroyed loads resolve without callbacks. Exceptions from either callback reject after state settles. Successful replacement, clearing, and destruction release owned images. A failed replacement keeps the current image.

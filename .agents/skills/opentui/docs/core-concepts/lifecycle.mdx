@@ -12,15 +12,15 @@ The code that creates a resource owns its release until it transfers that owners
 Call `renderer.destroy()` on normal shutdown and on application failure:
 
 ```typescript
-import { TextRenderable, createCliRenderer } from "@opentui/core"
+import { TextRenderable, createCliRenderer } from "@opentui/core";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 
 try {
-  renderer.root.add(new TextRenderable(renderer, { content: "Ready" }))
-  await renderer.idle()
+  renderer.root.add(new TextRenderable(renderer, { content: "Ready" }));
+  await renderer.idle();
 } finally {
-  renderer.destroy()
+  renderer.destroy();
 }
 ```
 
@@ -39,28 +39,28 @@ import {
   createRendererClipboardAdapter,
   type ClipboardService,
   type HostClipboardService,
-} from "@opentui/core"
+} from "@opentui/core";
 
-const renderer = await createCliRenderer()
-let host: HostClipboardService | undefined
-let clipboard: ClipboardService | undefined
+const renderer = await createCliRenderer();
+let host: HostClipboardService | undefined;
+let clipboard: ClipboardService | undefined;
 
 try {
-  host = createHostClipboard()
+  host = createHostClipboard();
   clipboard = createClipboard({
     host,
     terminal: createRendererClipboardAdapter(renderer),
-  })
-  host = undefined // createClipboard() now owns the host service
+  });
+  host = undefined; // createClipboard() now owns the host service
 
-  renderer.root.add(new TextRenderable(renderer, { content: "Ready" }))
-  await renderer.idle()
+  renderer.root.add(new TextRenderable(renderer, { content: "Ready" }));
+  await renderer.idle();
 } finally {
   try {
-    if (clipboard) await clipboard.dispose()
-    else if (host) await host.dispose()
+    if (clipboard) await clipboard.dispose();
+    else if (host) await host.dispose();
   } finally {
-    renderer.destroy()
+    renderer.destroy();
   }
 }
 ```
@@ -69,30 +69,18 @@ If host creation fails, no host object exists to release. If later setup fails, 
 
 ## Destroy the renderer
 
-`renderer.destroy()` is synchronous and idempotent. It marks the renderer as destroyed and stops input and scheduling.
-Output flushing, terminal restoration, and native reclamation can finish asynchronously.
-Before you reuse streams or deliberately exit after graceful shutdown, await `closed`:
+`renderer.destroy()` is synchronous and idempotent. It marks the renderer as destroyed and stops input and scheduling. Output flushing, terminal restoration, and native reclamation can finish asynchronously. Before you reuse streams or deliberately exit after graceful shutdown, await `closed`:
 
 ```typescript
-renderer.destroy()
-await renderer.closed
+renderer.destroy();
+await renderer.closed;
 ```
 
-An active frame or buffer lease can delay reclamation. A failed output endpoint rejects `closed`. Destruction alone
-does not prove that restoration bytes reached the terminal.
+An active frame or buffer lease can delay reclamation. A failed output endpoint rejects `closed`. Destruction alone does not prove that restoration bytes reached the terminal.
 
-Over a slow link, `closed` waits while the terminal takes the queued output. When no output is written for one second
-while no write is in progress, or the close has run for ten seconds, the renderer stops waiting for the queue. It lets
-the write in progress finish, drops the output still queued, writes the restoration, and rejects `closed` with an
-error that says the close ran late. The dropped output can include frames, split-footer rows not yet written,
-clipboard and title updates, and image uploads. If the restoration then writes nothing for another second, the
-Session cancels it without restoration. A process exit during a slow close drops the queue the same way.
+Over a slow link, `closed` waits while the terminal takes the queued output. When no output is written for one second while no write is in progress, or the close has run for ten seconds, the renderer stops waiting for the queue. It lets the write in progress finish, drops the output still queued, writes the restoration, and rejects `closed` with an error that says the close ran late. The dropped output can include frames, split-footer rows not yet written, clipboard and title updates, and image uploads. If the restoration then writes nothing for another second, the Session cancels it without restoration. A process exit during a slow close drops the queue the same way.
 
-The ten seconds bound when the renderer stops waiting, not when `closed` settles: the write in progress can be up to
-64 KiB, which takes 16 seconds at 4 KB/s. The one-second limit applies where writes do not block (a non-blocking
-stdout or a custom stream). The native stdout writer waits for its write in progress without a limit, and a blocking
-stdout without the writer (`OTUI_STDOUT_THREAD=0`, or a platform without it) waits inside `write(2)`, so on a link
-that never moves `closed` stays pending.
+The ten seconds bound when the renderer stops waiting, not when `closed` settles: the write in progress can be up to 64 KiB, which takes 16 seconds at 4 KB/s. The one-second limit applies where writes do not block (a non-blocking stdout or a custom stream). The native stdout writer waits for its write in progress without a limit, and a blocking stdout without the writer (`OTUI_STDOUT_THREAD=0`, or a platform without it) waits inside `write(2)`, so on a link that never moves `closed` stays pending.
 
 Renderer destruction performs these actions:
 
@@ -110,31 +98,23 @@ The native shutdown sequence resets text attributes and the mouse pointer. It di
 
 Cleanup is best effort. OpenTUI logs most renderer cleanup errors, so later cleanup can continue. `destroy()` does not dispose application services, close a caller-owned transport, or await asynchronous resource release.
 
-During actual process exit, native rendering attempts synchronous restoration on real `process.stdout` before
-termination-capable cleanup callbacks. It cannot replay an uncompleted write or finish an arbitrary asynchronous
-transport after the event loop stops. This last-chance path does not replace awaiting `closed` during normal shutdown.
+During actual process exit, native rendering attempts synchronous restoration on real `process.stdout` before termination-capable cleanup callbacks. It cannot replay an uncompleted write or finish an arbitrary asynchronous transport after the event loop stops. This last-chance path does not replace awaiting `closed` during normal shutdown.
 
 ## Suspend and resume
 
-`suspend()` stops rendering and starts terminal restoration, which finishes asynchronously. Await it before you give
-the terminal to another program, such as an editor or the shell after `SIGTSTP`:
+`suspend()` stops rendering and starts terminal restoration, which finishes asynchronously. Await it before you give the terminal to another program, such as an editor or the shell after `SIGTSTP`:
 
 ```typescript
-import { spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process";
 
-await renderer.suspend()
-spawnSync(process.env.EDITOR ?? "vi", [file], { stdio: "inherit" })
-await renderer.resume()
+await renderer.suspend();
+spawnSync(process.env.EDITOR ?? "vi", [file], { stdio: "inherit" });
+await renderer.resume();
 ```
 
-The restoration disables the mouse and the other input modes that OpenTUI enabled and exits the alternate screen.
-Stdin stays in raw mode until the promise settles, so the terminal does not echo mouse reports that it sent before it
-handled the reset. When the promise settles, OpenTUI leaves raw mode and discards the input that the terminal queued on
-process stdin, so the next program does not read those reports as typed text. Keys typed during the transition, about
-20 ms on a fast terminal, are discarded too. Input that arrives after the promise settles is kept for the next program.
+The restoration disables the mouse and the other input modes that OpenTUI enabled and exits the alternate screen. Stdin stays in raw mode until the promise settles, so the terminal does not echo mouse reports that it sent before it handled the reset. When the promise settles, OpenTUI leaves raw mode and discards the input that the terminal queued on process stdin, so the next program does not read those reports as typed text. Keys typed during the transition, about 20 ms on a fast terminal, are discarded too. Input that arrives after the promise settles is kept for the next program.
 
-If you do not await `suspend()`, the next program starts while stdin is still in raw mode and mouse reporting is still
-on. `resume()` enters raw mode before the Session turns mouse reporting back on.
+If you do not await `suspend()`, the next program starts while stdin is still in raw mode and mouse reporting is still on. `resume()` enters raw mode before the Session turns mouse reporting back on.
 
 ## Signal handling
 
@@ -156,12 +136,12 @@ Set `exitSignals` to replace this list. Use an empty list when the application o
 ```typescript
 const renderer = await createCliRenderer({
   exitSignals: ["SIGINT", "SIGTERM"],
-})
+});
 
 const managedRenderer = await createCliRenderer({
   exitOnCtrlC: false,
   exitSignals: [],
-})
+});
 ```
 
 The built-in signal handlers call `renderer.destroy()`. With `OTUI_DUMP_CAPTURES=true`, they also schedule a capture dump. They cannot await an application-owned clipboard service, SSH server, or other asynchronous cleanup. Disable them and install application handlers when shutdown must await those resources.
@@ -183,17 +163,17 @@ The renderer's `uncaughtException` and `unhandledRejection` listeners report err
 `renderer.destroy()` emits the event that unmounts every React root created for that renderer. You can call `root.unmount()` first when React effects must stop before other application resources:
 
 ```tsx
-const renderer = await createCliRenderer()
-const root = createRoot(renderer)
+const renderer = await createCliRenderer();
+const root = createRoot(renderer);
 
 try {
-  root.render(<App />)
-  await waitUntilShutdown()
+  root.render(<App />);
+  await waitUntilShutdown();
 } finally {
   try {
-    root.unmount()
+    root.unmount();
   } finally {
-    renderer.destroy()
+    renderer.destroy();
   }
 }
 ```
@@ -207,13 +187,13 @@ The high-level Solid `render(node, rendererOrConfig?)` function resolves after m
 Create the renderer yourself when startup and failure cleanup need one visible owner:
 
 ```tsx
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 
 try {
-  await render(() => <App />, renderer)
-  await waitUntilShutdown()
+  await render(() => <App />, renderer);
+  await waitUntilShutdown();
 } finally {
-  renderer.destroy()
+  renderer.destroy();
 }
 ```
 
@@ -263,10 +243,7 @@ If native close cannot finish, `feed.close()` leaves the feed alive and returns 
 
 `@opentui/ssh` owns each renderer that it creates. A disconnect or `session.end()` destroys the session renderer before `session.onClose` callbacks run. Use `onClose` for application timers, listeners, and other session resources. Do not add another renderer owner.
 
-Await `server.close()` during process shutdown. It stops acceptance, destroys live session renderers, performs bounded
-transport teardown, and closes the listener. It does not await application promises returned from `onClose` or
-middleware cleanup. Await those owners separately. See
-[SSH cleanup and shutdown](/docs/reference/ssh#cleanup-errors-and-shutdown).
+Await `server.close()` during process shutdown. It stops acceptance, destroys live session renderers, performs bounded transport teardown, and closes the listener. It does not await application promises returned from `onClose` or middleware cleanup. Await those owners separately. See [SSH cleanup and shutdown](/docs/reference/ssh#cleanup-errors-and-shutdown).
 
 ## Custom renderables
 

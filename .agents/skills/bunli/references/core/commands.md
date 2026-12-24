@@ -13,7 +13,10 @@ export const myCommand = defineCommand({
   description: "My command description",
   alias: "mc", // optional: string or string[]
   options: {
-    debug: option(z.boolean().default(false), { short: "d", description: "Debug output" }),
+    debug: option(z.boolean().default(false), {
+      short: "d",
+      description: "Debug output",
+    }),
   },
   handler: async ({ flags, prompt, spinner, signal }) => {
     if (signal.aborted) return;

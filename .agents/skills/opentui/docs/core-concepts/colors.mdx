@@ -8,18 +8,23 @@ description: Parse everyday colors and understand palette-relative color intent
 Most color options accept `ColorInput`, which is `string | RGBA`. Use a string for ordinary component styling and `RGBA` for computed values.
 
 ```typescript
-import { BoxRenderable, TextRenderable, createCliRenderer, parseColor } from "@opentui/core"
+import {
+  BoxRenderable,
+  TextRenderable,
+  createCliRenderer,
+  parseColor,
+} from "@opentui/core";
 
-const accent = parseColor("#22c55e")
-const renderer = await createCliRenderer()
+const accent = parseColor("#22c55e");
+const renderer = await createCliRenderer();
 
 const content = new BoxRenderable(renderer, {
   backgroundColor: "#101418",
   borderColor: "gray",
   border: true,
-})
-content.add(new TextRenderable(renderer, { content: "Ready", fg: accent }))
-renderer.root.add(content)
+});
+content.add(new TextRenderable(renderer, { content: "Ready", fg: accent }));
+renderer.root.add(content);
 ```
 
 ## Parse everyday colors
@@ -43,11 +48,11 @@ An invalid string logs a warning and returns opaque magenta. `parseColor()` does
 `RGBA` stores four 8-bit channels. The class exposes normalized channel getters from `0` to `1`.
 
 ```typescript
-import { RGBA } from "@opentui/core"
+import { RGBA } from "@opentui/core";
 
-const fromBytes = RGBA.fromInts(34, 197, 94)
-const fromFloats = RGBA.fromValues(0.13, 0.77, 0.37, 0.5)
-const fromHex = RGBA.fromHex("#22c55e80")
+const fromBytes = RGBA.fromInts(34, 197, 94);
+const fromFloats = RGBA.fromValues(0.13, 0.77, 0.37, 0.5);
+const fromHex = RGBA.fromHex("#22c55e80");
 ```
 
 `fromInts()` defaults alpha to `255`. It clamps each channel to `0..255` and rounds to the nearest integer.
@@ -60,31 +65,27 @@ Both constructors convert a non-finite channel to `0`. Channel setters apply the
 
 ## Update retained colors
 
-Built-in renderables copy a color when you assign it. Color getters return copies.
-Changes to an input `RGBA`, a getter result, or its `buffer` do not change what the native scene draws.
-This remains true when another property change causes a redraw.
+Built-in renderables copy a color when you assign it. Color getters return copies. Changes to an input `RGBA`, a getter result, or its `buffer` do not change what the native scene draws. This remains true when another property change causes a redraw.
 
 Assign the property again to send a new value:
 
 ```typescript
-const accent = RGBA.fromHex("#22c55e")
-box.backgroundColor = accent
-accent.r = 1
-box.backgroundColor = accent
+const accent = RGBA.fromHex("#22c55e");
+box.backgroundColor = accent;
+accent.r = 1;
+box.backgroundColor = accent;
 ```
 
-The second assignment copies the color again, even though it receives the same object.
-The same rule applies to retained text styles, selections, placeholders, and gutter colors.
-Buffer draw calls also copy the color at each call. You can reuse and change one `RGBA` between draw calls.
+The second assignment copies the color again, even though it receives the same object. The same rule applies to retained text styles, selections, placeholders, and gutter colors. Buffer draw calls also copy the color at each call. You can reuse and change one `RGBA` between draw calls.
 
 ## Use alpha
 
 An alpha value of zero is transparent. Intermediate alpha values blend during supported buffer-composition operations.
 
 ```typescript
-const overlay = RGBA.fromHex("#22c55e")
-overlay.a = 0.5
-buffer.fillRect(x, y, width, height, overlay)
+const overlay = RGBA.fromHex("#22c55e");
+overlay.a = 0.5;
+buffer.fillRect(x, y, width, height, overlay);
 ```
 
 These tiles draw the same green over a checkerboard. Only alpha changes:
@@ -104,21 +105,21 @@ See [FrameBuffer](/docs/components/frame-buffer) and the [Buffer API](/docs/refe
 
 Every `RGBA` also carries one color intent:
 
-| Intent      | Constructor                                                      | Terminal meaning                                                            |
-| ----------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `"rgb"`     | `fromInts()`, `fromValues()`, or `fromHex()`                     | Emit or approximate the stored RGB value.                                   |
-| `"indexed"` | `fromIndex(index, snapshot?)`                                    | Use ANSI palette slot `0..255`.                                             |
+| Intent | Constructor | Terminal meaning |
+| --- | --- | --- |
+| `"rgb"` | `fromInts()`, `fromValues()`, or `fromHex()` | Emit or approximate the stored RGB value. |
+| `"indexed"` | `fromIndex(index, snapshot?)` | Use ANSI palette slot `0..255`. |
 | `"default"` | `defaultForeground(snapshot?)` or `defaultBackground(snapshot?)` | Use the terminal's default foreground or background for the target channel. |
 
 ```typescript
-import { RGBA } from "@opentui/core"
+import { RGBA } from "@opentui/core";
 
-const warning = RGBA.fromIndex(3)
-const foreground = RGBA.defaultForeground()
-const background = RGBA.defaultBackground("#101418")
+const warning = RGBA.fromIndex(3);
+const foreground = RGBA.defaultForeground();
+const background = RGBA.defaultBackground("#101418");
 
-console.log(warning.intent, warning.slot)
-console.log(foreground.intent, background.intent)
+console.log(warning.intent, warning.slot);
+console.log(foreground.intent, background.intent);
 ```
 
 `fromIndex()` requires an integer from `0` through `255` and throws `RangeError` otherwise. Its default RGB snapshot comes from the built-in ANSI 256-color table.
@@ -156,8 +157,7 @@ An optional snapshot supplies RGBA data for blending and early frames. It does n
 
 Detected palette changes can alter terminal output for indexed and default intent. Read [Terminal capabilities](/docs/reference/terminal-capabilities) for detection timing.
 
-Cursor color controls use the RGB snapshot. Passing default foreground intent as a cursor color does not request
-a terminal cursor-color reset.
+Cursor color controls use the RGB snapshot. Passing default foreground intent as a cursor color does not request a terminal cursor-color reset.
 
 ## Understand packed transport
 

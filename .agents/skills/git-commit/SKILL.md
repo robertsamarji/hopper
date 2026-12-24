@@ -54,7 +54,7 @@ Pick one lowercase type matching the change:
 
 ### Body and Footers
 
-- **Body**: Optional and brief — include only to explain *why* when the subject is not self-evident.
+- **Body**: Optional and brief — include only to explain _why_ when the subject is not self-evident.
 - **Footers**:
   - `BREAKING CHANGE: <impact or migration note>` whenever `!` is used.
   - GitHub issue references (`Closes #123`, `Refs #123`) when the commit corresponds to a known issue.

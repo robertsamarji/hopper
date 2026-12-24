@@ -15,11 +15,16 @@ A horizontal size is a count of terminal columns. A vertical size is a count of 
 ## Spacing and growth
 
 ```typescript
-import { BoxRenderable, RGBA, TextRenderable, createCliRenderer } from "@opentui/core"
+import {
+  BoxRenderable,
+  RGBA,
+  TextRenderable,
+  createCliRenderer,
+} from "@opentui/core";
 
-const renderer = await createCliRenderer()
-const foreground = RGBA.defaultForeground()
-const fill = RGBA.fromIndex(238)
+const renderer = await createCliRenderer();
+const foreground = RGBA.defaultForeground();
+const fill = RGBA.fromIndex(238);
 
 const row = new BoxRenderable(renderer, {
   width: 34,
@@ -29,22 +34,28 @@ const row = new BoxRenderable(renderer, {
   padding: 1,
   flexDirection: "row",
   gap: 2,
-})
+});
 
-const fixed = new BoxRenderable(renderer, { width: 8, height: 1, backgroundColor: fill })
-fixed.add(new TextRenderable(renderer, { content: "fixed 8", fg: foreground }))
+const fixed = new BoxRenderable(renderer, {
+  width: 8,
+  height: 1,
+  backgroundColor: fill,
+});
+fixed.add(new TextRenderable(renderer, { content: "fixed 8", fg: foreground }));
 
 const growing = new BoxRenderable(renderer, {
   flexGrow: 1,
   flexBasis: 0,
   height: 1,
   backgroundColor: fill,
-})
-growing.add(new TextRenderable(renderer, { content: "grow 20", fg: foreground }))
+});
+growing.add(
+  new TextRenderable(renderer, { content: "grow 20", fg: foreground })
+);
 
-row.add(fixed)
-row.add(growing)
-renderer.root.add(row)
+row.add(fixed);
+row.add(growing);
+renderer.root.add(row);
 ```
 
 The shaded children occupy 8 and 20 columns. The border and padding use four columns. The gap uses two more.
@@ -63,28 +74,28 @@ The same layout properties work across the built-in renderable classes.
 
 `RenderableOptions` supplies the shared renderable layout values. `BoxOptions` adds the three gap values.
 
-| Group         | Options                                                                                         | Accepted values                                             | Default                                             |
-| ------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------- |
-| Position      | `position`                                                                                      | `"relative"` or `"absolute"`                                | `"relative"`                                        |
-| Edges         | `top`, `right`, `bottom`, `left`                                                                | number, `"auto"`, or percentage                             | unset                                               |
-| Dimensions    | `width`, `height`                                                                               | number, `"auto"`, or percentage                             | `"auto"`                                            |
-| Dimensions    | `aspectRatio`                                                                                   | number (width in columns divided by height in rows)         | unset                                               |
-| Dimensions    | `boxSizing`                                                                                     | `"border-box"` or `"content-box"`                           | `"border-box"`                                      |
-| Limits        | `minWidth`, `minHeight`, `maxWidth`, `maxHeight`                                                | number or percentage                                        | unset                                               |
-| Margin        | `margin`, `marginX`, `marginY`, `marginTop`, `marginRight`, `marginBottom`, `marginLeft`        | number, `"auto"`, or percentage                             | `0`                                                 |
-| Padding       | `padding`, `paddingX`, `paddingY`, `paddingTop`, `paddingRight`, `paddingBottom`, `paddingLeft` | number or percentage                                        | `0`                                                 |
-| Flex size     | `flexGrow`                                                                                      | number                                                      | `0`                                                 |
-| Flex size     | `flexShrink`                                                                                    | number                                                      | `0` for an initial numeric dimension, otherwise `1` |
-| Flex size     | `flexBasis`                                                                                     | number, `"auto"`, or percentage                             | `"auto"`                                            |
-| Flow          | `flexDirection`                                                                                 | `"column"`, `"column-reverse"`, `"row"`, or `"row-reverse"` | `"column"`                                          |
-| Flow          | `flexWrap`                                                                                      | `"no-wrap"`, `"wrap"`, or `"wrap-reverse"`                  | `"no-wrap"`                                         |
-| Flow          | `layoutMode`                                                                                    | `"flex"` or `"list"`, see [List layout](#list-layout)       | `"flex"`                                            |
-| Alignment     | `alignItems`                                                                                    | Yoga align value                                            | `"stretch"`                                         |
-| Alignment     | `alignContent`                                                                                  | Yoga align value                                            | `"flex-start"`                                      |
-| Alignment     | `alignSelf`                                                                                     | Yoga align value                                            | `"auto"`                                            |
-| Alignment     | `justifyContent`                                                                                | start, end, center, or space distribution                   | `"flex-start"`                                      |
-| Gaps on `Box` | `gap`, `rowGap`, `columnGap`                                                                    | number or percentage                                        | `0`                                                 |
-| Clipping      | `overflow`                                                                                      | `"visible"`, `"hidden"`, or `"scroll"`                      | `"visible"`                                         |
+| Group | Options | Accepted values | Default |
+| --- | --- | --- | --- |
+| Position | `position` | `"relative"` or `"absolute"` | `"relative"` |
+| Edges | `top`, `right`, `bottom`, `left` | number, `"auto"`, or percentage | unset |
+| Dimensions | `width`, `height` | number, `"auto"`, or percentage | `"auto"` |
+| Dimensions | `aspectRatio` | number (width in columns divided by height in rows) | unset |
+| Dimensions | `boxSizing` | `"border-box"` or `"content-box"` | `"border-box"` |
+| Limits | `minWidth`, `minHeight`, `maxWidth`, `maxHeight` | number or percentage | unset |
+| Margin | `margin`, `marginX`, `marginY`, `marginTop`, `marginRight`, `marginBottom`, `marginLeft` | number, `"auto"`, or percentage | `0` |
+| Padding | `padding`, `paddingX`, `paddingY`, `paddingTop`, `paddingRight`, `paddingBottom`, `paddingLeft` | number or percentage | `0` |
+| Flex size | `flexGrow` | number | `0` |
+| Flex size | `flexShrink` | number | `0` for an initial numeric dimension, otherwise `1` |
+| Flex size | `flexBasis` | number, `"auto"`, or percentage | `"auto"` |
+| Flow | `flexDirection` | `"column"`, `"column-reverse"`, `"row"`, or `"row-reverse"` | `"column"` |
+| Flow | `flexWrap` | `"no-wrap"`, `"wrap"`, or `"wrap-reverse"` | `"no-wrap"` |
+| Flow | `layoutMode` | `"flex"` or `"list"`, see [List layout](#list-layout) | `"flex"` |
+| Alignment | `alignItems` | Yoga align value | `"stretch"` |
+| Alignment | `alignContent` | Yoga align value | `"flex-start"` |
+| Alignment | `alignSelf` | Yoga align value | `"auto"` |
+| Alignment | `justifyContent` | start, end, center, or space distribution | `"flex-start"` |
+| Gaps on `Box` | `gap`, `rowGap`, `columnGap` | number or percentage | `0` |
+| Clipping | `overflow` | `"visible"`, `"hidden"`, or `"scroll"` | `"visible"` |
 
 Yoga align values are `"auto"`, `"flex-start"`, `"center"`, `"flex-end"`, `"stretch"`, `"baseline"`, `"space-between"`, `"space-around"`, and `"space-evenly"`.
 
@@ -114,7 +125,7 @@ const row = new BoxRenderable(renderer, {
   flexDirection: "row",
   justifyContent: "space-between",
   alignItems: "center",
-})
+});
 
 for (const [label, height] of [
   ["A", 1],
@@ -126,11 +137,11 @@ for (const [label, height] of [
     height,
     alignSelf: label === "C" ? "flex-end" : "auto",
     backgroundColor: fill,
-  })
-  child.add(new TextRenderable(renderer, { content: label, fg: foreground }))
-  row.add(child)
+  });
+  child.add(new TextRenderable(renderer, { content: label, fg: foreground }));
+  row.add(child);
 }
-renderer.root.add(row)
+renderer.root.add(row);
 ```
 
 A and B share a vertical center despite their different heights. C sits at the bottom.
@@ -163,10 +174,7 @@ A percentage dimension resolves against the parent's corresponding size. If that
 
 Min and max dimensions constrain the result. Padding and borders consume space inside the computed box.
 
-`boxSizing: "content-box"` adds padding and borders to the width, height, and their limits instead. A box with
-`width: 10`, `height: 3`, a border, and `padding: 1` is then 14 columns by 7 rows, and its content gets 10 by 3.
-The default is `"border-box"`, unlike CSS's initial value. On a `ScrollBox`, `"content-box"` also adds the scrollbar
-gutters, which are the box's own padding, to its size.
+`boxSizing: "content-box"` adds padding and borders to the width, height, and their limits instead. A box with `width: 10`, `height: 3`, a border, and `padding: 1` is then 14 columns by 7 rows, and its content gets 10 by 3. The default is `"border-box"`, unlike CSS's initial value. On a `ScrollBox`, `"content-box"` also adds the scrollbar gutters, which are the box's own padding, to its size.
 
 ## Relative and absolute flow
 
@@ -184,13 +192,13 @@ Use absolute positioning for overlays and fixed geometry. Use flex flow for ordi
 
 Apart from the rules below, a list lays out like a flex column with `overflow: "scroll"`. So the list's height does not cap its rows, and a percent height inside an auto-height row resolves against no height.
 
-| Property                                                                          | In a list                                                       |
-| --------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| The list's `flexDirection` and `flexWrap`                                         | Rows always stack top to bottom in one column                   |
+| Property | In a list |
+| --- | --- |
+| The list's `flexDirection` and `flexWrap` | Rows always stack top to bottom in one column |
 | The list's `justifyContent`, rows' `marginTop: "auto"` and `marginBottom: "auto"` | Rows start at the top; auto top and bottom margins count as `0` |
-| Rows' `flexGrow`, `flexShrink`, and `flexBasis`                                   | Ignored: each row keeps its own height                          |
-| Percent `height`, `minHeight`, `maxHeight`, `top`, and `bottom` of rows           | Resolve against no height                                       |
-| A percent `gap`                                                                   | `0` unless the list has a definite height                       |
+| Rows' `flexGrow`, `flexShrink`, and `flexBasis` | Ignored: each row keeps its own height |
+| Percent `height`, `minHeight`, `maxHeight`, `top`, and `bottom` of rows | Resolve against no height |
+| A percent `gap` | `0` unless the list has a definite height |
 
 Widths, `alignItems`, `alignSelf`, margins, padding, borders, point gaps, `aspectRatio`, relative insets, and `display: "none"` work as in a column. Absolute children are placed as in flex layout, and they still follow the list's `flexDirection`, `justifyContent`, and `alignItems`. `layoutMode` has no effect on a renderable that measures its own content, such as text.
 
@@ -207,7 +215,7 @@ const child = new BoxRenderable(renderer, {
   flexGrow: 1,
   flexBasis: 0,
   minWidth: 0,
-})
+});
 ```
 
 A 32-column bordered row leaves 30 inner columns. Adding one column gives the middle child an extra cell, without gaps or overlaps:
@@ -231,52 +239,41 @@ Paint does not clamp. A node that Yoga sizes to zero width or height draws no ce
 
 `x`, `y`, `width`, `height`, and `getLayout()` report computed geometry from the last layout pass.
 
-To read the style that was set, call the method with the name of the matching [Yoga](/docs/reference/yoga) Node getter. It returns
-the same `Value` or enum type. A change is visible at once, before the next layout pass:
+To read the style that was set, call the method with the name of the matching [Yoga](/docs/reference/yoga) Node getter. It returns the same `Value` or enum type. A change is visible at once, before the next layout pass:
 
 ```typescript
-box.maxWidth = 40
-box.getMaxWidth() // { unit: Unit.Point, value: 40 }
-box.width // the computed width from the last layout pass
+box.maxWidth = 40;
+box.getMaxWidth(); // { unit: Unit.Point, value: 40 }
+box.width; // the computed width from the last layout pass
 ```
 
-| Options                                          | Getters                                                              |
-| ------------------------------------------------ | -------------------------------------------------------------------- |
-| `width`, `height`                                | `getWidth()`, `getHeight()`                                          |
+| Options | Getters |
+| --- | --- |
+| `width`, `height` | `getWidth()`, `getHeight()` |
 | `minWidth`, `minHeight`, `maxWidth`, `maxHeight` | `getMinWidth()`, `getMinHeight()`, `getMaxWidth()`, `getMaxHeight()` |
-| Margin and padding options                       | `getMargin(edge)`, `getPadding(edge)`                                |
-| `gap`, `rowGap`, `columnGap`                     | `getGap(gutter)`                                                     |
-| `flexGrow`, `flexShrink`, `flexBasis`            | `getFlexGrow()`, `getFlexShrink()`, `getFlexBasis()`                 |
-| `flexDirection`, `flexWrap`                      | `getFlexDirection()`, `getFlexWrap()`                                |
-| `alignItems`, `alignSelf`, `justifyContent`      | `getAlignItems()`, `getAlignSelf()`, `getJustifyContent()`           |
-| `alignContent`, `aspectRatio`                    | `getAlignContent()`, `getAspectRatio()`                              |
-| `boxSizing`                                      | `getBoxSizing()`                                                     |
-| `position`                                       | `getPositionType()`                                                  |
+| Margin and padding options | `getMargin(edge)`, `getPadding(edge)` |
+| `gap`, `rowGap`, `columnGap` | `getGap(gutter)` |
+| `flexGrow`, `flexShrink`, `flexBasis` | `getFlexGrow()`, `getFlexShrink()`, `getFlexBasis()` |
+| `flexDirection`, `flexWrap` | `getFlexDirection()`, `getFlexWrap()` |
+| `alignItems`, `alignSelf`, `justifyContent` | `getAlignItems()`, `getAlignSelf()`, `getJustifyContent()` |
+| `alignContent`, `aspectRatio` | `getAlignContent()`, `getAspectRatio()` |
+| `boxSizing` | `getBoxSizing()` |
+| `position` | `getPositionType()` |
 
-An edge or gutter getter reads only the value set for that edge or gutter. `padding` sets `Edge.All`, `paddingX` sets
-`Edge.Horizontal`, `paddingY` sets `Edge.Vertical`, and `paddingLeft` sets `Edge.Left`. The margin and gap options work
-the same way. After `padding: 2`, `getPadding(Edge.Left)` returns a `Unit.Undefined` value, but layout still pads the
-left side by 2, because Yoga falls back from `Edge.Left` to `Edge.Horizontal` and then to `Edge.All`. Renderables have no
-getter for computed padding, margin, or border.
+An edge or gutter getter reads only the value set for that edge or gutter. `padding` sets `Edge.All`, `paddingX` sets `Edge.Horizontal`, `paddingY` sets `Edge.Vertical`, and `paddingLeft` sets `Edge.Left`. The margin and gap options work the same way. After `padding: 2`, `getPadding(Edge.Left)` returns a `Unit.Undefined` value, but layout still pads the left side by 2, because Yoga falls back from `Edge.Left` to `Edge.Horizontal` and then to `Edge.All`. Renderables have no getter for computed padding, margin, or border.
 
 `top`, `right`, `bottom`, `left`, and `overflow` have property getters. Assign an option to change its style.
 
-Assigning `null` or `undefined` to a layout option restores the default in [Supported options](#supported-options). A
-class that sizes itself, such as `InputRenderable` or `TabSelectRenderable`, restores its own `width` or `height`. Other
-class defaults, such as the row direction of `ScrollBoxRenderable`, are not restored, and `flexShrink` becomes `1`. A
-margin, padding, or gap edge becomes unset, so layout falls back to its shorthand again. Assigning `0` sets the edge
-instead:
+Assigning `null` or `undefined` to a layout option restores the default in [Supported options](#supported-options). A class that sizes itself, such as `InputRenderable` or `TabSelectRenderable`, restores its own `width` or `height`. Other class defaults, such as the row direction of `ScrollBoxRenderable`, are not restored, and `flexShrink` becomes `1`. A margin, padding, or gap edge becomes unset, so layout falls back to its shorthand again. Assigning `0` sets the edge instead:
 
 ```typescript
-const box = new BoxRenderable(renderer, { paddingX: 2 })
-box.getPadding(Edge.Left) // { unit: Unit.Undefined, value: NaN }
-box.paddingLeft = 5 // pads the left side by 5
-box.paddingLeft = undefined // pads it by 2 again, from paddingX
+const box = new BoxRenderable(renderer, { paddingX: 2 });
+box.getPadding(Edge.Left); // { unit: Unit.Undefined, value: NaN }
+box.paddingLeft = 5; // pads the left side by 5
+box.paddingLeft = undefined; // pads it by 2 again, from paddingX
 ```
 
-To write back a `Value` that a getter returned, assign `undefined` for `Unit.Undefined`, `"auto"` for `Unit.Auto`,
-`` `${value}%` `` for `Unit.Percent`, and `value` for `Unit.Point`. Assigning a number to `width` or `height` also
-changes a `flexShrink` of `1` to `0`, so restore `getFlexShrink()` with them.
+To write back a `Value` that a getter returned, assign `undefined` for `Unit.Undefined`, `"auto"` for `Unit.Auto`, `` `${value}%` `` for `Unit.Percent`, and `value` for `Unit.Point`. Assigning a number to `width` or `height` also changes a `flexShrink` of `1` to `0`, so restore `getFlexShrink()` with them.
 
 ## Resize behavior
 
@@ -295,7 +292,7 @@ const row = new BoxRenderable(renderer, {
   alignItems: "flex-start",
   columnGap: 2,
   rowGap: 1,
-})
+});
 
 for (const content of ["A", "B", "C"]) {
   const child = new BoxRenderable(renderer, {
@@ -303,11 +300,11 @@ for (const content of ["A", "B", "C"]) {
     height: 1,
     flexShrink: 0,
     backgroundColor: fill,
-  })
-  child.add(new TextRenderable(renderer, { content, fg: foreground }))
-  row.add(child)
+  });
+  child.add(new TextRenderable(renderer, { content, fg: foreground }));
+  row.add(child);
 }
-renderer.root.add(row)
+renderer.root.add(row);
 ```
 
 The same children before and after narrowing the terminal:

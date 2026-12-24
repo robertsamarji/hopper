@@ -22,9 +22,14 @@ description: Render markdown with syntax-aware styling
 ### Renderable API
 
 ````typescript
-import { MarkdownRenderable, SyntaxStyle, RGBA, createCliRenderer } from "@opentui/core"
+import {
+  MarkdownRenderable,
+  SyntaxStyle,
+  RGBA,
+  createCliRenderer,
+} from "@opentui/core";
 
-const renderer = await createCliRenderer()
+const renderer = await createCliRenderer();
 
 const syntaxStyle = SyntaxStyle.fromStyles(
   {
@@ -33,17 +38,17 @@ const syntaxStyle = SyntaxStyle.fromStyles(
     "markup.raw": { fg: RGBA.fromHex("#A5D6FF") },
     default: { fg: RGBA.fromHex("#E6EDF3") },
   },
-  renderer.nativeScene,
-)
+  renderer.nativeScene
+);
 
 const markdown = new MarkdownRenderable(renderer, {
   id: "readme",
   width: 60,
   content: "# Hello\n\n- One\n- Two\n\n```ts\nconst x = 1\n```",
   syntaxStyle,
-})
+});
 
-renderer.root.add(markdown)
+renderer.root.add(markdown);
 ````
 
 ## Fenced language normalization
@@ -58,10 +63,10 @@ Markdown normalizes each code fence info string to a file type before Tree-sitte
 Markdown uses `infoStringToFiletype()` for this step. To add or change mappings at runtime, edit the maps that it reads:
 
 ```typescript
-import { extensionToFiletype, basenameToFiletype } from "@opentui/core"
+import { extensionToFiletype, basenameToFiletype } from "@opentui/core";
 
-extensionToFiletype.set("templ", "html")
-basenameToFiletype.set("mytoolrc", "yaml")
+extensionToFiletype.set("templ", "html");
+basenameToFiletype.set("mytoolrc", "yaml");
 ```
 
 ## Concealment
@@ -73,7 +78,7 @@ const markdown = new MarkdownRenderable(renderer, {
   content: "**bold** and `code`",
   syntaxStyle,
   conceal: true,
-})
+});
 ```
 
 `concealCode` controls concealment inside fenced code blocks separately. Its default is `false`.
@@ -85,7 +90,7 @@ const markdown = new MarkdownRenderable(renderer, {
   content: "- [ ] write tests\n- [x] fix the bug",
   syntaxStyle,
   taskMarkers: { unchecked: "[ ]", checked: "[x]" },
-})
+});
 ```
 
 The box is part of the item's marker, so wrapped item text lines up after it. Without conceal, items show the source's `[ ]` or `[x]`.
@@ -99,11 +104,11 @@ const markdown = new MarkdownRenderable(renderer, {
   content: "",
   syntaxStyle,
   streaming: true,
-})
+});
 
-markdown.content += "# Live log\n"
-markdown.content += "- line 1\n"
-markdown.streaming = false
+markdown.content += "# Live log\n";
+markdown.content += "- line 1\n";
+markdown.streaming = false;
 ```
 
 Content that extends the previous content is appended: the engine reads only the new text, and when it only grows a paragraph or heading, it writes that block's text natively with no text work in JavaScript (in a terminal that shows links, with `conceal` on, and for blocks the inline hook does not rewrite; otherwise JavaScript writes the block's styled text). Other content is parsed again, and blocks equal to the shown ones keep their renderables.
@@ -115,10 +120,10 @@ While streaming, the last line shows as far as it is decided. A line that may st
 `markdown.committedBlockCount` is the number of top-level blocks at the start of the document whose rows are final: they equal the rows a render of the finished document draws, with one exception: a link reference definition that arrives after a committed block used its label turns that label into a link on screen, while rows already written out keep the old text. It never goes down while content only grows. `markdown.blocks` lists every block in document order (the index is the block's id) with its kind and the renderable that shows it. Together they let an app write finished rows out once, for example to terminal scrollback with [`ScrollbackSurface`](/docs/core-concepts/renderer#writing-to-scrollback): write each committed block's rows together with the blank row above it.
 
 ```typescript
-md.content = "# Title\n\nPara 1"
+md.content = "# Title\n\nPara 1";
 // md.committedBlockCount is 1: the heading is final; "Para 1" can still grow.
 
-md.content = "# Title\n\nPara 1\n\nPara 2"
+md.content = "# Title\n\nPara 1\n\nPara 2";
 // md.committedBlockCount is 2: "Para 1" ended at the blank line.
 ```
 
@@ -144,25 +149,25 @@ const markdown = new MarkdownRenderable(renderer, {
     borderColor: "#6b7280",
     selectable: true,
   },
-})
+});
 ```
 
 ### `tableOptions`
 
-| Option         | Type                           | Default                 | Description                                       |
-| -------------- | ------------------------------ | ----------------------- | ------------------------------------------------- |
-| `style`        | `"grid" \| "columns"`          | `"grid"`                | Visual preset (see [Table styles](#table-styles)) |
-| `widthMode`    | `"content" \| "full"`          | depends on style        | `"full"` expands columns to fill available width  |
-| `columnFitter` | `"proportional" \| "balanced"` | `"proportional"`        | How columns shrink when space is constrained      |
-| `wrapMode`     | `"none" \| "char" \| "word"`   | `"word"`                | Wrapping mode inside each table cell              |
-| `cellPadding`  | `number`                       | `0`                     | Padding on all sides of each cell                 |
-| `cellPaddingX` | `number`                       | `cellPadding`           | Horizontal padding on each side                   |
-| `cellPaddingY` | `number`                       | `cellPadding`           | Vertical padding on each side                     |
-| `borders`      | `boolean`                      | depends on style        | Enable inner and outer borders                    |
-| `outerBorder`  | `boolean`                      | `borders`               | Override outer border visibility                  |
-| `borderStyle`  | `BorderStyle`                  | `"single"`              | Table border character set                        |
-| `borderColor`  | `ColorInput`                   | conceal fg or `#888888` | Border color for markdown tables                  |
-| `selectable`   | `boolean`                      | `true`                  | Enable table cell text selection                  |
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `style` | `"grid" \| "columns"` | `"grid"` | Visual preset (see [Table styles](#table-styles)) |
+| `widthMode` | `"content" \| "full"` | depends on style | `"full"` expands columns to fill available width |
+| `columnFitter` | `"proportional" \| "balanced"` | `"proportional"` | How columns shrink when space is constrained |
+| `wrapMode` | `"none" \| "char" \| "word"` | `"word"` | Wrapping mode inside each table cell |
+| `cellPadding` | `number` | `0` | Padding on all sides of each cell |
+| `cellPaddingX` | `number` | `cellPadding` | Horizontal padding on each side |
+| `cellPaddingY` | `number` | `cellPadding` | Vertical padding on each side |
+| `borders` | `boolean` | depends on style | Enable inner and outer borders |
+| `outerBorder` | `boolean` | `borders` | Override outer border visibility |
+| `borderStyle` | `BorderStyle` | `"single"` | Table border character set |
+| `borderColor` | `ColorInput` | conceal fg or `#888888` | Border color for markdown tables |
+| `selectable` | `boolean` | `true` | Enable table cell text selection |
 
 ### Table styles
 
@@ -204,10 +209,11 @@ const markdown = new MarkdownRenderable(renderer, {
   content: "# Title\n\nHello",
   syntaxStyle,
   renderBlock: (block, context) => {
-    if (block.kind === "heading") return new TextRenderable(renderer, { content: `>> ${block.text}` })
-    return context.defaultRender()
+    if (block.kind === "heading")
+      return new TextRenderable(renderer, { content: `>> ${block.text}` });
+    return context.defaultRender();
   },
-})
+});
 ```
 
 ### Custom fenced-code languages
@@ -223,9 +229,12 @@ import {
   createMarkdownCodeBlockRenderer,
   type CliRenderer,
   type MarkdownCodeBlockRenderer,
-} from "@opentui/core"
+} from "@opentui/core";
 
-const syntaxStyle = SyntaxStyle.fromStyles({ default: {} }, renderer.nativeScene)
+const syntaxStyle = SyntaxStyle.fromStyles(
+  { default: {} },
+  renderer.nativeScene
+);
 
 const renderTaskFlow =
   (renderer: CliRenderer): MarkdownCodeBlockRenderer =>
@@ -233,7 +242,7 @@ const renderTaskFlow =
     const steps = block.text
       .split("\n")
       .filter((line) => line.startsWith("step "))
-      .map((line) => line.slice("step ".length))
+      .map((line) => line.slice("step ".length));
 
     const card = new BoxRenderable(renderer, {
       border: true,
@@ -242,22 +251,25 @@ const renderTaskFlow =
       paddingX: 1,
       flexDirection: "column",
       width: "100%",
-    })
+    });
 
     for (const step of steps) {
-      card.add(new TextRenderable(renderer, { content: `- ${step}`, width: "100%" }))
+      card.add(
+        new TextRenderable(renderer, { content: `- ${step}`, width: "100%" })
+      );
     }
 
-    return card
-  }
+    return card;
+  };
 
 const markdown = new MarkdownRenderable(renderer, {
-  content: "```taskflow\nstep Parse markdown done\nstep Render widget active\n```",
+  content:
+    "```taskflow\nstep Parse markdown done\nstep Render widget active\n```",
   syntaxStyle,
   renderBlock: createMarkdownCodeBlockRenderer({
     taskflow: renderTaskFlow(renderer),
   }),
-})
+});
 ````
 
 A code-block renderer gets a `MarkdownCodeBlock`: `type: "code"`, `lang`, `info`, `text` (the code), `raw` and `closed`, which says whether the closing fence arrived (a fence the stream left open is not closed, even once the stream ends).
@@ -270,22 +282,22 @@ A code-block renderer gets a `MarkdownCodeBlock`: `type: "code"`, `lang`, `info`
 
 ## Properties
 
-| Property           | Type                                                                                    | Default  | Description                                           |
-| ------------------ | --------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------- |
-| `content`          | `string`                                                                                | `""`     | Markdown source                                       |
-| `syntaxStyle`      | `SyntaxStyle`                                                                           | required | Style definitions for the Markdown scopes             |
-| `fg`               | `ColorInput`                                                                            | -        | Base foreground color, also used by inner code blocks |
-| `bg`               | `ColorInput`                                                                            | -        | Base background color, also used by inner code blocks |
-| `conceal`          | `boolean`                                                                               | `true`   | Hide markdown markers in markdown text                |
-| `concealCode`      | `boolean`                                                                               | `false`  | Hide markers inside fenced code blocks                |
-| `taskMarkers`      | `MarkdownTaskMarkers`                                                                   | ☐ and ☑  | Task boxes with `conceal` on                          |
-| `streaming`        | `boolean`                                                                               | `false`  | More content is coming. Set `false` to finish         |
-| `tableOptions`     | `MarkdownTableOptions`                                                                  | -        | Options for markdown table rendering                  |
-| `treeSitterClient` | `TreeSitterClient`                                                                      | -        | Custom Tree-sitter client for code blocks             |
-| `renderBlock`      | `(block: MarkdownBlock, context: RenderNodeContext) => Renderable \| null \| undefined` | -        | Custom renderer for top-level blocks and code blocks  |
-| `inlineHook`       | `MarkdownInlineHook`                                                                    | -        | Rewrites prose and table cell spans before they show  |
-| `inlineHookFilter` | `readonly string[]`                                                                     | -        | Runs the hook only on blocks that hold a string       |
-| `extensions`       | `readonly "math"[]`                                                                     | `[]`     | Delimiter extensions to parse                         |
+| Property | Type | Default | Description |
+| --- | --- | --- | --- |
+| `content` | `string` | `""` | Markdown source |
+| `syntaxStyle` | `SyntaxStyle` | required | Style definitions for the Markdown scopes |
+| `fg` | `ColorInput` | - | Base foreground color, also used by inner code blocks |
+| `bg` | `ColorInput` | - | Base background color, also used by inner code blocks |
+| `conceal` | `boolean` | `true` | Hide markdown markers in markdown text |
+| `concealCode` | `boolean` | `false` | Hide markers inside fenced code blocks |
+| `taskMarkers` | `MarkdownTaskMarkers` | ☐ and ☑ | Task boxes with `conceal` on |
+| `streaming` | `boolean` | `false` | More content is coming. Set `false` to finish |
+| `tableOptions` | `MarkdownTableOptions` | - | Options for markdown table rendering |
+| `treeSitterClient` | `TreeSitterClient` | - | Custom Tree-sitter client for code blocks |
+| `renderBlock` | `(block: MarkdownBlock, context: RenderNodeContext) => Renderable \| null \| undefined` | - | Custom renderer for top-level blocks and code blocks |
+| `inlineHook` | `MarkdownInlineHook` | - | Rewrites prose and table cell spans before they show |
+| `inlineHookFilter` | `readonly string[]` | - | Runs the hook only on blocks that hold a string |
+| `extensions` | `readonly "math"[]` | `[]` | Delimiter extensions to parse |
 
 Markdown applies `content`, `streaming`, `conceal`, `taskMarkers`, `syntaxStyle` and the hook options at once. It restyles its renderables for `syntaxStyle`, `fg`, `bg`, `conceal` and `concealCode` changes in its lifecycle pass (`onLifecyclePass`), which Core runs before layout, so the new styles appear in that frame. A theme change repaints the natively written text and parses nothing again. If you assign `onLifecyclePass` on a Markdown renderable, call `refreshStyles()` after each change.
 

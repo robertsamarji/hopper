@@ -9,16 +9,16 @@ Rendering diagnostics show when OpenTUI schedules work, completes frames, change
 
 ## Choose the diagnostic
 
-| Question                                    | Diagnostic                                         |
-| ------------------------------------------- | -------------------------------------------------- |
-| Did the application draw the expected text? | `captureCharFrame()` or `captureSpans()`           |
-| Does scheduled render work remain?          | `renderer.getSchedulerState()`                     |
-| Did a render pass complete?                 | The renderer `frame` event                         |
-| How many native frames completed?           | `renderer.getNativeStats().nativeFrameCount`       |
-| Did the latest native frame change cells?   | `renderer.getNativeStats().cellsUpdated`           |
-| What timing samples did JavaScript collect? | `renderer.getStats()` with `gatherStats: true`     |
-| When did one marker first draw?             | `TimeToFirstDrawRenderable.runtimeMs`              |
-| What did application code log?              | The [console overlay](/docs/core-concepts/console) |
+| Question | Diagnostic |
+| --- | --- |
+| Did the application draw the expected text? | `captureCharFrame()` or `captureSpans()` |
+| Does scheduled render work remain? | `renderer.getSchedulerState()` |
+| Did a render pass complete? | The renderer `frame` event |
+| How many native frames completed? | `renderer.getNativeStats().nativeFrameCount` |
+| Did the latest native frame change cells? | `renderer.getNativeStats().cellsUpdated` |
+| What timing samples did JavaScript collect? | `renderer.getStats()` with `gatherStats: true` |
+| When did one marker first draw? | `TimeToFirstDrawRenderable.runtimeMs` |
+| What did application code log? | The [console overlay](/docs/core-concepts/console) |
 
 Do not compare these values as if they used one unit or represented one event.
 
@@ -27,26 +27,26 @@ Do not compare these values as if they used one unit or represented one event.
 `TimeToFirstDrawRenderable` stores one `performance.now()` reading during its first `renderSelf()` call. Core runs `renderSelf()` as a paint hook, before native code paints and presents that frame. The reading uses the runtime performance time origin. It is a timestamp, not an elapsed startup duration.
 
 ```typescript
-import { TimeToFirstDrawRenderable, createCliRenderer } from "@opentui/core"
+import { TimeToFirstDrawRenderable, createCliRenderer } from "@opentui/core";
 
-const startupStartedAt = performance.now()
-const renderer = await createCliRenderer()
+const startupStartedAt = performance.now();
+const renderer = await createCliRenderer();
 
 try {
   const firstDraw = new TimeToFirstDrawRenderable(renderer, {
     label: "First draw timestamp",
     precision: 1,
-  })
+  });
 
-  renderer.root.add(firstDraw)
-  await renderer.idle()
+  renderer.root.add(firstDraw);
+  await renderer.idle();
 
   if (firstDraw.runtimeMs !== null) {
-    const elapsedStartupMs = firstDraw.runtimeMs - startupStartedAt
-    console.log({ elapsedStartupMs })
+    const elapsedStartupMs = firstDraw.runtimeMs - startupStartedAt;
+    console.log({ elapsedStartupMs });
   }
 } finally {
-  renderer.destroy()
+  renderer.destroy();
 }
 ```
 
@@ -54,13 +54,9 @@ This example subtracts an explicit application start timestamp from the marker t
 
 `runtimeMs` is `null` before the first draw. Later draws keep the first reading. `reset()` sets it to `null` and requests a render. The next draw records a new timestamp.
 
-The component-specific constructor options are `fg`, `label`, and `precision`. Their defaults are `"#AAAAAA"`,
-`"Time to first draw"`, and `2`. The constructor also accepts standard renderable options. After construction, use
-`textLabel` and `decimals` to change the label and precision. The renderable constructor and `decimals` setter normalize
-precision. React and Solid assign the initial prop directly, so pass an integer from 0 through 100 to those wrappers.
+The component-specific constructor options are `fg`, `label`, and `precision`. Their defaults are `"#AAAAAA"`, `"Time to first draw"`, and `2`. The constructor also accepts standard renderable options. After construction, use `textLabel` and `decimals` to change the label and precision. The renderable constructor and `decimals` setter normalize precision. React and Solid assign the initial prop directly, so pass an integer from 0 through 100 to those wrappers.
 
-The Core normalization does not cap precision at its upper end. A value above JavaScript's `toFixed()` limit of `100`
-throws during drawing.
+The Core normalization does not cap precision at its upper end. A value above JavaScript's `toFixed()` limit of `100` throws during drawing.
 
 The rendered line uses `${label}: ${runtimeMs.toFixed(precision)}ms`. OpenTUI truncates it at complete grapheme and display-cell boundaries. It does not split a joined emoji or a wide grapheme.
 
@@ -74,8 +70,8 @@ The renderer emits `frame` after a pass renders and the frame's output completes
 
 ```typescript
 renderer.on("frame", ({ frameId }) => {
-  console.log("completed frame", frameId)
-})
+  console.log("completed frame", frameId);
+});
 ```
 
 A failed, skipped, or backpressured attempt can increment `renderer.frameId` without emitting `frame`. Treat the event payload as an identifier, not an elapsed time or a count of changed cells.
@@ -85,15 +81,15 @@ A failed, skipped, or backpressured attempt can increment `renderer.frameId` wit
 Use scheduler state when a test or application appears not to settle:
 
 ```typescript
-const state = renderer.getSchedulerState()
-console.log(state)
-await renderer.idle()
+const state = renderer.getSchedulerState();
+console.log(state);
+await renderer.idle();
 ```
 
-| Field                | Meaning                                                                                        |
-| -------------------- | ---------------------------------------------------------------------------------------------- |
-| `isRunning`          | A continuous or live render loop is active                                                     |
-| `isRendering`        | A renderer loop pass is active                                                                 |
+| Field | Meaning |
+| --- | --- |
+| `isRunning` | A continuous or live render loop is active |
+| `isRendering` | A renderer loop pass is active |
 | `hasScheduledRender` | A frame timer, queued frame, rerender, terminal transition, or deferred resize remains pending |
 
 `renderer.idle()` waits until all three fields are `false`. Then it waits for the Session's queued output and terminal work to settle. After `destroy()`, it waits for `renderer.closed`. It does not require a zero-cell-update frame.
@@ -103,20 +99,20 @@ await renderer.idle()
 `renderer.getNativeStats()` returns the current native snapshot:
 
 ```typescript
-const native = renderer.getNativeStats()
-console.log(native.nativeFrameCount, native.cellsUpdated)
+const native = renderer.getNativeStats();
+console.log(native.nativeFrameCount, native.cellsUpdated);
 ```
 
-| Field                    | Meaning                                                             |
-| ------------------------ | ------------------------------------------------------------------- |
-| `nativeFrameCount`       | Native frames that completed                                        |
-| `cellsUpdated`           | Changed diff cells in the latest native frame                       |
-| `averageCellsUpdated`    | Average changed cells across retained native samples                |
-| `nativeLastFrameTime`    | Time between the latest native frames, in microseconds              |
-| `nativeAverageFrameTime` | Average native frame interval, in microseconds                      |
-| `nativeRenderTime`       | Latest native diff and encode time, in microseconds, when available |
-| `nativeStdoutWriteTime`  | Latest native output write, in microseconds, when available         |
-| `frameWork`              | Work counts of the latest presented scene frame                     |
+| Field | Meaning |
+| --- | --- |
+| `nativeFrameCount` | Native frames that completed |
+| `cellsUpdated` | Changed diff cells in the latest native frame |
+| `averageCellsUpdated` | Average changed cells across retained native samples |
+| `nativeLastFrameTime` | Time between the latest native frames, in microseconds |
+| `nativeAverageFrameTime` | Average native frame interval, in microseconds |
+| `nativeRenderTime` | Latest native diff and encode time, in microseconds, when available |
+| `nativeStdoutWriteTime` | Latest native output write, in microseconds, when available |
+| `frameWork` | Work counts of the latest presented scene frame |
 
 An unchanged native frame can increment `nativeFrameCount` while `cellsUpdated` is `0`. A forced repaint can count the full render surface. Cell updates are terminal cells, not bytes, code points, graphemes, or renderable nodes.
 
@@ -126,15 +122,15 @@ An unchanged native frame can increment `nativeFrameCount` while `cellsUpdated` 
 
 `renderer.getStats()` combines native statistics with JavaScript values:
 
-| Field               | Meaning                                                                      |
-| ------------------- | ---------------------------------------------------------------------------- |
-| `frameCount`        | JavaScript renderer loop attempts                                            |
-| `fps`               | Rendered frames counted when the latest sampling interval reached one second |
-| `frameCallbackTime` | Latest JavaScript frame-callback duration in milliseconds                    |
-| `frameTimes`        | Durations of rendered passes in milliseconds, including the output wait      |
-| `averageFrameTime`  | Average of `frameTimes`                                                      |
-| `minFrameTime`      | Minimum of `frameTimes`                                                      |
-| `maxFrameTime`      | Maximum of `frameTimes`                                                      |
+| Field | Meaning |
+| --- | --- |
+| `frameCount` | JavaScript renderer loop attempts |
+| `fps` | Rendered frames counted when the latest sampling interval reached one second |
+| `frameCallbackTime` | Latest JavaScript frame-callback duration in milliseconds |
+| `frameTimes` | Durations of rendered passes in milliseconds, including the output wait |
+| `averageFrameTime` | Average of `frameTimes` |
+| `minFrameTime` | Minimum of `frameTimes` |
+| `maxFrameTime` | Maximum of `frameTimes` |
 
 Set `gatherStats: true` at renderer creation, or call `renderer.setGatherStats(true)`, to collect `frameTimes`. The default sample limit is `300`. Set `maxStatSamples` to change that limit.
 
@@ -145,20 +141,22 @@ Set `gatherStats: true` at renderer creation, or call `renderer.setGatherStats(t
 `createTestRenderer()` exposes the rendered state without a terminal:
 
 ```typescript
-import { TextRenderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
+import { TextRenderable } from "@opentui/core";
+import { createTestRenderer } from "@opentui/core/testing";
 
-const setup = await createTestRenderer({ width: 20, height: 4 })
+const setup = await createTestRenderer({ width: 20, height: 4 });
 
 try {
-  setup.renderer.root.add(new TextRenderable(setup.renderer, { content: "Ready" }))
-  await setup.waitForFrame((frame) => frame.includes("Ready"))
-  console.log(setup.captureCharFrame())
-  console.log(setup.captureSpans())
-  console.log(setup.getNativeStats())
-  await setup.waitForVisualIdle()
+  setup.renderer.root.add(
+    new TextRenderable(setup.renderer, { content: "Ready" })
+  );
+  await setup.waitForFrame((frame) => frame.includes("Ready"));
+  console.log(setup.captureCharFrame());
+  console.log(setup.captureSpans());
+  console.log(setup.getNativeStats());
+  await setup.waitForVisualIdle();
 } finally {
-  setup.renderer.destroy()
+  setup.renderer.destroy();
 }
 ```
 
@@ -173,12 +171,12 @@ The console overlay shows captured application logs. It does not report renderer
 The renderer also has a native statistics overlay:
 
 ```typescript
-import { DebugOverlayCorner } from "@opentui/core"
+import { DebugOverlayCorner } from "@opentui/core";
 
 renderer.configureDebugOverlay({
   enabled: true,
   corner: DebugOverlayCorner.bottomRight,
-})
+});
 ```
 
 Use `renderer.toggleDebugOverlay()` to change visibility. `OTUI_SHOW_STATS=true` enables it when the renderer starts.
@@ -189,13 +187,13 @@ Use test frame captures for decoded text and spans, or `renderer.currentRenderBu
 
 Use these environment diagnostics for a bounded investigation:
 
-| Variable             | Use                                                              |
-| -------------------- | ---------------------------------------------------------------- |
-| `OTUI_SHOW_STATS`    | Show the debug overlay at renderer creation                      |
-| `OTUI_DEBUG`         | Retain handler sequences for `renderer.getDebugInputs()`         |
-| `OTUI_STDIN_LOG`     | Write raw input bytes to one file                                |
+| Variable | Use |
+| --- | --- |
+| `OTUI_SHOW_STATS` | Show the debug overlay at renderer creation |
+| `OTUI_DEBUG` | Retain handler sequences for `renderer.getDebugInputs()` |
+| `OTUI_STDIN_LOG` | Write raw input bytes to one file |
 | `OTUI_DUMP_CAPTURES` | Dump console and output capture from the renderer signal handler |
-| `OTUI_DEBUG_FFI`     | Enable foreign function interface debug logging                  |
+| `OTUI_DEBUG_FFI` | Enable foreign function interface debug logging |
 
 Input and output captures can contain application data. Remove these settings after the investigation.
 

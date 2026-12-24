@@ -1,0 +1,17 @@
+# SQLite Run Store in XDG_STATE_HOME with canonical owner/repo scoping
+
+Hopper persists the **Run Store** in a single `bun:sqlite` database at `$XDG_STATE_HOME/hopper/runs.db` (falling back to `~/.local/state/hopper/runs.db`, with `0o700` directory and `0o600` file permissions, WAL mode, `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 5000`, `PRAGMA auto_vacuum = INCREMENTAL`, and `PRAGMA user_version` migrations) using a two-table hybrid schema (`runs` with typed indexed header columns keyed by canonical lowercased `owner/repo` plus `run_steps` with cascading deletes and Zod-validated `detail_json`). This gives Hopper atomic progressive **Step** and **Outcome Handler** persistence, fast repo-scoped queries, safe multi-terminal concurrency, and clean separation from the **Credentials Store** (`$XDG_DATA_HOME/hopper`) with zero added binary dependencies across all standalone compile targets.
+
+## Considered Options
+
+- **Per-run JSON or JSONL files**: Rejected because progressive persistence on JSON files rewrites the full multi-hundred-KiB run document on every **Step** or retry transition, JSONL requires event replay on every read, and listing or filtering **Runs** across a repository requires scanning every file or maintaining a crash-prone secondary index.
+- **Co-locating the Run Store in `$XDG_DATA_HOME/hopper` or project-local `.hopper/runs`**: Rejected because project-local storage dirties git working trees and fragments history across linked worktrees, while co-locating in `$XDG_DATA_HOME/hopper` entangles disposable run history with the **Credentials Store** during `hopper uninstall`.
+- **Scoping Runs by `projectRoot` filesystem path**: Rejected because moving a local clone or working across git worktrees of the same repository would fragment or hide past **Runs** (`projectRoot` is still recorded as per-**Run** metadata).
+- **Fully normalized relational tables for attempts and Outcome Handlers**: Rejected because deeply nested discriminated unions (`prompt` vs `command` visits, retry attempts, summarization turns, nested **Outcome Handlers**) are simpler and safer to validate with Zod in `run_steps.detail_json` while keeping header listing strictly columnar in `runs`.
+- **Dedicated `flows` table in `runs.db` v1**: Rejected because without a **Flow**-level read surface it would store write-only metadata and introduce stale-count and orphan-row deletion coupling; **Flows** link their **Runs** via `runs.trigger = 'flow'` and indexed `runs.flow_id`, leaving a `flows` table as a clean additive v2 migration if a dedicated `hopper flows` viewer is ever added.
+
+## Consequences
+
+- `runs.db` is not directly readable with `cat`/`jq`; inspection and deletion flow through Hopper's CLI (or `sqlite3`), and WAL mode creates `-wal`/`-shm` sidecar files inside the `0o700` state directory.
+- `hopper uninstall` treats `$XDG_DATA_HOME/hopper` (**Credentials Store**) and `$XDG_STATE_HOME/hopper` (**Run Store**) as independent optional targets in interactive mode while removing both on `--purge`.
+- Newer-version (`user_version > current`) or corrupt databases are never silently wiped; `hopper issue <n>` and `hopper flow` warn on `stderr` and continue best-effort (with `hopper flow` latching degraded mode once per **Flow** so subsequent **Runs** skip `runs.db` without repeating warnings), while inspection and deletion commands exit `1` with the `runs.db` path.

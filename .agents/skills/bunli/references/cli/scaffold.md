@@ -64,6 +64,7 @@ mkdir -p src/commands
 ```typescript
 // src/index.ts
 import { createCLI } from "@bunli/core";
+
 import { hello } from "./commands/hello.js";
 
 const cli = await createCLI({

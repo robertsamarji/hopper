@@ -2,8 +2,7 @@
 
 ## Overview
 
-Bunli TUI provides React-based terminal UI components built on `@opentui/react`.
-Bunli auto-wires the OpenTUI renderer runtime for `render` commands, and prompt/spinner APIs are provided by `@bunli/runtime/prompt`, so no manual registration is required.
+Bunli TUI provides React-based terminal UI components built on `@opentui/react`. Bunli auto-wires the OpenTUI renderer runtime for `render` commands, and prompt/spinner APIs are provided by `@bunli/runtime/prompt`, so no manual registration is required.
 
 ## Core components
 

@@ -135,8 +135,7 @@ Options:
 - `--install` boolean flag (disable forwarding is currently unreliable in `bunli init`)
 - `--package-manager` (`bun` | `pnpm` | `yarn` | `npm`) is forwarded by `bunli init`, but currently not consumed by `create-bunli` install flow
 
-If you need reliable disable behavior today, call `create-bunli` directly:
-`bunx create-bunli my-cli --git=false --install=false`.
+If you need reliable disable behavior today, call `create-bunli` directly: `bunx create-bunli my-cli --git=false --install=false`.
 
 ## bunli.config.ts
 

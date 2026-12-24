@@ -5,9 +5,7 @@ description: Serve a Rust OpenTUI app to SSH clients with opentui-ssh, one app p
 
 # Serve over SSH
 
-`opentui-ssh` serves your app to SSH clients.
-Each client that connects gets its own copy of the app, running on its own thread.
-You write a handler that builds the app for one session, the same way `main` builds it for a local terminal:
+`opentui-ssh` serves your app to SSH clients. Each client that connects gets its own copy of the app, running on its own thread. You write a handler that builds the app for one session, the same way `main` builds it for a local terminal:
 
 ```rust
 use opentui::prelude::*;
@@ -29,17 +27,13 @@ fn main() -> Result<(), opentui_ssh::Error> {
 }
 ```
 
-The app reads input and the window size from the SSH channel and writes its output back to it.
-It picks its light or dark theme from the client's terminal.
+The app reads input and the window size from the SSH channel and writes its output back to it. It picks its light or dark theme from the client's terminal.
 
-`App::run` returns when the app quits, the client disconnects, a timeout passes, or the server closes.
-In every case except a disconnect, the app restores the client's terminal first.
+`App::run` returns when the app quits, the client disconnects, a timeout passes, or the server closes. In every case except a disconnect, the app restores the client's terminal first.
 
-If a handler returns an error or panics, only its own session ends.
-The error goes to `ServerConfig::on_error`, with the client's address and user name.
+If a handler returns an error or panics, only its own session ends. The error goes to `ServerConfig::on_error`, with the client's address and user name.
 
-To try it, run `sh run.sh chat` from the Rust workspace in a checkout of the repository.
-It starts a chat room on port 2222, and every `ssh -p 2222 localhost` joins with its own app.
+To try it, run `sh run.sh chat` from the Rust workspace in a checkout of the repository. It starts a chat room on port 2222, and every `ssh -p 2222 localhost` joins with its own app.
 
 ## Server options
 
@@ -50,10 +44,6 @@ It starts a chat room on port 2222, and every `ssh -p 2222 localhost` joins with
 
 ## Other transports
 
-`opentui-ssh` is built on `opentui::remote`, which works with any transport.
-A `RemoteTerminal` stands in for the client's terminal.
-Its `RemoteLink` takes in the client's input and size and hands out the app's output.
-Its buffers are bounded: a slow client holds the app back instead of losing bytes.
-`App::remote(terminal, options)` runs an app on a remote terminal without touching the local terminal, signals, or stderr.
+`opentui-ssh` is built on `opentui::remote`, which works with any transport. A `RemoteTerminal` stands in for the client's terminal. Its `RemoteLink` takes in the client's input and size and hands out the app's output. Its buffers are bounded: a slow client holds the app back instead of losing bytes. `App::remote(terminal, options)` runs an app on a remote terminal without touching the local terminal, signals, or stderr.
 
 TypeScript apps serve SSH with [`@opentui/ssh`](/docs/reference/ssh).

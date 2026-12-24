@@ -32,8 +32,14 @@ const hello = defineCommand({
   name: "hello",
   description: "Print a greeting",
   options: {
-    name: option(z.string().default("World"), { short: "n", description: "Name to greet" }),
-    count: option(z.coerce.number().default(1), { short: "c", description: "Number of times" }),
+    name: option(z.string().default("World"), {
+      short: "n",
+      description: "Name to greet",
+    }),
+    count: option(z.coerce.number().default(1), {
+      short: "c",
+      description: "Number of times",
+    }),
   },
   handler: ({ flags, signal }) => {
     if (signal.aborted) return;
@@ -309,7 +315,6 @@ Bunli uses **OpenTUI** as its terminal rendering engine. Understanding when to u
 import { Form, SchemaForm } from "@bunli/tui"; // Bunli's React components
 // prompt is provided via handler args by Bunli         // Prompt + spinner runtime
 import { useTimeline } from "@bunli/tui"; // Re-exported from opentui
-
 // Drop down to OpenTUI for advanced control
 import { h, Box, Text, instantiate } from "@opentui/core";
 import { createCliRenderer } from "@opentui/core";

@@ -30,11 +30,11 @@ Say **concept** where "topic" or "idea" might come to mind, and **entry** where 
 
 The site has three sections, and each owns one kind of fact:
 
-| Section   | Owns                                                       | Links out to                              |
-| --------- | ---------------------------------------------------------- | ----------------------------------------- |
-| Learn     | what each concept is, why it exists, the order to learn it | Reference, on every export mention        |
-| Guides    | the steps and choices of one task                          | Learn for concepts, Reference for exports |
-| Reference | what each export does                                      | Learn, for the concept behind it          |
+| Section | Owns | Links out to |
+| --- | --- | --- |
+| Learn | what each concept is, why it exists, the order to learn it | Reference, on every export mention |
+| Guides | the steps and choices of one task | Learn for concepts, Reference for exports |
+| Reference | what each export does | Learn, for the concept behind it |
 
 A fact lives in exactly one home. Every other page that needs it links there, with at most a one-line gloss. A change to a behaviour is then a one-place edit, and the site cannot contradict itself.
 

@@ -14,8 +14,7 @@ This page covers both, and then the debug console.
 
 ## Tests with TestApp
 
-`opentui::testing::TestApp` runs an app with a manual clock.
-The test types into it, presses keys, and checks what it drew:
+`opentui::testing::TestApp` runs an app with a manual clock. The test types into it, presses keys, and checks what it drew:
 
 ```rust
 let app = TestApp::new(20, 3);
@@ -35,41 +34,34 @@ The input methods act at once:
 - keys and text: `press`, `type_text`, `paste`, and `feed` for raw terminal bytes
 - mouse: `click`, `drag`, `scroll`, and `hover`
 
-Time moves only when the test moves it.
-`advance` moves the clock forward and runs the timers that are due.
+Time moves only when the test moves it. `advance` moves the clock forward and runs the timers that are due.
 
 ## Headless apps
 
-`App::headless(HeadlessOptions)` creates an app without a terminal that runs in real time.
-Use it to drive a real app from another thread, for example from a test server or an automation endpoint.
+`App::headless(HeadlessOptions)` creates an app without a terminal that runs in real time. Use it to drive a real app from another thread, for example from a test server or an automation endpoint.
 
-`App::run` runs its event loop as usual.
-Timers fire on the real clock, `AppProxy` tasks and `App::spawn` results run, and the app draws a frame whenever a widget changes, at most `AppOptions::max_fps` times a second.
-Nothing goes to a terminal. Instead:
+`App::run` runs its event loop as usual. Timers fire on the real clock, `AppProxy` tasks and `App::spawn` results run, and the app draws a frame whenever a widget changes, at most `AppOptions::max_fps` times a second. Nothing goes to a terminal. Instead:
 
 - each frame's cells go to `App::on_headless_frame` handlers, and `App::last_frame` returns the latest one;
 - clipboard copies, notifications, and title changes go to `App::on_headless_write` handlers as `HeadlessWrite::{Clipboard, Notification, Title}`.
 
 ### How it differs from TestApp
 
-A headless app is the same `App` with a real clock and its own loop.
-Animations, key timeouts, and network tasks behave as they do on a terminal, and nothing has to drive the app to keep it running.
+A headless app is the same `App` with a real clock and its own loop. Animations, key timeouts, and network tasks behave as they do on a terminal, and nothing has to drive the app to keep it running.
 
-|                          | `TestApp`                  | `App::headless`                                          |
-| ------------------------ | -------------------------- | -------------------------------------------------------- |
-| Clock                    | Manual (`advance`)         | Real                                                     |
-| Loop                     | The test drives each step  | `App::run`, woken by timers, frames, and the proxy       |
-| Frames                   | `render()` draws on demand | Drawn when something changed; `App::capture()` on demand |
-| Clipboard, notify, title | Return `false`, dropped    | To `on_headless_write` while running                     |
-| Input                    | Methods on `TestApp`       | `App::dispatch` and `App::resize` from proxy tasks       |
+|  | `TestApp` | `App::headless` |
+| --- | --- | --- |
+| Clock | Manual (`advance`) | Real |
+| Loop | The test drives each step | `App::run`, woken by timers, frames, and the proxy |
+| Frames | `render()` draws on demand | Drawn when something changed; `App::capture()` on demand |
+| Clipboard, notify, title | Return `false`, dropped | To `on_headless_write` while running |
+| Input | Methods on `TestApp` | `App::dispatch` and `App::resize` from proxy tasks |
 
 Both run against a virtual `xterm-256color` terminal with true color.
 
 ### Drive it from another thread
 
-`App` is not `Send`, so a driver on another thread cannot call it directly.
-Instead, the driver posts a closure with `AppProxy::post` and gets the answer back on a channel.
-Each request runs as one closure on the UI thread, so it sees a consistent UI.
+`App` is not `Send`, so a driver on another thread cannot call it directly. Instead, the driver posts a closure with `AppProxy::post` and gets the answer back on a channel. Each request runs as one closure on the UI thread, so it sees a consistent UI.
 
 On the main thread, build the app, start the driver, and run:
 
@@ -91,21 +83,18 @@ proxy.post(move |cx| {
 receiver.await
 ```
 
-To see the result of an action, call `App::capture()` after it.
-It runs due timers, then draws a frame and returns it.
+To see the result of an action, call `App::capture()` after it. It runs due timers, then draws a frame and returns it.
 
-| To                 | Do                                                                                                                                                  |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Type text          | Feed the text's bytes to an `input::Parser` built on `app.session()`, as `TestApp::feed` does, and `dispatch` each event                            |
-| Press a key        | Map the key name and modifiers to bytes, or to a `KeyEvent` with `KeyEvent::new`, then `dispatch`                                                   |
-| Use the mouse      | Reject positions outside `app.size()`; then `dispatch(Event::Mouse(MouseEvent { kind, x, y, modifiers }))` with `Moved`, `Down`, `Up`, or `Scroll*` |
-| Resize             | `app.resize(cols, rows)`                                                                                                                            |
-| Find text          | Search the text of `app.last_frame()`, without drawing a new frame                                                                                  |
-| Capture the screen | `app.capture()`, then group each row's cells into spans of equal `fg`, `bg`, and `attributes`                                                       |
+| To | Do |
+| --- | --- |
+| Type text | Feed the text's bytes to an `input::Parser` built on `app.session()`, as `TestApp::feed` does, and `dispatch` each event |
+| Press a key | Map the key name and modifiers to bytes, or to a `KeyEvent` with `KeyEvent::new`, then `dispatch` |
+| Use the mouse | Reject positions outside `app.size()`; then `dispatch(Event::Mouse(MouseEvent { kind, x, y, modifiers }))` with `Moved`, `Down`, `Up`, or `Scroll*` |
+| Resize | `app.resize(cols, rows)` |
+| Find text | Search the text of `app.last_frame()`, without drawing a new frame |
+| Capture the screen | `app.capture()`, then group each row's cells into spans of equal `fg`, `bg`, and `attributes` |
 
-To stop the app, the driver calls `AppProxy::quit`.
-`App::run` returns after the current turn of the loop, removes handlers and widgets, and closes the proxy.
-Posts after that fail with `ProxyError::Closed`.
+To stop the app, the driver calls `AppProxy::quit`. `App::run` returns after the current turn of the loop, removes handlers and widgets, and closes the proxy. Posts after that fail with `ProxyError::Closed`.
 
 ### What the write handlers get
 
@@ -128,13 +117,11 @@ A headless app does not cover these:
 
 ## Debugging
 
-`app.console()` is a debug console: an overlay, hidden until you show it, that lists the messages you log with `opentui::console::{info, warn, error, ...}`.
-You can log from any thread.
+`app.console()` is a debug console: an overlay, hidden until you show it, that lists the messages you log with `opentui::console::{info, warn, error, ...}`. You can log from any thread.
 
 - With the `log` feature, `console::init_logger` sends the `log` crate's macros to the console.
 - `AppOptions::capture_stderr` shows `eprintln!` output in the console while the app runs, then writes it to the real stderr afterwards.
 
 `app.set_debug_overlay(Some(Corner::TopRight))` shows frame statistics in a corner of the screen.
 
-If a frame is too large for the output queue, the app skips it.
-`App::on_frame_dropped` reports that once, with the frame's size and the limit.
+If a frame is too large for the output queue, the app skips it. `App::on_frame_dropped` reports that once, with the frame's size and the limit.

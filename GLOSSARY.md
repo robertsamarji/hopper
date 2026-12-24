@@ -4,26 +4,30 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 ## Language
 
-**Installation**:
-Putting the `hopper` executable onto a developer's machine.
-_Avoid_: Setup, onboarding
+**Installation**: Putting the `hopper` executable onto a developer's machine. _Avoid_: Setup, onboarding
 
-**Setup**:
-Configuring Hopper's local credentials and verifying its required external tools (`gh` and `agy`).
-_Avoid_: Installation, init
+**Setup**: Configuring Hopper's local credentials and verifying its required external tools (`gh` and `agy`). _Avoid_: Installation, init
 
-**Credentials Store**:
-The user-level store where **Setup** persists Hopper secrets across projects.
-_Avoid_: Config file, env file
+**Credentials Store**: The user-level store where **Setup** persists Hopper secrets across projects. _Avoid_: Config file, env file
 
-**Hopper Config**:
-A project's configuration file declaring its **Pipelines**, default **Pipeline**, and issue-filtering rules.
-_Avoid_: Settings, manifest, credentials store
+**Hopper Config**: A project's configuration file declaring its **Pipelines**, default **Pipeline**, and **Flow Filter**. _Avoid_: Settings, manifest, credentials store
 
-**Pipeline**:
-A named ordered sequence of **Steps** that a project declares in its **Hopper Config** for working GitHub issues.
-_Avoid_: Workflow, script
+**Pipeline**: A named ordered sequence of **Steps** that a project declares in its **Hopper Config** for working GitHub issues. _Avoid_: Workflow, script
 
-**Step**:
-A single unit of work within a **Pipeline** — an agent prompt, shell commands, or both.
-_Avoid_: Task, job
+**Step**: A single unit of work within a **Pipeline** — either an agent prompt or a shell command. _Avoid_: Task, job
+
+**Outcome Handler**: A configured control-flow response on a command **Step** that defines what runs next after the command succeeds or fails. _Avoid_: Sub-step, hook, callback
+
+**Run**: A single execution of a **Pipeline** against a GitHub issue, including its ordered **Step** executions and **Outcome Handlers**. _Avoid_: Execution, session, trace
+
+**Flow**: A single execution of `hopper flow` that orchestrates sequential **Runs** across eligible open GitHub issues matched by the **Flow Filter**. _Avoid_: Batch, queue run, flow run
+
+**Run Store**: The persisted store where Hopper records **Runs** for later inspection and deletion. _Avoid_: Run history, run log, cache
+
+**Run Context**: The ordered log of **Step** summaries and command outputs accumulated during a **Run** and forwarded to subsequent prompt **Steps** and **Outcome Handlers**. _Avoid_: History, memory, scratchpad
+
+**Flow Filter**: The project-wide set of rules in **Hopper Config** that determines which open GitHub issues are eligible for `hopper flow` and triggers exclusion warnings on `hopper issue`. _Avoid_: Issue query, tag filter, pipeline filter
+
+**Label**: A GitHub repository label attached to an issue, matched by a **Flow Filter** to include or exclude issues. _Avoid_: Tag
+
+**Issue Type**: A GitHub classification assigned to an issue (such as `Bug`, `Task`, `Feature`, or `Epic`), distinct from **Labels**, that a **Flow Filter** can exclude. _Avoid_: Category, kind, issue tag

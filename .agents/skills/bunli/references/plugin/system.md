@@ -11,7 +11,9 @@ interface BunliPlugin<TStore = {}> {
   setup?(context: PluginContext): void | Promise<void>;
   configResolved?(config: ResolvedConfig): void | Promise<void>;
   beforeCommand?(context: CommandContext<any>): void | Promise<void>;
-  afterCommand?(context: CommandContext<any> & CommandResult): void | Promise<void>;
+  afterCommand?(
+    context: CommandContext<any> & CommandResult
+  ): void | Promise<void>;
 }
 ```
 

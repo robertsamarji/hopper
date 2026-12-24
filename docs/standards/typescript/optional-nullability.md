@@ -5,7 +5,7 @@ Choose one of three shapes deliberately rather than defaulting to `prop?: T | nu
 ## The three shapes
 
 | Shape | Meaning |
-|-------|---------|
+| --- | --- |
 | `prop: T \| null` | Key is always present. `null` is a valid **answer** (explicitly empty, absent, or unavailable). |
 | `prop?: T` | Key may be absent. When present, value must be `T`. |
 | `prop?: T \| null` | **Rare.** Omit = unchanged; `null` = clear; value = set. Partial-update / PATCH inputs only. |
@@ -25,7 +25,7 @@ Keep "not yet selected" and "still loading" states outside typed contracts (call
 ## Zod mapping
 
 | Intent | Zod |
-|--------|-----|
+| --- | --- |
 | Optional, may omit | `.optional()` |
 | Required, may be null | `.nullable()` |
 | Partial update: omit vs clear vs set | `.optional().nullable()` — PATCH / partial-update inputs only |
@@ -40,14 +40,14 @@ Follow this convention in **new code** and fix **adjacent** types touched by the
 ```ts
 // Bad: null means "not selected yet"
 interface ExportOptions {
-  outputPath: string | null
+  outputPath: string | null;
 }
-const defaults: ExportOptions = { outputPath: null }
+const defaults: ExportOptions = { outputPath: null };
 
 // Good: pending choice stays in caller/UI state; valid input is a discriminated union
 type ExportInput =
   | { target: "stdout"; format: "json" | "text" }
-  | { target: "file"; outputPath: string; format: "json" | "text" }
+  | { target: "file"; outputPath: string; format: "json" | "text" };
 
 // Bad: callee accepts unresolved/loading prerequisite
 function buildReport({ config }: { config: AppConfig | undefined }) {}
@@ -57,21 +57,21 @@ function buildReport({ config }: { config: AppConfig }) {}
 
 // Bad: tri-state on a non-PATCH request
 interface SyncRequest {
-  remoteUrl?: string | null
+  remoteUrl?: string | null;
 }
 
 // Good: variant payload omits inapplicable keys
 type SyncRequest =
   | { mode: "local"; dirPath: string }
-  | { mode: "remote"; remoteUrl: string }
+  | { mode: "remote"; remoteUrl: string };
 
 // Good: response field always present, value may be unavailable
 interface HealthCheckResult {
-  latencyMs: number | null
+  latencyMs: number | null;
 }
 
 // Good: PATCH / partial-update input only
 interface PatchProfileInput {
-  displayName?: string | null // omit = unchanged, null = cleared
+  displayName?: string | null; // omit = unchanged, null = cleared
 }
 ```
