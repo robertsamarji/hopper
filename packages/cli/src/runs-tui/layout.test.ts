@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import type { ParsedRunsListQuery, ResolvedRunsScope } from "@hopper/core";
+import type {
+  ParsedRunsListQuery,
+  ResolvedRunsScope,
+  RunHeader,
+} from "@hopper/core";
 
 import {
   computeRunsTableColumns,
   formatActiveFiltersSummary,
+  formatDetailHeaderMetaLine,
   formatRunDuration,
   formatScopeLabel,
   formatShortLocalTimestamp,
@@ -163,17 +168,19 @@ describe("formatScopeLabel and formatActiveFiltersSummary", () => {
     );
   });
 
-  test("formats active CLI filters cleanly", () => {
+  test("formats active CLI filters cleanly including flow and trigger", () => {
     const query: ParsedRunsListQuery = {
       scope: { mode: "default" },
       status: "failed",
       issueNumber: 42,
       pipelineName: "implement",
+      flowId: "flow-20261224-100000-abc123",
+      trigger: "flow",
       limit: 20,
     };
 
     expect(formatActiveFiltersSummary(query)).toBe(
-      "status=failed · issue=#42 · pipeline=implement · limit=20"
+      "status=failed · issue=#42 · pipeline=implement · flow=flow-20261224-100000-abc123 · trigger=flow · limit=20"
     );
 
     const emptyQuery: ParsedRunsListQuery = {
@@ -181,9 +188,54 @@ describe("formatScopeLabel and formatActiveFiltersSummary", () => {
       status: null,
       issueNumber: null,
       pipelineName: null,
+      flowId: null,
+      trigger: null,
       limit: null,
     };
 
     expect(formatActiveFiltersSummary(emptyQuery)).toBe("");
+  });
+
+  test("formats detail view sticky header line 2 with optional flow ID", () => {
+    const baseRun: RunHeader = {
+      id: "20261223-101500-abc123",
+      repo: "Acme/Hopper",
+      repoKey: "acme/hopper",
+      projectRoot: "/workspace/hopper",
+      pipelineName: "implement",
+      conversation: "isolated",
+      sharedConversationId: null,
+      trigger: "issue",
+      flowId: null,
+      issue: {
+        number: 42,
+        title: "Interactive TUI",
+        url: "https://github.com/Acme/Hopper/issues/42",
+        labels: [],
+        issueType: null,
+        parentNumber: null,
+      },
+      status: "succeeded",
+      startedAt: "2026-12-23T10:15:00.000Z",
+      finishedAt: "2026-12-23T10:16:00.000Z",
+      durationMs: 60_000,
+      failure: null,
+    };
+
+    expect(formatDetailHeaderMetaLine(baseRun)).toBe(
+      "pipeline: implement · conv: isolated · duration: 1m00s · started: 2026-12-23T10:15:00.000Z"
+    );
+
+    expect(
+      formatDetailHeaderMetaLine({
+        ...baseRun,
+        conversation: "shared",
+        sharedConversationId: "conv-1",
+        trigger: "flow",
+        flowId: "flow-20261224-100000-abc123",
+      })
+    ).toBe(
+      "pipeline: implement · conv: shared (conv-1) · duration: 1m00s · started: 2026-12-23T10:15:00.000Z · flow: flow-20261224-100000-abc123"
+    );
   });
 });

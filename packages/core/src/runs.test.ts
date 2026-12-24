@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { createRunStore } from "./run-store.ts";
-import { executeRunsDelete, executeRunsList, executeRunsShow } from "./runs.ts";
+import {
+  executeRunsDelete,
+  executeRunsList,
+  executeRunsShow,
+  parseRunsDeleteTarget,
+} from "./runs.ts";
 import type { RunsStructuredOutput } from "./runs.ts";
 
 const hasAnsiEscape = (text: string): boolean => text.includes("\u001B[");
@@ -303,6 +308,176 @@ describe("executeRunsList", () => {
     expect(stderrLines.join("\n")).toContain("--repo");
   });
 
+  test("filters runs by --flow and --trigger and rejects --flow combined with --trigger issue", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const store = createRunStore({ dbPath });
+
+    let issueRunId: string;
+    let flowARun1Id: string;
+    let flowARun2Id: string;
+    let flowBRunId: string;
+
+    try {
+      const issueRun = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "issue",
+        startedAt: "2026-12-23T10:00:00.000Z",
+        issue: {
+          number: 1,
+          title: "Issue run",
+          url: "https://github.com/Acme/Hopper/issues/1",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      issueRunId = issueRun.id;
+
+      const flowARun1 = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "flow",
+        flowId: "flow-20261224-100000-aaaaaa",
+        startedAt: "2026-12-23T11:00:00.000Z",
+        issue: {
+          number: 2,
+          title: "Flow A run 1",
+          url: "https://github.com/Acme/Hopper/issues/2",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      flowARun1Id = flowARun1.id;
+
+      const flowARun2 = store.createRun({
+        repo: "Other/Service",
+        projectRoot: "/workspace/service",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "flow",
+        flowId: "flow-20261224-100000-aaaaaa",
+        startedAt: "2026-12-23T12:00:00.000Z",
+        issue: {
+          number: 3,
+          title: "Flow A run 2",
+          url: "https://github.com/Other/Service/issues/3",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      flowARun2Id = flowARun2.id;
+
+      const flowBRun = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "flow",
+        flowId: "flow-20261224-130000-bbbbbb",
+        startedAt: "2026-12-23T13:00:00.000Z",
+        issue: {
+          number: 4,
+          title: "Flow B run",
+          url: "https://github.com/Acme/Hopper/issues/4",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      flowBRunId = flowBRun.id;
+    } finally {
+      store.close();
+    }
+
+    // Uniform default repo scoping applies to --flow (only Acme/Hopper run returned).
+    const scopedOut: string[] = [];
+
+    const scopedRes = await executeRunsList(
+      { flow: "flow-20261224-100000-aaaaaa" },
+      {
+        dbPath,
+        stdout: (line) => {
+          scopedOut.push(line);
+        },
+        stderr: noop,
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "Acme", repo: "Hopper" }),
+      }
+    );
+
+    expect(scopedRes.exitCode).toBe(0);
+    expect(scopedOut.join("\n")).toContain(flowARun1Id);
+    expect(scopedOut.join("\n")).not.toContain(flowARun2Id);
+    expect(scopedOut.join("\n")).not.toContain(issueRunId);
+    expect(scopedOut.join("\n")).not.toContain(flowBRunId);
+
+    // --all + --flow returns across all repos.
+    const allFlowOut: string[] = [];
+
+    const allFlowRes = await executeRunsList(
+      { all: true, flow: "flow-20261224-100000-aaaaaa", trigger: "flow" },
+      {
+        dbPath,
+        stdout: (line) => {
+          allFlowOut.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(allFlowRes.exitCode).toBe(0);
+    expect(allFlowOut.join("\n")).toContain(flowARun1Id);
+    expect(allFlowOut.join("\n")).toContain(flowARun2Id);
+
+    // --trigger issue excludes flow runs.
+    const issueOnlyOut: string[] = [];
+
+    const issueOnlyRes = await executeRunsList(
+      { all: true, trigger: "issue" },
+      {
+        dbPath,
+        stdout: (line) => {
+          issueOnlyOut.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(issueOnlyRes.exitCode).toBe(0);
+    expect(issueOnlyOut.join("\n")).toContain(issueRunId);
+    expect(issueOnlyOut.join("\n")).not.toContain(flowARun1Id);
+
+    // --flow + --trigger issue fails with exit 1.
+    const badErr: string[] = [];
+
+    const badRes = await executeRunsList(
+      { flow: "flow-20261224-100000-aaaaaa", trigger: "issue" },
+      {
+        dbPath,
+        stdout: noop,
+        stderr: (line) => {
+          badErr.push(line);
+        },
+      }
+    );
+
+    expect(badRes.exitCode).toBe(1);
+    expect(badErr.join("\n")).toContain("--flow");
+    expect(badErr.join("\n")).toContain("--trigger issue");
+  });
+
   test("emits RunHeader[] via output() when formatExplicit is true", async () => {
     const dir = makeTempDir();
     const dbPath = path.join(dir, "runs.db");
@@ -588,5 +763,321 @@ describe("executeRunsDelete", () => {
     } finally {
       store.close();
     }
+  });
+
+  test("parseRunsDeleteTarget parses ids vs flow and enforces mutual exclusion", () => {
+    expect(parseRunsDeleteTarget(["run-1", "run-2", "run-1"], {})).toEqual({
+      ok: true,
+      target: { mode: "ids", ids: ["run-1", "run-2"] },
+    });
+
+    expect(
+      parseRunsDeleteTarget([], { flow: "  flow-20261224-100000-abc123  " })
+    ).toEqual({
+      ok: true,
+      target: { mode: "flow", flowId: "flow-20261224-100000-abc123" },
+    });
+
+    expect(parseRunsDeleteTarget([], {}).ok).toBe(false);
+    expect(
+      parseRunsDeleteTarget(["run-1"], { flow: "flow-20261224-100000-abc123" })
+        .ok
+    ).toBe(false);
+    expect(parseRunsDeleteTarget([], { flow: "   " })).toEqual({
+      ok: false,
+      message: "Invalid --flow value: flow ID must not be empty.",
+    });
+  });
+
+  test("runs delete --flow never creates missing runs.db and exits 1 with exact message on 0 matches", async () => {
+    const stateDir = makeTempDir();
+    const dbPath = path.join(stateDir, "hopper", "runs.db");
+    const stderrLines: string[] = [];
+
+    const missingDbRes = await executeRunsDelete(
+      [],
+      { flow: "flow-20261224-100000-000000", yes: true },
+      {
+        env: { XDG_STATE_HOME: stateDir },
+        stdout: noop,
+        stderr: (line) => {
+          stderrLines.push(line);
+        },
+      }
+    );
+
+    expect(missingDbRes.exitCode).toBe(1);
+    expect(existsSync(dbPath)).toBe(false);
+    expect(stderrLines).toEqual([
+      'No runs found for flow "flow-20261224-100000-000000".',
+    ]);
+  });
+
+  test("runs delete --flow resolves globally across repos, warns on running, confirms/declines/non-TTY, and atomically deletes with json output", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const store = createRunStore({ dbPath });
+
+    let flowRunAcmeId: string;
+    let flowRunOtherId: string;
+    let unrelatedRunId: string;
+
+    try {
+      const flowRunAcme = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "flow",
+        flowId: "flow-20261224-100000-target",
+        startedAt: "2026-12-24T10:00:00.000Z",
+        issue: {
+          number: 10,
+          title: "Flow run 1",
+          url: "https://github.com/Acme/Hopper/issues/10",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      store.completeRun(flowRunAcme.id, {
+        status: "succeeded",
+        finishedAt: "2026-12-24T10:01:00.000Z",
+        durationMs: 60_000,
+      });
+      flowRunAcmeId = flowRunAcme.id;
+
+      // Second run in a different repo, still marked as running.
+      const flowRunOther = store.createRun({
+        repo: "Other/Repo",
+        projectRoot: "/workspace/other",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "flow",
+        flowId: "flow-20261224-100000-target",
+        startedAt: "2026-12-24T11:00:00.000Z",
+        issue: {
+          number: 20,
+          title: "Flow run 2",
+          url: "https://github.com/Other/Repo/issues/20",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      flowRunOtherId = flowRunOther.id;
+
+      const unrelated = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "issue",
+        startedAt: "2026-12-24T12:00:00.000Z",
+        issue: {
+          number: 30,
+          title: "Unrelated issue run",
+          url: "https://github.com/Acme/Hopper/issues/30",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      unrelatedRunId = unrelated.id;
+    } finally {
+      store.close();
+    }
+
+    // Mutual exclusion with positional IDs exits 1 without touching DB.
+    const mutualErr: string[] = [];
+
+    const mutualRes = await executeRunsDelete(
+      [flowRunAcmeId],
+      { flow: "flow-20261224-100000-target", yes: true },
+      {
+        dbPath,
+        stdout: noop,
+        stderr: (line) => {
+          mutualErr.push(line);
+        },
+      }
+    );
+
+    expect(mutualRes.exitCode).toBe(1);
+    expect(mutualErr.join("\n")).toContain("--flow");
+
+    // Non-TTY without -y exits 1 and emits running warning.
+    const nonTtyErr: string[] = [];
+
+    const nonTtyRes = await executeRunsDelete(
+      [],
+      { flow: "flow-20261224-100000-target" },
+      {
+        dbPath,
+        stdinIsTTY: false,
+        stdout: noop,
+        stderr: (line) => {
+          nonTtyErr.push(line);
+        },
+      }
+    );
+
+    expect(nonTtyRes.exitCode).toBe(1);
+    expect(nonTtyErr.join("\n")).toContain("WARNING:");
+    expect(nonTtyErr.join("\n")).toContain("--yes");
+
+    // TTY decline cancels cleanly without deleting.
+    let promptMessage = "";
+    let promptDefault: boolean | undefined;
+    const declineOut: string[] = [];
+    const declineErr: string[] = [];
+
+    const declineRes = await executeRunsDelete(
+      [],
+      { flow: "flow-20261224-100000-target" },
+      {
+        dbPath,
+        stdinIsTTY: true,
+        prompt: {
+          confirm: async (message, opts) => {
+            promptMessage = message;
+            promptDefault = opts?.default;
+
+            return await Promise.resolve(false);
+          },
+        },
+        stdout: (line) => {
+          declineOut.push(line);
+        },
+        stderr: (line) => {
+          declineErr.push(line);
+        },
+      }
+    );
+
+    expect(declineRes.exitCode).toBe(0);
+    expect(promptMessage).toBe("Delete 2 runs?");
+    expect(promptDefault).toBe(false);
+    expect(declineOut).toEqual(["Deletion cancelled."]);
+    expect(declineErr.join("\n")).toContain(flowRunAcmeId);
+    expect(declineErr.join("\n")).toContain(flowRunOtherId);
+    expect(declineErr.join("\n")).toContain("WARNING:");
+
+    // Confirmed deletion with --yes and --format json deletes both runs across repos.
+    const payloads: RunsStructuredOutput[] = [];
+    const deleteErr: string[] = [];
+
+    const deleteRes = await executeRunsDelete(
+      [],
+      { flow: "flow-20261224-100000-target", yes: true },
+      {
+        dbPath,
+        stdinIsTTY: false,
+        formatExplicit: true,
+        output: (data) => {
+          payloads.push(data);
+        },
+        stdout: noop,
+        stderr: (line) => {
+          deleteErr.push(line);
+        },
+      }
+    );
+
+    expect(deleteRes.exitCode).toBe(0);
+    expect(deleteErr.join("\n")).toContain("WARNING:");
+    expect(payloads).toEqual([
+      {
+        deletedIds: [flowRunOtherId, flowRunAcmeId],
+        deletedCount: 2,
+      },
+    ]);
+
+    const verifyStore = createRunStore({ dbPath });
+
+    try {
+      expect(verifyStore.getRun(flowRunAcmeId)).toBeNull();
+      expect(verifyStore.getRun(flowRunOtherId)).toBeNull();
+      expect(verifyStore.getRun(unrelatedRunId)).not.toBeNull();
+    } finally {
+      verifyStore.close();
+    }
+
+    // 0 matches on a populated DB exits 1 with exact message and leaves existing runs intact.
+    const noMatchErr: string[] = [];
+
+    const noMatchRes = await executeRunsDelete(
+      [],
+      { flow: "flow-20261224-999999-absent", yes: true },
+      {
+        dbPath,
+        stdout: noop,
+        stderr: (line) => {
+          noMatchErr.push(line);
+        },
+      }
+    );
+
+    expect(noMatchRes.exitCode).toBe(1);
+    expect(noMatchErr).toEqual([
+      'No runs found for flow "flow-20261224-999999-absent".',
+    ]);
+
+    // TTY confirm (true) deletes flow runs and emits plain-text summary.
+    const storeForConfirm = createRunStore({ dbPath });
+    let confirmFlowRunId: string;
+
+    try {
+      const confirmRun = storeForConfirm.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "isolated",
+        trigger: "flow",
+        flowId: "flow-20261224-140000-confirm",
+        startedAt: "2026-12-24T14:00:00.000Z",
+        issue: {
+          number: 40,
+          title: "Flow confirm run",
+          url: "https://github.com/Acme/Hopper/issues/40",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      storeForConfirm.completeRun(confirmRun.id, {
+        status: "succeeded",
+        finishedAt: "2026-12-24T14:01:00.000Z",
+        durationMs: 60_000,
+      });
+      confirmFlowRunId = confirmRun.id;
+    } finally {
+      storeForConfirm.close();
+    }
+
+    const confirmOut: string[] = [];
+
+    const confirmRes = await executeRunsDelete(
+      [],
+      { flow: "flow-20261224-140000-confirm" },
+      {
+        dbPath,
+        stdinIsTTY: true,
+        prompt: {
+          confirm: async () => await Promise.resolve(true),
+        },
+        stdout: (line) => {
+          confirmOut.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(confirmRes.exitCode).toBe(0);
+    expect(confirmOut).toEqual([`Deleted 1 run: ${confirmFlowRunId}`]);
   });
 });

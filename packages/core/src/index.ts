@@ -614,6 +614,7 @@ export {
   buildListRunsFilter,
   hasActiveRunsFilters,
   parseRunsListFlags,
+  pickRunsListFlags,
   resolveRunsEmptyState,
   resolveRunsScope,
 } from "./runs-query.ts";
@@ -638,14 +639,21 @@ export {
 
 export type { AnsiColorOptions, FormatRunShowOptions } from "./runs-format.ts";
 
-export { executeRunsDelete, executeRunsList, executeRunsShow } from "./runs.ts";
+export {
+  executeRunsDelete,
+  executeRunsList,
+  executeRunsShow,
+  parseRunsDeleteTarget,
+} from "./runs.ts";
 
 export type {
+  ParseRunsDeleteTargetResult,
   RunsCommandBaseOptions,
   RunsCommandResult,
   RunsDeleteFlagInput,
   RunsDeleteOptions,
   RunsDeleteOutputPayload,
+  RunsDeleteTarget,
   RunsListOptions,
   RunsPrompt,
   RunsShowOptions,

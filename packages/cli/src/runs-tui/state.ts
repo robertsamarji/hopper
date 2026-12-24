@@ -262,6 +262,10 @@ export const formatPreviewMetadataLine = (run: RunHeader): string => {
     parts.push(`parent=#${run.issue.parentNumber}`);
   }
 
+  if (run.flowId !== null) {
+    parts.push(`flow=${run.flowId}`);
+  }
+
   return parts.join(" · ");
 };
 

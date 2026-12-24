@@ -262,6 +262,18 @@ describe("preview formatting helpers", () => {
     expect(line).toContain("labels=none");
     expect(line).not.toContain("type=");
     expect(line).not.toContain("parent=");
+    expect(line).not.toContain("flow=");
+  });
+
+  test("appends flow=<flowId> to preview metadata line when run belongs to a Flow", () => {
+    const header = makeHeader("20261223-101500-abc123", {
+      trigger: "flow",
+      flowId: "flow-20261224-100000-abc123",
+    });
+
+    const line = formatPreviewMetadataLine(header);
+
+    expect(line).toEndWith(" · flow=flow-20261224-100000-abc123");
   });
 
   test("formats pipeline step strip with status glyphs and jump visit numbers", () => {

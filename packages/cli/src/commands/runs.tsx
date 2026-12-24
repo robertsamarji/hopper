@@ -5,6 +5,7 @@ import {
   createRunStore,
   executeRunsList,
   parseRunsListFlags,
+  pickRunsListFlags,
   resolveRunsScope,
   runsCommandOptions,
   runsDeleteCommand,
@@ -42,12 +43,14 @@ const baseInteractiveRunsCommand = defineCommand({
   }) => {
     if (positional.length > 0) {
       writeStderrLine(
-        `Unknown subcommand or argument "${positional[0]}". Expected "hopper runs [options]", "hopper runs show <run-id>", or "hopper runs delete <run-id...>".`
+        `Unknown subcommand or argument "${positional[0]}". Expected "hopper runs [options]", "hopper runs show <run-id>", or "hopper runs delete <run-id...> | --flow <flow-id>".`
       );
       process.exitCode = EXIT_FAILURE;
 
       return;
     }
+
+    const listFlags = pickRunsListFlags(flags);
 
     const canLaunchTui = shouldLaunchRunsTui({
       stdoutIsTTY: process.stdout.isTTY,
@@ -57,22 +60,12 @@ const baseInteractiveRunsCommand = defineCommand({
     });
 
     if (!canLaunchTui) {
-      const result = await executeRunsList(
-        {
-          all: flags.all,
-          repo: flags.repo,
-          status: flags.status,
-          issue: flags.issue,
-          pipeline: flags.pipeline,
-          limit: flags.limit,
-        },
-        {
-          cwd,
-          env,
-          formatExplicit,
-          output,
-        }
-      );
+      const result = await executeRunsList(listFlags, {
+        cwd,
+        env,
+        formatExplicit,
+        output,
+      });
 
       if (result.exitCode !== 0) {
         process.exitCode = result.exitCode;
@@ -81,14 +74,7 @@ const baseInteractiveRunsCommand = defineCommand({
       return;
     }
 
-    const parsedResult = parseRunsListFlags({
-      all: flags.all,
-      repo: flags.repo,
-      status: flags.status,
-      issue: flags.issue,
-      pipeline: flags.pipeline,
-      limit: flags.limit,
-    });
+    const parsedResult = parseRunsListFlags(listFlags);
 
     if (!parsedResult.ok) {
       writeStderrLine(parsedResult.message);

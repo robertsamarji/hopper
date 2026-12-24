@@ -394,6 +394,8 @@ export interface ListRunsFilter {
   status?: RunStatus;
   issueNumber?: number;
   pipelineName?: string;
+  flowId?: string;
+  trigger?: RunTrigger;
   limit?: number;
 }
 
@@ -1214,6 +1216,16 @@ export const createRunStore = (
     if (filter.pipelineName !== undefined) {
       conditions.push("pipeline_name = ?");
       params.push(filter.pipelineName);
+    }
+
+    if (filter.flowId !== undefined) {
+      conditions.push("flow_id = ?");
+      params.push(filter.flowId);
+    }
+
+    if (filter.trigger !== undefined) {
+      conditions.push("trigger = ?");
+      params.push(filter.trigger);
     }
 
     const whereClause =

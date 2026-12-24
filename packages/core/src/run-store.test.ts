@@ -95,6 +95,22 @@ const makeCreateRunInput = (
   ...overrides,
 });
 
+const makeFlowCreateRunInput = (
+  flowId: string,
+  overrides: Partial<
+    Omit<Extract<CreateRunInput, { trigger: "flow" }>, "trigger" | "flowId">
+  > = {}
+): CreateRunInput => ({
+  repo: "Acme/Hopper",
+  projectRoot: "/tmp/work/hopper",
+  pipelineName: "default",
+  conversation: "isolated",
+  trigger: "flow",
+  flowId,
+  issue: makeIssueSnapshot(),
+  ...overrides,
+});
+
 const makePromptStepInput = (
   overrides: Partial<UpsertRunStepInput> = {}
 ): UpsertRunStepInput => ({
@@ -406,6 +422,104 @@ describe("createRunStore", () => {
 
     expect(headersResult.found.map((r) => r.id)).toEqual([run1.id, run3.id]);
     expect(headersResult.missingIds).toEqual(["missing-1"]);
+  });
+
+  it("filters listRuns by flowId and trigger while preserving started_at DESC, id DESC order", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    let currentTime = new Date("2026-05-01T10:00:00.000Z");
+    let seq = 0;
+
+    const ids = [
+      "20260501-100000-000001",
+      "20260501-100000-000002",
+      "20260501-110000-000003",
+      "20260501-120000-000004",
+    ];
+
+    using store = createRunStore({
+      dbPath,
+      now: () => currentTime,
+      generateRunId: () => {
+        const next = ids[seq] ?? "20260501-999999-ffffff";
+        seq += 1;
+
+        return next;
+      },
+    });
+
+    const issueRun = store.createRun(
+      makeCreateRunInput({
+        repo: "Acme/Hopper",
+        trigger: "issue",
+        issue: makeIssueSnapshot({ number: 1 }),
+      })
+    );
+
+    const flowARun1 = store.createRun(
+      makeFlowCreateRunInput("flow-20260501-100000-aaaaaa", {
+        repo: "Acme/Hopper",
+        issue: makeIssueSnapshot({ number: 2 }),
+      })
+    );
+
+    currentTime = new Date("2026-05-01T11:00:00.000Z");
+
+    const flowARun2 = store.createRun(
+      makeFlowCreateRunInput("flow-20260501-100000-aaaaaa", {
+        repo: "Other/Repo",
+        issue: makeIssueSnapshot({ number: 3 }),
+      })
+    );
+
+    currentTime = new Date("2026-05-01T12:00:00.000Z");
+
+    const flowBRun = store.createRun(
+      makeFlowCreateRunInput("flow-20260501-120000-bbbbbb", {
+        repo: "Acme/Hopper",
+        issue: makeIssueSnapshot({ number: 4 }),
+      })
+    );
+
+    expect(
+      store.listRuns({ flowId: "flow-20260501-100000-aaaaaa" }).map((r) => r.id)
+    ).toEqual([flowARun2.id, flowARun1.id]);
+
+    expect(
+      store
+        .listRuns({
+          flowId: "flow-20260501-100000-aaaaaa",
+          repo: "acme/hopper",
+        })
+        .map((r) => r.id)
+    ).toEqual([flowARun1.id]);
+
+    expect(store.listRuns({ trigger: "issue" }).map((r) => r.id)).toEqual([
+      issueRun.id,
+    ]);
+
+    expect(store.listRuns({ trigger: "flow" }).map((r) => r.id)).toEqual([
+      flowBRun.id,
+      flowARun2.id,
+      flowARun1.id,
+    ]);
+
+    expect(
+      store
+        .listRuns({
+          flowId: "flow-20260501-100000-aaaaaa",
+          trigger: "flow",
+        })
+        .map((r) => r.id)
+    ).toEqual([flowARun2.id, flowARun1.id]);
+
+    expect(
+      store.listRuns({
+        flowId: "flow-20260501-100000-aaaaaa",
+        trigger: "issue",
+      })
+    ).toEqual([]);
   });
 
   it("deletes runs atomically with cascading run_steps and never performs partial deletes", async () => {

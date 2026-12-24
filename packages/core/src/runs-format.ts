@@ -22,6 +22,7 @@ const LINE_SPLIT_PATTERN = /\r?\n/u;
 const RUNS_TABLE_HEADERS = [
   "STATUS",
   "RUN ID",
+  "FLOW",
   "REPO",
   "ISSUE",
   "PIPELINE",
@@ -85,6 +86,7 @@ const colorizeStatus = (status: RunStatus, useColor: boolean): string => {
 const buildRunsTableRow = (run: RunHeader): readonly string[] => [
   run.status,
   run.id,
+  run.flowId ?? "-",
   run.repo,
   `#${run.issue.number}`,
   run.pipelineName,

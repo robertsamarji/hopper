@@ -355,8 +355,36 @@ export const formatActiveFiltersSummary = (
     parts.push(`pipeline=${query.pipelineName}`);
   }
 
+  if (query.flowId !== null) {
+    parts.push(`flow=${query.flowId}`);
+  }
+
+  if (query.trigger !== null) {
+    parts.push(`trigger=${query.trigger}`);
+  }
+
   if (query.limit !== null) {
     parts.push(`limit=${query.limit}`);
+  }
+
+  return parts.join(" · ");
+};
+
+export const formatDetailHeaderMetaLine = (run: RunHeader): string => {
+  const convLabel =
+    run.sharedConversationId === null
+      ? run.conversation
+      : `${run.conversation} (${run.sharedConversationId})`;
+
+  const parts = [
+    `pipeline: ${run.pipelineName}`,
+    `conv: ${convLabel}`,
+    `duration: ${formatRunDuration(run.durationMs)}`,
+    `started: ${run.startedAt}`,
+  ];
+
+  if (run.flowId !== null) {
+    parts.push(`flow: ${run.flowId}`);
   }
 
   return parts.join(" · ");

@@ -4,7 +4,7 @@ import type { ReactNode, RefObject } from "react";
 
 import type { DetailDisplayLine } from "./accordion.ts";
 import {
-  formatRunDuration,
+  formatDetailHeaderMetaLine,
   PALETTE,
   statusColor,
   statusGlyph,
@@ -29,11 +29,6 @@ export const RunDetailView = ({
   scrollRef,
 }: RunDetailViewProps): ReactNode => {
   const headerWidth = Math.max(24, width - 4);
-
-  const convLabel =
-    run.sharedConversationId === null
-      ? run.conversation
-      : `${run.conversation} (${run.sharedConversationId})`;
 
   const stepFailureLabel =
     run.failure !== null && run.failure.stepName !== null
@@ -67,10 +62,7 @@ export const RunDetailView = ({
           fg={statusColor(run.status)}
         />
         <text
-          content={truncateLine(
-            `pipeline: ${run.pipelineName} · conv: ${convLabel} · duration: ${formatRunDuration(run.durationMs)} · started: ${run.startedAt}`,
-            headerWidth
-          )}
+          content={truncateLine(formatDetailHeaderMetaLine(run), headerWidth)}
           fg={PALETTE.textMuted}
         />
         {run.failure === null ? null : (

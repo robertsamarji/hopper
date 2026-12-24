@@ -60,7 +60,7 @@ describe("shouldUseAnsiColor", () => {
 });
 
 describe("formatRunsTable", () => {
-  test("emits an uncolored aligned 8-column table with exact headers", () => {
+  test("emits an uncolored aligned 9-column table collapsing FLOW width for issue-only runs", () => {
     const run1 = makeRunHeader();
 
     const run2 = makeRunHeader({
@@ -90,14 +90,20 @@ describe("formatRunsTable", () => {
 
     const header = lines[0] ?? "";
     expect(header).toMatch(
-      /^STATUS\s+RUN ID\s+REPO\s+ISSUE\s+PIPELINE\s+DURATION\s+STARTED\s+TITLE$/u
+      /^STATUS\s+RUN ID\s+FLOW\s+REPO\s+ISSUE\s+PIPELINE\s+DURATION\s+STARTED\s+TITLE$/u
     );
+
+    // When all runs have flowId === null, FLOW column collapses to header width (4 chars) + 2-space gap.
+    const flowIdx = header.indexOf("FLOW");
+    const repoIdx = header.indexOf("REPO");
+    expect(repoIdx - flowIdx).toBe("FLOW  ".length);
 
     const expectedStarted1 = formatLocalTimestamp(run1.startedAt);
     const expectedStarted2 = formatLocalTimestamp(run2.startedAt);
 
     expect(lines[1]).toContain("succeeded");
     expect(lines[1]).toContain("20261223-101500-abc123");
+    expect(lines[1]?.slice(flowIdx, repoIdx)).toBe("-     ");
     expect(lines[1]).toContain("Acme/Hopper");
     expect(lines[1]).toContain("#42");
     expect(lines[1]).toContain("implement");
@@ -106,6 +112,7 @@ describe("formatRunsTable", () => {
     expect(lines[1]).toEndWith("Add runs CLI");
 
     expect(lines[2]).toContain("running");
+    expect(lines[2]?.slice(flowIdx, repoIdx)).toBe("-     ");
     expect(lines[2]).toContain("Org/Other-Repo");
     expect(lines[2]).toContain("#7");
     expect(lines[2]).toContain("-");
@@ -119,6 +126,33 @@ describe("formatRunsTable", () => {
     expect(lines[0]?.indexOf("TITLE")).toBe(
       lines[2]?.indexOf("Fix flaky test")
     );
+  });
+
+  test("renders flowId in FLOW column for Flow runs and - for issue runs", () => {
+    const flowRun = makeRunHeader({
+      id: "20261223-101500-abc123",
+      trigger: "flow",
+      flowId: "flow-20261223-101500-ff00aa",
+    });
+
+    const issueRun = makeRunHeader({
+      id: "20261223-090000-def456",
+      trigger: "issue",
+      flowId: null,
+    });
+
+    const table = formatRunsTable([flowRun, issueRun]);
+    const lines = table.split("\n");
+    const header = lines[0] ?? "";
+    const flowIdx = header.indexOf("FLOW");
+    const repoIdx = header.indexOf("REPO");
+
+    expect(lines[1]?.slice(flowIdx, repoIdx).trim()).toBe(
+      "flow-20261223-101500-ff00aa"
+    );
+    expect(lines[2]?.slice(flowIdx, repoIdx).trim()).toBe("-");
+    expect(lines[0]?.indexOf("REPO")).toBe(lines[1]?.indexOf("Acme/Hopper"));
+    expect(lines[0]?.indexOf("REPO")).toBe(lines[2]?.indexOf("Acme/Hopper"));
   });
 });
 

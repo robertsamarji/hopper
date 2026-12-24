@@ -1,7 +1,7 @@
 import { detectGitHubOriginRepo } from "./github-validation.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
-import { RunStatusSchema } from "./run-store.ts";
-import type { ListRunsFilter, RunStatus } from "./run-store.ts";
+import { RunStatusSchema, RunTriggerSchema } from "./run-store.ts";
+import type { ListRunsFilter, RunStatus, RunTrigger } from "./run-store.ts";
 
 const REPO_SLUG_PATTERN = /^(?<owner>[^/\s]+)\/(?<repo>[^/\s]+)$/u;
 const ISSUE_FLAG_PATTERN = /^#?(?<number>[1-9]\d*)$/u;
@@ -13,8 +13,23 @@ export interface RunsListFlagInput {
   status?: string;
   issue?: string;
   pipeline?: string;
+  flow?: string;
+  trigger?: string;
   limit?: number | string;
 }
+
+export const pickRunsListFlags = (
+  flags: RunsListFlagInput
+): RunsListFlagInput => ({
+  all: flags.all,
+  repo: flags.repo,
+  status: flags.status,
+  issue: flags.issue,
+  pipeline: flags.pipeline,
+  flow: flags.flow,
+  trigger: flags.trigger,
+  limit: flags.limit,
+});
 
 export type RunsScopeInput =
   | { mode: "default" }
@@ -26,6 +41,8 @@ export interface ParsedRunsListQuery {
   status: RunStatus | null;
   issueNumber: number | null;
   pipelineName: string | null;
+  flowId: string | null;
+  trigger: RunTrigger | null;
   limit: number | null;
 }
 
@@ -190,6 +207,36 @@ const parsePipelineFlag = (
   return { ok: true, pipelineName: trimmed };
 };
 
+export const parseFlowFlag = (
+  raw: string
+): { ok: true; flowId: string } | { ok: false; message: string } => {
+  const trimmed = raw.trim();
+
+  if (trimmed.length === 0) {
+    return {
+      ok: false,
+      message: "Invalid --flow value: flow ID must not be empty.",
+    };
+  }
+
+  return { ok: true, flowId: trimmed };
+};
+
+const parseTriggerFlag = (
+  raw: string
+): { ok: true; trigger: RunTrigger } | { ok: false; message: string } => {
+  const parsed = RunTriggerSchema.safeParse(raw.trim());
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: `Invalid --trigger value "${raw}". Expected one of: issue, flow.`,
+    };
+  }
+
+  return { ok: true, trigger: parsed.data };
+};
+
 const parseLimitFlag = (
   raw: number | string
 ): { ok: true; limit: number } | { ok: false; message: string } => {
@@ -250,6 +297,37 @@ export const parseRunsListFlags = (
     ({ pipelineName } = pipelineResult);
   }
 
+  let flowId: string | null = null;
+
+  if (flags.flow !== undefined) {
+    const flowResult = parseFlowFlag(flags.flow);
+
+    if (!flowResult.ok) {
+      return flowResult;
+    }
+
+    ({ flowId } = flowResult);
+  }
+
+  let trigger: RunTrigger | null = null;
+
+  if (flags.trigger !== undefined) {
+    const triggerResult = parseTriggerFlag(flags.trigger);
+
+    if (!triggerResult.ok) {
+      return triggerResult;
+    }
+
+    ({ trigger } = triggerResult);
+  }
+
+  if (flowId !== null && trigger === "issue") {
+    return {
+      ok: false,
+      message: "Flags --flow and --trigger issue cannot be used together.",
+    };
+  }
+
   let limit: number | null = null;
 
   if (flags.limit !== undefined) {
@@ -269,6 +347,8 @@ export const parseRunsListFlags = (
       status,
       issueNumber,
       pipelineName,
+      flowId,
+      trigger,
       limit,
     },
   };
@@ -333,6 +413,14 @@ export const buildListRunsFilter = (
     filter.pipelineName = query.pipelineName;
   }
 
+  if (query.flowId !== null) {
+    filter.flowId = query.flowId;
+  }
+
+  if (query.trigger !== null) {
+    filter.trigger = query.trigger;
+  }
+
   if (query.limit !== null) {
     filter.limit = query.limit;
   }
@@ -344,7 +432,9 @@ export const hasActiveRunsFilters = (query: ParsedRunsListQuery): boolean =>
   query.scope.mode === "repo" ||
   query.status !== null ||
   query.issueNumber !== null ||
-  query.pipelineName !== null;
+  query.pipelineName !== null ||
+  query.flowId !== null ||
+  query.trigger !== null;
 
 export const resolveRunsEmptyState = (
   input: ResolveRunsEmptyStateInput
