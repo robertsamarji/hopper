@@ -42,11 +42,16 @@ export interface IssueCompletionFooterMeta {
   isDegraded: boolean;
 }
 
+export type IssueProgressMode =
+  | { kind: "issue" }
+  | { kind: "flow"; index: number; total: number };
+
 export interface CreateIssueProgressRendererOptions {
   stdout: (line: string) => void;
   isTTY: boolean;
   spinner?: IssueSpinnerFactory;
   redactor?: SecretRedactor;
+  mode?: IssueProgressMode;
 }
 
 export interface IssueProgressRenderer {
@@ -149,6 +154,98 @@ export const formatFlowFilterWarningReasons = (
   }
 
   return reasons;
+};
+
+const formatSingleCompactFlowFilterReason = (
+  reason: FlowFilterExclusionReason
+): string => {
+  switch (reason.kind) {
+    case "missing-required-labels": {
+      if (reason.mode === "match-all") {
+        const noun = reason.missingOrExpected.length === 1 ? "label" : "labels";
+
+        return `missing required ${noun}: ${reason.missingOrExpected.join(", ")}`;
+      }
+
+      return `missing required label (${reason.missingOrExpected.join(", ")})`;
+    }
+
+    case "excluded-label": {
+      const noun = reason.matchedLabels.length === 1 ? "label" : "labels";
+
+      return `excluded ${noun}: ${reason.matchedLabels.join(", ")}`;
+    }
+
+    case "parent-issue": {
+      const noun = reason.subIssueCount === 1 ? "sub-issue" : "sub-issues";
+
+      return `parent issue (${reason.subIssueCount} ${noun})`;
+    }
+
+    case "blocked-issue": {
+      const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
+
+      return `blocked by ${reason.openBlockerCount} open ${noun}`;
+    }
+
+    case "excluded-issue-type": {
+      return `excluded Issue Type: ${reason.issueType}`;
+    }
+
+    default: {
+      return "excluded by Flow Filter";
+    }
+  }
+};
+
+export const formatFlowFilterDriftReasons = (
+  issueState: string,
+  evaluation: FlowFilterEvaluation
+): string[] => {
+  const reasons: string[] = [];
+
+  if (issueState.toUpperCase() === "CLOSED") {
+    reasons.push("closed");
+  }
+
+  if (!evaluation.eligible) {
+    for (const reason of evaluation.reasons) {
+      reasons.push(formatSingleCompactFlowFilterReason(reason));
+    }
+  }
+
+  return reasons;
+};
+
+export const formatFlowFilterBreakdownLabel = (
+  kind: FlowFilterExclusionReason["kind"],
+  count: number
+): string => {
+  switch (kind) {
+    case "missing-required-labels": {
+      return "missing required labels";
+    }
+
+    case "excluded-label": {
+      return count === 1 ? "excluded label" : "excluded labels";
+    }
+
+    case "parent-issue": {
+      return count === 1 ? "parent issue" : "parent issues";
+    }
+
+    case "blocked-issue": {
+      return "blocked";
+    }
+
+    case "excluded-issue-type": {
+      return count === 1 ? "excluded Issue Type" : "excluded Issue Types";
+    }
+
+    default: {
+      return "excluded";
+    }
+  }
 };
 
 export const formatFailureExcerpt = (
@@ -335,6 +432,7 @@ export const createIssueProgressRenderer = (
   options: CreateIssueProgressRendererOptions
 ): IssueProgressRenderer => {
   const { stdout, isTTY, spinner: spinnerFactory, redactor } = options;
+  const mode: IssueProgressMode = options.mode ?? { kind: "issue" };
   const stepsBySequence = new Map<number, ActiveStepMeta>();
 
   let activeSpinner: IssueSpinner | null = null;
@@ -365,7 +463,10 @@ export const createIssueProgressRenderer = (
   };
 
   const printStartHeader = (header: IssueStartHeader): void => {
-    stdout(`Issue #${header.issueNumber}: ${header.issueTitle}`);
+    const issuePrefix =
+      mode.kind === "flow" ? `[${mode.index}/${mode.total}] ` : "";
+
+    stdout(`${issuePrefix}Issue #${header.issueNumber}: ${header.issueTitle}`);
     stdout(header.issueUrl);
 
     if (header.parentNumber !== null) {
@@ -377,7 +478,9 @@ export const createIssueProgressRenderer = (
       stdout(`Parent: #${header.parentNumber}${parentSuffix}`);
     }
 
-    stdout(`Pipeline: ${header.pipelineName} (${header.conversation})`);
+    if (mode.kind === "issue") {
+      stdout(`Pipeline: ${header.pipelineName} (${header.conversation})`);
+    }
 
     if (header.runId === null) {
       stdout("Run: unavailable (Run Store degraded)");
@@ -617,6 +720,34 @@ export const createIssueProgressRenderer = (
       for (const line of excerptLines) {
         stdout(`  | ${line}`);
       }
+    }
+
+    if (mode.kind === "flow") {
+      const duration = formatDurationMs(meta.totalDurationMs);
+      const runIdSuffix = meta.runId === null ? "" : ` [${meta.runId}]`;
+
+      stdout("");
+
+      if (result.ok) {
+        stdout(`✓ Run succeeded (${duration})${runIdSuffix}`);
+
+        return;
+      }
+
+      if (result.kind === "interrupted") {
+        stdout(`⊘ Run interrupted (${duration})${runIdSuffix}`);
+
+        return;
+      }
+
+      const stepLocation =
+        "stepName" in result && result.stepName !== null
+          ? ` at ${result.stepName}`
+          : "";
+
+      stdout(`✗ Run failed${stepLocation} (${duration})${runIdSuffix}`);
+
+      return;
     }
 
     let finalStatus: "succeeded" | "failed" | "interrupted" = "succeeded";

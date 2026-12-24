@@ -14,6 +14,7 @@ import path from "node:path";
 
 import {
   createRunStore,
+  generateFlowId,
   resolveRunStorePath,
   RunStoreError,
 } from "./run-store.ts";
@@ -561,5 +562,24 @@ describe("createRunStore", () => {
     } finally {
       await chmod(lockedDir, 0o755);
     }
+  });
+});
+
+describe("generateFlowId", () => {
+  it("formats UTC timestamp and 6-char hex suffix with flow- prefix", () => {
+    const fixedDate = new Date("2026-05-09T07:08:09.000Z");
+    const flowId = generateFlowId(fixedDate);
+
+    expect(flowId).toMatch(/^flow-20260509-070809-[0-9a-f]{6}$/u);
+  });
+
+  it("generates distinct Flow IDs across calls with the same timestamp", () => {
+    const fixedDate = new Date("2026-05-09T07:08:09.000Z");
+
+    const generated = new Set(
+      Array.from({ length: 32 }, () => generateFlowId(fixedDate))
+    );
+
+    expect(generated.size).toBeGreaterThan(1);
   });
 });
