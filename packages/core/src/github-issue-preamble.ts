@@ -27,6 +27,9 @@ const ISSUE_DETAIL_FIELDS = `
   subIssuesSummary {
     total
   }
+  issueDependenciesSummary {
+    blockedBy
+  }
   labels(first: 100) {
     nodes {
       name
@@ -123,6 +126,9 @@ const IssueDetailsNodeSchema = z.object({
   subIssuesSummary: z.object({
     total: z.number().int().min(0),
   }),
+  issueDependenciesSummary: z.object({
+    blockedBy: z.number().int().min(0),
+  }),
   labels: LabelsConnectionSchema.nullable(),
   body: z.string(),
   comments: CommentsConnectionSchema.nullable(),
@@ -195,6 +201,9 @@ export interface GitHubIssueDetails {
   issueType: string | null;
   subIssuesSummary: {
     total: number;
+  };
+  issueDependenciesSummary: {
+    blockedBy: number;
   };
   labels: string[];
   body: string;
@@ -378,6 +387,9 @@ const normalizeIssueDetails = async (
       issueType: node.issueType?.name ?? null,
       subIssuesSummary: {
         total: node.subIssuesSummary.total,
+      },
+      issueDependenciesSummary: {
+        blockedBy: node.issueDependenciesSummary.blockedBy,
       },
       labels,
       body: node.body,

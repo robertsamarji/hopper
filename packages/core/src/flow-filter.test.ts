@@ -8,6 +8,7 @@ const createBaseFilter = (overrides: Partial<FlowFilter> = {}): FlowFilter => ({
   includeLabels: { mode: "all" },
   excludeLabels: { mode: "none" },
   skipParentIssues: false,
+  skipBlockedIssues: false,
   excludeIssueTypes: { mode: "none" },
   ...overrides,
 });
@@ -18,6 +19,7 @@ const createBaseIssue = (
   labels: [],
   issueType: null,
   subIssuesSummary: { total: 0 },
+  issueDependenciesSummary: { blockedBy: 0 },
   ...overrides,
 });
 
@@ -172,7 +174,50 @@ describe("evaluateFlowFilter", () => {
     ).toEqual({ eligible: true });
   });
 
-  test("aggregates every applicable exclusion reason across all four rules", () => {
+  test("skipBlockedIssues excludes issues with issueDependenciesSummary.blockedBy > 0", () => {
+    const skipFilter = createBaseFilter({ skipBlockedIssues: true });
+    const allowFilter = createBaseFilter({ skipBlockedIssues: false });
+
+    // 0 open blockers remains eligible
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ issueDependenciesSummary: { blockedBy: 0 } }),
+        skipFilter
+      )
+    ).toEqual({ eligible: true });
+
+    // 1 open blocker is excluded
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ issueDependenciesSummary: { blockedBy: 1 } }),
+        skipFilter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [{ kind: "blocked-issue", openBlockerCount: 1 }],
+    });
+
+    // >1 open blockers is excluded with exact count
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ issueDependenciesSummary: { blockedBy: 4 } }),
+        skipFilter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [{ kind: "blocked-issue", openBlockerCount: 4 }],
+    });
+
+    // skipBlockedIssues: false allows blocked issues
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ issueDependenciesSummary: { blockedBy: 2 } }),
+        allowFilter
+      )
+    ).toEqual({ eligible: true });
+  });
+
+  test("aggregates every applicable exclusion reason across all five rules", () => {
     const filter: FlowFilter = {
       includeLabels: {
         mode: "match-all",
@@ -180,6 +225,7 @@ describe("evaluateFlowFilter", () => {
       },
       excludeLabels: { mode: "any", labels: ["wontfix"] },
       skipParentIssues: true,
+      skipBlockedIssues: true,
       excludeIssueTypes: { mode: "any", types: ["Epic"] },
     };
 
@@ -189,6 +235,7 @@ describe("evaluateFlowFilter", () => {
           labels: ["hopper", "WontFix"],
           issueType: "EPIC",
           subIssuesSummary: { total: 1 },
+          issueDependenciesSummary: { blockedBy: 2 },
         }),
         filter
       )
@@ -207,6 +254,10 @@ describe("evaluateFlowFilter", () => {
         {
           kind: "parent-issue",
           subIssueCount: 1,
+        },
+        {
+          kind: "blocked-issue",
+          openBlockerCount: 2,
         },
         {
           kind: "excluded-issue-type",

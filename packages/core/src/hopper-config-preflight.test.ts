@@ -56,6 +56,7 @@ const makeValidConfig = (): HopperConfig => ({
     includeLabels: { mode: "all" },
     excludeLabels: { mode: "none" },
     skipParentIssues: false,
+    skipBlockedIssues: false,
     excludeIssueTypes: { mode: "none" },
   },
   pipelines: {
@@ -172,6 +173,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
+        skipBlockedIssues: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -295,6 +297,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
+        skipBlockedIssues: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -369,6 +372,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
+        skipBlockedIssues: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -427,6 +431,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
+        skipBlockedIssues: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -806,6 +811,7 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
+        skipBlockedIssues: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {

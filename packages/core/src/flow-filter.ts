@@ -6,6 +6,9 @@ export interface FlowFilterIssueInput {
   subIssuesSummary: {
     readonly total: number;
   };
+  issueDependenciesSummary: {
+    readonly blockedBy: number;
+  };
 }
 
 export interface OpenRepositoryIssue extends FlowFilterIssueInput {
@@ -15,6 +18,9 @@ export interface OpenRepositoryIssue extends FlowFilterIssueInput {
   labels: string[];
   subIssuesSummary: {
     total: number;
+  };
+  issueDependenciesSummary: {
+    blockedBy: number;
   };
 }
 
@@ -31,6 +37,10 @@ export type FlowFilterExclusionReason =
   | {
       kind: "parent-issue";
       subIssueCount: number;
+    }
+  | {
+      kind: "blocked-issue";
+      openBlockerCount: number;
     }
   | {
       kind: "excluded-issue-type";
@@ -125,6 +135,20 @@ const evaluateSkipParentIssues = (
   };
 };
 
+const evaluateSkipBlockedIssues = (
+  blockedByCount: number,
+  skipBlockedIssues: boolean
+): FlowFilterExclusionReason | null => {
+  if (!skipBlockedIssues || blockedByCount <= 0) {
+    return null;
+  }
+
+  return {
+    kind: "blocked-issue",
+    openBlockerCount: blockedByCount,
+  };
+};
+
 const evaluateExcludeIssueTypes = (
   issueType: string | null,
   excludeIssueTypes: FlowFilter["excludeIssueTypes"]
@@ -182,6 +206,15 @@ export const evaluateFlowFilter = (
 
   if (parentReason !== null) {
     reasons.push(parentReason);
+  }
+
+  const blockedReason = evaluateSkipBlockedIssues(
+    issue.issueDependenciesSummary.blockedBy,
+    filter.skipBlockedIssues
+  );
+
+  if (blockedReason !== null) {
+    reasons.push(blockedReason);
   }
 
   const issueTypeReason = evaluateExcludeIssueTypes(

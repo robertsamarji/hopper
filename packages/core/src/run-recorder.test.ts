@@ -47,6 +47,7 @@ const makeIssueContext = (): GitHubIssueContext => ({
     state: "OPEN",
     issueType: "Task",
     subIssuesSummary: { total: 0 },
+    issueDependenciesSummary: { blockedBy: 0 },
     labels: ["ready-for-agent"],
     body: "Very long issue body that must NOT be persisted in the snapshot",
     comments: [
@@ -64,6 +65,7 @@ const makeIssueContext = (): GitHubIssueContext => ({
     state: "OPEN",
     issueType: "Feature",
     subIssuesSummary: { total: 6 },
+    issueDependenciesSummary: { blockedBy: 0 },
     labels: [],
     body: "Parent body",
     comments: [],
