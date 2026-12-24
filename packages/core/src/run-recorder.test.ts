@@ -633,6 +633,40 @@ describe("createRunRecorder", () => {
     expect(recorder.runId).toBeNull();
     expect(recorder.isDegraded()).toBe(true);
     expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
+      "Run Store persistence disabled for this Run"
+    );
+    expect(warnings[0]).toContain(dbPath);
+  });
+
+  it("adapts degradation warning wording for flow-triggered Runs", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    await writeFile(dbPath, "corrupt-bytes", "utf-8");
+
+    using store = createRunStore({ dbPath });
+    const warnings: string[] = [];
+
+    const recorder = createRunRecorder({
+      store,
+      repo: "Acme/Hopper",
+      projectRoot: "/tmp/hopper",
+      pipelineName: "default",
+      conversation: "isolated",
+      trigger: "flow",
+      flowId: "flow-20260509-070809-a1b2c3",
+      issueContext: makeIssueContext(),
+      onWarning: (message) => {
+        warnings.push(message);
+      },
+    });
+
+    expect(recorder.runId).toBeNull();
+    expect(recorder.isDegraded()).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
+      "Run Store persistence disabled for this Flow (corrupt-database):"
+    );
     expect(warnings[0]).toContain(dbPath);
   });
 

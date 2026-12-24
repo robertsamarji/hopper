@@ -4,6 +4,8 @@ import {
   createIssueProgressRenderer,
   formatDurationMs,
   formatFailureExcerpt,
+  formatFlowFilterBreakdownLabel,
+  formatFlowFilterDriftReasons,
   formatFlowFilterWarningReasons,
 } from "./issue-progress.ts";
 import type { IssueSpinner, IssueSpinnerFactory } from "./issue-progress.ts";
@@ -523,5 +525,243 @@ describe("createIssueProgressRenderer", () => {
     const agyOutput = agyLines.join("\n");
     expect(agyOutput).toContain("MODEL_CAPACITY_EXHAUSTED");
     expect(agyOutput).not.toContain("verbose debug noise on stderr");
+  });
+
+  it("renders flow mode start header with [i/n] prefix and without Pipeline line", () => {
+    const lines: string[] = [];
+
+    const renderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        lines.push(line);
+      },
+      isTTY: false,
+      mode: { kind: "flow", index: 2, total: 5 },
+    });
+
+    renderer.printStartHeader({
+      issueNumber: 42,
+      issueTitle: "Add live progress renderer",
+      issueUrl: "https://github.com/acme/hopper/issues/42",
+      parentNumber: 10,
+      parentTitle: "Parent epic",
+      pipelineName: "default",
+      conversation: "shared",
+      runId: "20260501-120000-abcdef",
+    });
+
+    expect(lines).toEqual([
+      "[2/5] Issue #42: Add live progress renderer",
+      "https://github.com/acme/hopper/issues/42",
+      "Parent: #10: Parent epic",
+      "Run: 20260501-120000-abcdef",
+      "",
+    ]);
+  });
+
+  it("renders concise flow mode completion footers for succeeded, failed, and interrupted runs", () => {
+    const redactor = createSecretRedactor({
+      literals: ["ghp_secret_1234567890"],
+    });
+
+    // 1. Succeeded with runId
+    const okLines: string[] = [];
+
+    const okRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        okLines.push(line);
+      },
+      isTTY: false,
+      mode: { kind: "flow", index: 1, total: 3 },
+    });
+
+    okRenderer.printCompletionFooter(
+      {
+        ok: true,
+        conversation: "isolated",
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        steps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 1250, runId: "run-ok-1", isDegraded: false }
+    );
+
+    expect(okLines).toEqual(["", "✓ Run succeeded (1.3s) [run-ok-1]"]);
+
+    // 2. Succeeded with null runId and degraded Run Store (no Note: or Inspect with:)
+    const degradedLines: string[] = [];
+
+    const degradedRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        degradedLines.push(line);
+      },
+      isTTY: false,
+      mode: { kind: "flow", index: 2, total: 3 },
+    });
+
+    degradedRenderer.printCompletionFooter(
+      {
+        ok: true,
+        conversation: "isolated",
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        steps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 400, runId: null, isDegraded: true }
+    );
+
+    expect(degradedLines).toEqual(["", "✓ Run succeeded (400ms)"]);
+
+    // 3. Failed with stepName, redacted failure + excerpt, and concise line
+    const failLines: string[] = [];
+
+    const failRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        failLines.push(line);
+      },
+      isTTY: false,
+      redactor,
+      mode: { kind: "flow", index: 2, total: 3 },
+    });
+
+    failRenderer.printCompletionFooter(
+      {
+        ok: false,
+        kind: "command-step-stopped",
+        stepName: "check",
+        branch: "onFail",
+        attempts: 1,
+        commandResult: {
+          ok: false,
+          status: "failed",
+          command: "bun test",
+          exitCode: 1,
+          signal: null,
+          stdout: "",
+          stderr: "token=ghp_secret_1234567890\nAssertion failed",
+        },
+        message: "Failed using ghp_secret_1234567890",
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 500, runId: "run-fail-2", isDegraded: false }
+    );
+
+    const failOutput = failLines.join("\n");
+    expect(failOutput).not.toContain("ghp_secret_1234567890");
+    expect(failOutput).not.toContain("Status:");
+    expect(failOutput).not.toContain("Inspect with:");
+    expect(failOutput).not.toContain("Note:");
+    expect(failLines).toEqual([
+      "",
+      "Failure: Failed using [REDACTED]",
+      "  | token=[REDACTED]",
+      "  | Assertion failed",
+      "",
+      "✗ Run failed at check (500ms) [run-fail-2]",
+    ]);
+
+    // 4. Interrupted
+    const intLines: string[] = [];
+
+    const intRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        intLines.push(line);
+      },
+      isTTY: false,
+      mode: { kind: "flow", index: 3, total: 3 },
+    });
+
+    intRenderer.printCompletionFooter(
+      {
+        ok: false,
+        kind: "interrupted",
+        stepName: "plan",
+        message: "Interrupted",
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 2000, runId: "run-int-3", isDegraded: false }
+    );
+
+    expect(intLines).toEqual(["", "⊘ Run interrupted (2.0s) [run-int-3]"]);
+  });
+});
+
+describe("FlowFilterExclusionReason UI formatters", () => {
+  it("formats compact inline drift reasons for hopper flow", () => {
+    const reasons = formatFlowFilterDriftReasons("CLOSED", {
+      eligible: false,
+      reasons: [
+        {
+          kind: "missing-required-labels",
+          mode: "match-all",
+          missingOrExpected: ["ready", "backend"],
+        },
+        {
+          kind: "missing-required-labels",
+          mode: "match-any",
+          missingOrExpected: ["bug", "enhancement"],
+        },
+        {
+          kind: "excluded-label",
+          matchedLabels: ["blocked"],
+        },
+        {
+          kind: "parent-issue",
+          subIssueCount: 1,
+        },
+        {
+          kind: "blocked-issue",
+          openBlockerCount: 3,
+        },
+        {
+          kind: "excluded-issue-type",
+          issueType: "Epic",
+        },
+      ],
+    });
+
+    expect(reasons).toEqual([
+      "closed",
+      "missing required labels: ready, backend",
+      "missing required label (bug, enhancement)",
+      "excluded label: blocked",
+      "parent issue (1 sub-issue)",
+      "blocked by 3 open issues",
+      "excluded Issue Type: Epic",
+    ]);
+  });
+
+  it("formats pluralized --dry-run breakdown labels for every exclusion kind", () => {
+    expect(formatFlowFilterBreakdownLabel("missing-required-labels", 1)).toBe(
+      "missing required labels"
+    );
+    expect(formatFlowFilterBreakdownLabel("missing-required-labels", 3)).toBe(
+      "missing required labels"
+    );
+    expect(formatFlowFilterBreakdownLabel("excluded-label", 1)).toBe(
+      "excluded label"
+    );
+    expect(formatFlowFilterBreakdownLabel("excluded-label", 2)).toBe(
+      "excluded labels"
+    );
+    expect(formatFlowFilterBreakdownLabel("parent-issue", 1)).toBe(
+      "parent issue"
+    );
+    expect(formatFlowFilterBreakdownLabel("parent-issue", 2)).toBe(
+      "parent issues"
+    );
+    expect(formatFlowFilterBreakdownLabel("blocked-issue", 1)).toBe("blocked");
+    expect(formatFlowFilterBreakdownLabel("blocked-issue", 4)).toBe("blocked");
+    expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 1)).toBe(
+      "excluded Issue Type"
+    );
+    expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 2)).toBe(
+      "excluded Issue Types"
+    );
   });
 });

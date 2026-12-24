@@ -455,6 +455,7 @@ export type {
 export {
   CapturedTextSchema,
   createRunStore,
+  generateFlowId,
   resolveRunStorePath,
   RunAgyStructuredErrorSchema,
   RunCommandAttemptSchema,
@@ -535,12 +536,15 @@ export {
   createIssueProgressRenderer,
   formatDurationMs,
   formatFailureExcerpt,
+  formatFlowFilterBreakdownLabel,
+  formatFlowFilterDriftReasons,
   formatFlowFilterWarningReasons,
 } from "./issue-progress.ts";
 
 export type {
   CreateIssueProgressRendererOptions,
   IssueCompletionFooterMeta,
+  IssueProgressMode,
   IssueProgressRenderer,
   IssueSpinner,
   IssueSpinnerFactory,

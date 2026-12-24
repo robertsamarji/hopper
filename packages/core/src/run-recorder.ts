@@ -22,6 +22,7 @@ import type {
   RunPromptSummarization,
   RunStepStatus,
   RunStore,
+  RunTrigger,
   RunTriggerInput,
   UpsertRunStepInput,
 } from "./run-store.ts";
@@ -314,6 +315,15 @@ const updateOutcomeHandlerFinished = (
   return existing;
 };
 
+export const formatRunStoreDegradationWarning = (
+  trigger: RunTrigger,
+  error: RunStoreError
+): string => {
+  const scopeLabel = trigger === "flow" ? "Flow" : "Run";
+
+  return `Run Store persistence disabled for this ${scopeLabel} (${error.reason}): ${error.message}`;
+};
+
 export const createRunRecorder = (
   options: CreateRunRecorderOptions
 ): RunRecorder => {
@@ -332,7 +342,7 @@ export const createRunRecorder = (
 
     degraded = true;
     options.onWarning?.(
-      `Run Store persistence disabled for this Run (${error.reason}): ${error.message}`
+      formatRunStoreDegradationWarning(options.trigger, error)
     );
   };
 

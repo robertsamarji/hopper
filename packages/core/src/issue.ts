@@ -15,48 +15,35 @@ import type {
   GitHubIssueContext,
 } from "./github-issue-preamble.ts";
 import type { GhGraphqlProcessRunner } from "./github-issues.ts";
-import { detectGitHubOriginRepo } from "./github-validation.ts";
 import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
-import {
-  pipelineUsesAgy,
-  runAgyPreflight,
-  runPromptFilesystemPreflight,
-  selectHopperPipeline,
-} from "./hopper-config-preflight.ts";
 import type {
   PromptFilesystemAdapter,
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
-import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
-import {
-  formatHopperConfigValidationReport,
-  loadHopperConfig,
-} from "./hopper-config.ts";
-import type { HopperConfigLocation } from "./hopper-config.ts";
-import {
-  createIssueProgressRenderer,
-  formatFlowFilterWarningReasons,
-} from "./issue-progress.ts";
+import { formatFlowFilterWarningReasons } from "./issue-progress.ts";
 import type { IssueSpinnerFactory } from "./issue-progress.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
 } from "./issue-target.ts";
 import type { ParsedIssueTarget } from "./issue-target.ts";
-import { runPipeline } from "./pipeline-runner.ts";
-import type { PipelineEvent } from "./pipeline-runner.ts";
-import { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
-import { createRunRecorder } from "./run-recorder.ts";
-import { createRunStore } from "./run-store.ts";
+import {
+  createRunExecutionSession,
+  isPromptCancelledError,
+  normalizeSpinnerFactory,
+  resolveInterruptedExitCode,
+  runAgyReadinessCheck,
+  runProjectPreflight,
+  withTtySpinner,
+} from "./run-orchestration.ts";
+import type { ProjectPreflightSuccess } from "./run-orchestration.ts";
 import type { RunStore } from "./run-store.ts";
 import {
   createTwoStageSignalController,
   defaultStderr,
   defaultStdout,
-  EXIT_CANCELLED,
   EXIT_FAILURE,
   EXIT_OK,
-  EXIT_TERMINATED,
 } from "./runtime.ts";
 import type {
   SignalEventTarget,
@@ -111,15 +98,8 @@ export interface IssueCommandResult {
   exitCode: number;
 }
 
-interface LocalPreflightSuccess {
-  ok: true;
+interface LocalPreflightSuccess extends ProjectPreflightSuccess {
   target: ParsedIssueTarget;
-  config: HopperConfig;
-  location: HopperConfigLocation;
-  selectedPipelineName: string;
-  selectedPipeline: Pipeline;
-  promptSnapshot: ReadonlyMap<string, string>;
-  originRepo: GitHubOriginRepo;
 }
 
 type LocalPreflightResult = LocalPreflightSuccess | { ok: false };
@@ -129,41 +109,6 @@ type WarningGateOutcome =
   | { status: "exit"; exitCode: number };
 
 const defaultNow = (): Date => new Date();
-
-const resolveInterruptedExitCode = (
-  terminationSignal: TerminationSignal | null
-): number =>
-  terminationSignal === "SIGTERM" ? EXIT_TERMINATED : EXIT_CANCELLED;
-
-const normalizeSpinnerFactory = (
-  spinner?: IssueSpinnerFactory | PromptSpinnerFactory
-): IssueSpinnerFactory | undefined => {
-  if (spinner === undefined) {
-    return undefined;
-  }
-
-  return (text?: string) => spinner(text);
-};
-
-const withTtySpinner = async <T>(
-  enabled: boolean,
-  spinnerFactory: IssueSpinnerFactory | undefined,
-  label: string,
-  task: () => Promise<T>
-): Promise<T> => {
-  if (!enabled || spinnerFactory === undefined) {
-    return await task();
-  }
-
-  const active = spinnerFactory(label);
-  active.start(label);
-
-  try {
-    return await task();
-  } finally {
-    active.stop();
-  }
-};
 
 const runLocalAndRepoPreflight = async (
   positional: readonly string[],
@@ -181,57 +126,25 @@ const runLocalAndRepoPreflight = async (
     return { ok: false };
   }
 
-  // 2. Local config checks (loadHopperConfig -> selectHopperPipeline -> runPromptFilesystemPreflight)
-  const loaded = await loadHopperConfig({ cwd });
+  // 2. Local config checks + detectGitHubOriginRepo(projectRoot)
+  const projectPreflight = await runProjectPreflight({
+    cwd,
+    pipeline: flags.pipeline,
+    commandLabel: "hopper issue",
+    fs: options.fs,
+    detectOriginRepo: options.detectOriginRepo,
+    stderr,
+  });
 
-  if (!loaded.ok) {
-    stderr(formatHopperConfigValidationReport(loaded));
-
+  if (!projectPreflight.ok) {
     return { ok: false };
   }
 
-  const location: HopperConfigLocation = {
-    projectRoot: loaded.projectRoot,
-    configPath: loaded.configPath,
-  };
-
-  const selection = selectHopperPipeline(
-    loaded.config,
-    location,
-    flags.pipeline
+  // 3. URL owner/repo verification
+  const repoCheck = verifyIssueTargetRepo(
+    parsedArgs.target,
+    projectPreflight.originRepo
   );
-
-  if (!selection.ok) {
-    stderr(formatHopperConfigValidationReport(selection));
-
-    return { ok: false };
-  }
-
-  const fsPreflight = await runPromptFilesystemPreflight(
-    loaded.config,
-    location,
-    { fs: options.fs }
-  );
-
-  if (!fsPreflight.ok) {
-    stderr(formatHopperConfigValidationReport(fsPreflight));
-
-    return { ok: false };
-  }
-
-  // 3. detectGitHubOriginRepo(projectRoot) + URL owner/repo verification
-  const detectOrigin = options.detectOriginRepo ?? detectGitHubOriginRepo;
-  const originRepo = await detectOrigin(loaded.projectRoot);
-
-  if (originRepo === null) {
-    stderr(
-      `Could not detect a GitHub \`origin\` repository at ${loaded.projectRoot}. Run \`hopper issue\` inside a git repository with a GitHub \`origin\` remote.`
-    );
-
-    return { ok: false };
-  }
-
-  const repoCheck = verifyIssueTargetRepo(parsedArgs.target, originRepo);
 
   if (!repoCheck.ok) {
     stderr(repoCheck.error);
@@ -240,14 +153,8 @@ const runLocalAndRepoPreflight = async (
   }
 
   return {
-    ok: true,
+    ...projectPreflight,
     target: parsedArgs.target,
-    config: loaded.config,
-    location,
-    selectedPipelineName: selection.selectedPipelineName,
-    selectedPipeline: selection.selectedPipeline,
-    promptSnapshot: fsPreflight.promptSnapshot,
-    originRepo,
   };
 };
 
@@ -310,10 +217,10 @@ const evaluateWarningGate = async (params: {
 
     return { status: "proceed" };
   } catch (error) {
-    const isCancelled =
-      error instanceof Error && error.name === "PromptCancelledError";
-
-    if (isCancelled || params.signal.aborted) {
+    if (
+      (error instanceof Error && isPromptCancelledError(error)) ||
+      params.signal.aborted
+    ) {
       return {
         status: "exit",
         exitCode: resolveInterruptedExitCode(params.getTerminationSignal()),
@@ -341,113 +248,50 @@ const runRecordedPipeline = async (params: {
   const { preflight, auth, issueContext, options, env, now, stdout, stderr } =
     params;
 
-  const secretLiterals = await collectKnownSecrets({
+  using session = await createRunExecutionSession({
+    originRepo: preflight.originRepo,
+    projectRoot: preflight.location.projectRoot,
+    selectedPipelineName: preflight.selectedPipelineName,
+    selectedPipeline: preflight.selectedPipeline,
+    promptSnapshot: preflight.promptSnapshot,
     auth,
+    trigger: "issue",
     env,
     homeDir: options.homeDir,
     credentialsFilePath: options.credentialsFilePath,
-    onWarning: stderr,
+    stdout,
+    stderr,
+    stdoutIsTTY: params.stdoutIsTTY,
+    spinnerFactory: params.spinnerFactory,
+    now,
+    signal: params.combinedSignal,
+    forceKillSignal: params.signalController.forceKillSignal,
+    cancelGracePeriodMs: options.cancelGracePeriodMs,
+    runStore: options.runStore,
+    fetch: options.fetch,
+    runGhProcess: options.runGhProcess,
+    runAgyProcess: options.runAgyProcess,
+    runCommandProcess: options.runCommandProcess,
   });
 
-  const redactor = createSecretRedactor({ literals: secretLiterals });
+  const { pipelineResult } = await session.runIssue({
+    issueContext,
+    progressMode: { kind: "issue" },
+  });
 
-  const { runStore: providedRunStore } = options;
-  let ownedStore: RunStore | null = null;
-  let runStore: RunStore;
-
-  if (providedRunStore === undefined) {
-    ownedStore = createRunStore({ env, homeDir: options.homeDir, now });
-    runStore = ownedStore;
-  } else {
-    runStore = providedRunStore;
+  if (pipelineResult.ok) {
+    return { exitCode: EXIT_OK };
   }
 
-  try {
-    const startedAtMs = now().getTime();
-    const repoDisplayName = `${preflight.originRepo.owner}/${preflight.originRepo.repo}`;
-
-    const recorder = createRunRecorder({
-      store: runStore,
-      repo: repoDisplayName,
-      projectRoot: preflight.location.projectRoot,
-      pipelineName: preflight.selectedPipelineName,
-      conversation: preflight.selectedPipeline.conversation,
-      trigger: "issue",
-      issueContext,
-      now,
-      onWarning: stderr,
-    });
-
-    const renderer = createIssueProgressRenderer({
-      stdout,
-      isTTY: params.stdoutIsTTY,
-      spinner: params.spinnerFactory,
-      redactor,
-    });
-
-    renderer.printStartHeader({
-      issueNumber: issueContext.issue.number,
-      issueTitle: issueContext.issue.title,
-      issueUrl: issueContext.issue.url,
-      parentNumber: issueContext.parent?.number ?? null,
-      parentTitle: issueContext.parent?.title ?? null,
-      pipelineName: preflight.selectedPipelineName,
-      conversation: preflight.selectedPipeline.conversation,
-      runId: recorder.runId,
-    });
-
-    const onEvent = (event: PipelineEvent): void => {
-      recorder.onEvent(event);
-      renderer.onEvent(event);
+  if (pipelineResult.kind === "interrupted") {
+    return {
+      exitCode: resolveInterruptedExitCode(
+        params.signalController.terminationSignal
+      ),
     };
-
-    const pipelineResult = await runPipeline({
-      pipeline: preflight.selectedPipeline,
-      issueNumber: preflight.target.issueNumber,
-      repo: preflight.originRepo,
-      auth,
-      projectRoot: preflight.location.projectRoot,
-      promptSnapshot: preflight.promptSnapshot,
-      issueContext,
-      redactor,
-      signal: params.combinedSignal,
-      forceKillSignal: params.signalController.forceKillSignal,
-      cancelGracePeriodMs: options.cancelGracePeriodMs,
-      env,
-      fetch: options.fetch,
-      runGhProcess: options.runGhProcess,
-      runAgyProcess: options.runAgyProcess,
-      runCommandProcess: options.runCommandProcess,
-      onEvent,
-      now,
-    });
-
-    recorder.complete(pipelineResult);
-
-    const totalDurationMs = Math.max(0, now().getTime() - startedAtMs);
-
-    renderer.printCompletionFooter(pipelineResult, {
-      totalDurationMs,
-      runId: recorder.runId,
-      isDegraded: recorder.isDegraded(),
-    });
-
-    if (pipelineResult.ok) {
-      return { exitCode: EXIT_OK };
-    }
-
-    if (pipelineResult.kind === "interrupted") {
-      return {
-        exitCode: resolveInterruptedExitCode(
-          params.signalController.terminationSignal
-        ),
-      };
-    }
-
-    return { exitCode: EXIT_FAILURE };
-  } finally {
-    ownedStore?.close();
   }
+
+  return { exitCode: EXIT_FAILURE };
 };
 
 type RemotePreflightResult =
@@ -554,51 +398,23 @@ const runRemotePreflightAndGate = async (params: {
   }
 
   // 6. runAgyPreflight (skipped automatically for command-only pipelines)
-  const agySignal =
-    options.agy?.signal === undefined
-      ? params.combinedSignal
-      : AbortSignal.any([options.agy.signal, params.combinedSignal]);
+  const agyCheck = await runAgyReadinessCheck({
+    config: preflight.config,
+    selectedPipelineName: preflight.selectedPipelineName,
+    selectedPipeline: preflight.selectedPipeline,
+    location: preflight.location,
+    agy: options.agy,
+    env,
+    homeDir: options.homeDir,
+    stdoutIsTTY: params.stdoutIsTTY,
+    spinnerFactory: params.spinnerFactory,
+    stderr,
+    signal: params.combinedSignal,
+    getTerminationSignal: () => params.signalController.terminationSignal,
+  });
 
-  const agyResult = await withTtySpinner(
-    params.stdoutIsTTY && pipelineUsesAgy(preflight.selectedPipeline),
-    params.spinnerFactory,
-    "Checking agy readiness...",
-    async () =>
-      await runAgyPreflight(
-        preflight.config,
-        preflight.selectedPipelineName,
-        preflight.location,
-        {
-          ...options.agy,
-          env: options.agy?.env ?? env,
-          homeDir: options.agy?.homeDir ?? options.homeDir,
-          signal: agySignal,
-        }
-      )
-  );
-
-  if (!agyResult.ok) {
-    if ("interrupted" in agyResult || params.combinedSignal.aborted) {
-      return {
-        ok: false,
-        exitCode: resolveInterruptedExitCode(
-          params.signalController.terminationSignal
-        ),
-      };
-    }
-
-    stderr(formatHopperConfigValidationReport(agyResult));
-
-    return { ok: false, exitCode: EXIT_FAILURE };
-  }
-
-  if (params.combinedSignal.aborted) {
-    return {
-      ok: false,
-      exitCode: resolveInterruptedExitCode(
-        params.signalController.terminationSignal
-      ),
-    };
+  if (!agyCheck.ok) {
+    return { ok: false, exitCode: agyCheck.exitCode };
   }
 
   return { ok: true, auth, issueContext };

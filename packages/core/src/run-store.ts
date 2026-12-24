@@ -492,7 +492,7 @@ const defaultNow = (): Date => new Date();
 
 const pad2 = (value: number): string => String(value).padStart(2, "0");
 
-const generateDefaultRunId = (startedAt: Date): string => {
+const generateTimestampedHexId = (startedAt: Date): string => {
   const year = String(startedAt.getUTCFullYear());
   const month = pad2(startedAt.getUTCMonth() + 1);
   const day = pad2(startedAt.getUTCDate());
@@ -503,6 +503,12 @@ const generateDefaultRunId = (startedAt: Date): string => {
 
   return `${year}${month}${day}-${hours}${minutes}${seconds}-${randomHex}`;
 };
+
+const generateDefaultRunId = (startedAt: Date): string =>
+  generateTimestampedHexId(startedAt);
+
+export const generateFlowId = (startedAt: Date = defaultNow()): string =>
+  `flow-${generateTimestampedHexId(startedAt)}`;
 
 export const resolveRunStorePath = (options: XdgPathOptions = {}): string =>
   path.join(resolveStateDir(options), RUN_STORE_FILENAME);
