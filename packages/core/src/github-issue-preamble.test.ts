@@ -602,4 +602,166 @@ describe("fetchGitHubIssueContext", () => {
     expect(xml).not.toContain("issueDependenciesSummary");
     expect(xml).not.toContain("blockedBy");
   });
+
+  it("returns interrupted when signal aborts before parent fetch or between comment pages", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAbortedCalls = 0;
+
+    const preAbortedResult = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 42,
+      auth: TOKEN_AUTH,
+      signal: preAborted.signal,
+      fetch: async () => {
+        preAbortedCalls += 1;
+
+        return await Promise.resolve(new Response("{}"));
+      },
+    });
+
+    expect(preAbortedCalls).toBe(0);
+    expect(preAbortedResult.ok).toBe(false);
+
+    if (!preAbortedResult.ok) {
+      expect(preAbortedResult.reason).toBe("interrupted");
+    }
+
+    const beforeParentController = new AbortController();
+    let parentFlowCalls = 0;
+
+    const beforeParentResult = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 42,
+      auth: TOKEN_AUTH,
+      signal: beforeParentController.signal,
+      fetch: async () => {
+        parentFlowCalls += 1;
+
+        const payload = {
+          data: {
+            repository: {
+              issueOrPullRequest: {
+                __typename: "Issue",
+                number: 42,
+                url: "https://github.com/robertsamarji/hopper/issues/42",
+                title: "Child issue",
+                state: "OPEN",
+                issueType: null,
+                subIssuesSummary: { total: 0 },
+                issueDependenciesSummary: { blockedBy: 0 },
+                labels: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                body: "Body",
+                comments: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                parent: { number: 10 },
+              },
+            },
+          },
+        };
+
+        beforeParentController.abort();
+
+        return await Promise.resolve(Response.json(payload, { status: 200 }));
+      },
+    });
+
+    expect(parentFlowCalls).toBe(1);
+    expect(beforeParentResult.ok).toBe(false);
+
+    if (!beforeParentResult.ok) {
+      expect(beforeParentResult.reason).toBe("interrupted");
+    }
+
+    const betweenCommentsController = new AbortController();
+    let commentFlowCalls = 0;
+
+    const betweenCommentsResult = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 42,
+      auth: TOKEN_AUTH,
+      signal: betweenCommentsController.signal,
+      fetch: async () => {
+        commentFlowCalls += 1;
+
+        if (commentFlowCalls === 1) {
+          return await Promise.resolve(
+            Response.json(
+              {
+                data: {
+                  repository: {
+                    issueOrPullRequest: {
+                      __typename: "Issue",
+                      number: 42,
+                      url: "https://github.com/robertsamarji/hopper/issues/42",
+                      title: "Many comments",
+                      state: "OPEN",
+                      issueType: null,
+                      subIssuesSummary: { total: 0 },
+                      issueDependenciesSummary: { blockedBy: 0 },
+                      labels: {
+                        nodes: [],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                      body: "Body",
+                      comments: {
+                        nodes: [
+                          {
+                            author: { login: "grace" },
+                            createdAt: "2026-01-01T00:00:00Z",
+                            body: "First",
+                          },
+                        ],
+                        pageInfo: { hasNextPage: true, endCursor: "c1" },
+                      },
+                      parent: null,
+                    },
+                  },
+                },
+              },
+              { status: 200 }
+            )
+          );
+        }
+
+        betweenCommentsController.abort();
+
+        return await Promise.resolve(
+          Response.json(
+            {
+              data: {
+                repository: {
+                  issue: {
+                    comments: {
+                      nodes: [
+                        {
+                          author: { login: "grace" },
+                          createdAt: "2026-01-01T00:01:00Z",
+                          body: "Second",
+                        },
+                      ],
+                      pageInfo: { hasNextPage: true, endCursor: "c2" },
+                    },
+                  },
+                },
+              },
+            },
+            { status: 200 }
+          )
+        );
+      },
+    });
+
+    expect(commentFlowCalls).toBe(2);
+    expect(betweenCommentsResult.ok).toBe(false);
+
+    if (!betweenCommentsResult.ok) {
+      expect(betweenCommentsResult.reason).toBe("interrupted");
+    }
+  });
 });

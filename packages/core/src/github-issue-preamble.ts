@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   createGitHubGraphqlExecutor,
+  createInterruptedGraphqlFailure,
   extractLabelNames,
   fetchRemainingIssueLabels,
   LabelsConnectionSchema,
@@ -14,6 +15,7 @@ import type {
   GraphqlExecutor,
 } from "./github-issues.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
+import { isAnySignalAborted } from "./process-group.ts";
 import { assertPositiveIntegerIssueNumber } from "./template.ts";
 
 const ISSUE_DETAIL_FIELDS = `
@@ -264,10 +266,15 @@ const fetchRemainingIssueComments = async (
   executeGraphql: GraphqlExecutor,
   repo: GitHubOriginRepo,
   issueNumber: number,
-  initialPageInfo: z.infer<typeof PageInfoSchema>
+  initialPageInfo: z.infer<typeof PageInfoSchema>,
+  signal?: AbortSignal
 ): Promise<
   { ok: true; comments: GitHubIssueComment[] } | FetchGitHubIssueContextFailure
 > => {
+  if (isAnySignalAborted(signal)) {
+    return createInterruptedGraphqlFailure();
+  }
+
   const seenCursors = new Set<string>();
 
   const firstStep = resolveNextCursor(
@@ -284,6 +291,10 @@ const fetchRemainingIssueComments = async (
   const extraComments: GitHubIssueComment[] = [];
 
   while (cursor !== null) {
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     // oxlint-disable-next-line no-await-in-loop -- Cursor-based GraphQL pagination requires each page's endCursor before fetching the next page.
     const response = await executeGraphql(GITHUB_ISSUE_COMMENTS_PAGE_QUERY, {
       owner: repo.owner,
@@ -339,10 +350,15 @@ const fetchRemainingIssueComments = async (
 const normalizeIssueDetails = async (
   node: z.infer<typeof IssueDetailsNodeSchema>,
   executeGraphql: GraphqlExecutor,
-  repo: GitHubOriginRepo
+  repo: GitHubOriginRepo,
+  signal?: AbortSignal
 ): Promise<
   { ok: true; details: GitHubIssueDetails } | FetchGitHubIssueContextFailure
 > => {
+  if (isAnySignalAborted(signal)) {
+    return createInterruptedGraphqlFailure();
+  }
+
   const labels = extractLabelNames(node.labels);
 
   if (node.labels !== null && node.labels.pageInfo.hasNextPage) {
@@ -350,7 +366,8 @@ const normalizeIssueDetails = async (
       executeGraphql,
       repo,
       node.number,
-      node.labels.pageInfo
+      node.labels.pageInfo,
+      signal
     );
 
     if (!remainingLabels.ok) {
@@ -360,6 +377,10 @@ const normalizeIssueDetails = async (
     labels.push(...remainingLabels.labels);
   }
 
+  if (isAnySignalAborted(signal)) {
+    return createInterruptedGraphqlFailure();
+  }
+
   const comments = extractComments(node.comments);
 
   if (node.comments !== null && node.comments.pageInfo.hasNextPage) {
@@ -367,7 +388,8 @@ const normalizeIssueDetails = async (
       executeGraphql,
       repo,
       node.number,
-      node.comments.pageInfo
+      node.comments.pageInfo,
+      signal
     );
 
     if (!remainingComments.ok) {
@@ -499,10 +521,15 @@ const resolveParentIssueNode = (
 const fetchParentIssueDetails = async (
   executeGraphql: GraphqlExecutor,
   repo: GitHubOriginRepo,
-  parentIssueNumber: number
+  parentIssueNumber: number,
+  signal?: AbortSignal
 ): Promise<
   { ok: true; details: GitHubIssueDetails } | FetchGitHubIssueContextFailure
 > => {
+  if (isAnySignalAborted(signal)) {
+    return createInterruptedGraphqlFailure();
+  }
+
   const response = await executeGraphql(GITHUB_PARENT_ISSUE_QUERY, {
     owner: repo.owner,
     repo: repo.repo,
@@ -523,13 +550,22 @@ const fetchParentIssueDetails = async (
     return resolved;
   }
 
-  return await normalizeIssueDetails(resolved.node, executeGraphql, repo);
+  return await normalizeIssueDetails(
+    resolved.node,
+    executeGraphql,
+    repo,
+    signal
+  );
 };
 
 export const fetchGitHubIssueContext = async (
   options: FetchGitHubIssueContextOptions
 ): Promise<FetchGitHubIssueContextResult> => {
   assertPositiveIntegerIssueNumber(options.issueNumber);
+
+  if (isAnySignalAborted(options.signal)) {
+    return createInterruptedGraphqlFailure();
+  }
 
   const executeGraphql = createGitHubGraphqlExecutor(options);
 
@@ -558,7 +594,8 @@ export const fetchGitHubIssueContext = async (
   const targetDetails = await normalizeIssueDetails(
     targetNode,
     executeGraphql,
-    options.repo
+    options.repo,
+    options.signal
   );
 
   if (!targetDetails.ok) {
@@ -568,6 +605,10 @@ export const fetchGitHubIssueContext = async (
   let parentDetails: GitHubIssueDetails | null = null;
 
   if (targetNode.parent !== null) {
+    if (isAnySignalAborted(options.signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     const parentRepo: GitHubOriginRepo =
       targetNode.parent.repository === undefined
         ? options.repo
@@ -579,7 +620,8 @@ export const fetchGitHubIssueContext = async (
     const parentResult = await fetchParentIssueDetails(
       executeGraphql,
       parentRepo,
-      targetNode.parent.number
+      targetNode.parent.number,
+      options.signal
     );
 
     if (!parentResult.ok) {

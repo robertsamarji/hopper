@@ -8,11 +8,23 @@ import type {
   GitHubFetch,
   GitHubOriginRepo,
 } from "./github-validation.ts";
+import {
+  AbortableProcessInterruptedError,
+  isAnySignalAborted,
+  runAbortableProcessOrThrow,
+} from "./process-group.ts";
 
 const GITHUB_GRAPHQL_URL = "https://api.github.com/graphql";
 const GITHUB_API_VERSION = "2022-11-28";
 const HOPPER_USER_AGENT = "hopper-cli";
 const DEFAULT_GRAPHQL_TIMEOUT_MS = 15_000;
+
+const GH_HTTP_STATUS_PATTERN = /\bHTTP\s+(?<status>\d{3})\b/iu;
+
+const GH_UNAUTHORIZED_PATTERN =
+  /bad credentials|requires authentication|gh auth login|not logged into any github hosts|authentication failed|\bunauthorized\b/iu;
+
+const GH_RATE_LIMIT_PATTERN = /rate limit/iu;
 
 export const OPEN_REPOSITORY_ISSUES_QUERY = `query FetchOpenRepositoryIssues($owner: String!, $repo: String!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
@@ -133,6 +145,7 @@ export interface GhGraphqlProcessOptions {
   env: NodeJS.ProcessEnv;
   stdin: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }
 
 export type GhGraphqlProcessRunner = (
@@ -147,6 +160,7 @@ export interface FetchOpenRepositoryIssuesOptions {
   runGhProcess?: GhGraphqlProcessRunner;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export type FetchOpenRepositoryIssuesErrorReason =
@@ -156,7 +170,8 @@ export type FetchOpenRepositoryIssuesErrorReason =
   | "graphql-error"
   | "network"
   | "gh-cli-error"
-  | "invalid-response";
+  | "invalid-response"
+  | "interrupted";
 
 export interface FetchOpenRepositoryIssuesFailure {
   ok: false;
@@ -186,40 +201,29 @@ export type GraphqlExecutor = (
   variables: GraphqlVariables
 ) => Promise<GraphqlTransportResult>;
 
-const defaultGhGraphqlProcessRunner: GhGraphqlProcessRunner = async (
-  args,
-  { env, stdin, timeoutMs }
-): Promise<GhProcessResult> => {
-  const proc = Bun.spawn(args, {
-    env,
-    stdin: new Response(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
+export const isSystemicGitHubFetchFailure = (
+  reason: FetchOpenRepositoryIssuesErrorReason | "pull-request"
+): boolean => reason === "unauthorized" || reason === "rate-limited";
+
+export const createInterruptedGraphqlFailure =
+  (): FetchOpenRepositoryIssuesFailure => ({
+    ok: false,
+    reason: "interrupted",
+    message: "GitHub GraphQL request was interrupted.",
+    httpStatus: null,
   });
 
-  let timedOut = false;
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill();
-  }, timeoutMs);
-
-  try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-
-    if (timedOut) {
-      throw new Error(`Command timed out after ${timeoutMs}ms.`);
-    }
-
-    return { exitCode, stdout, stderr };
-  } finally {
-    clearTimeout(timer);
-  }
-};
+const defaultGhGraphqlProcessRunner: GhGraphqlProcessRunner = async (
+  args,
+  { env, stdin, timeoutMs, signal }
+): Promise<GhProcessResult> =>
+  await runAbortableProcessOrThrow({
+    args,
+    env,
+    stdin,
+    timeoutMs,
+    signal,
+  });
 
 const createGraphqlHeaders = (token: string): Headers =>
   new Headers({
@@ -376,11 +380,16 @@ const parseGraphqlEnvelopeText = (
 const createTokenGraphqlExecutor = (
   token: string,
   fetchImpl: GitHubFetch,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): GraphqlExecutor => {
   const trimmedToken = token.trim();
 
   return async (query, variables) => {
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     if (trimmedToken.length === 0) {
       return {
         ok: false,
@@ -390,6 +399,11 @@ const createTokenGraphqlExecutor = (
       };
     }
 
+    const requestSignal =
+      signal === undefined
+        ? AbortSignal.timeout(timeoutMs)
+        : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+
     let response: Response;
 
     try {
@@ -397,9 +411,13 @@ const createTokenGraphqlExecutor = (
         method: "POST",
         headers: createGraphqlHeaders(trimmedToken),
         body: JSON.stringify({ query, variables }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: requestSignal,
       });
     } catch (error) {
+      if (isAnySignalAborted(signal)) {
+        return createInterruptedGraphqlFailure();
+      }
+
       const rawMessage = error instanceof Error ? error.message : String(error);
 
       return {
@@ -413,11 +431,45 @@ const createTokenGraphqlExecutor = (
       };
     }
 
-    if (!response.ok) {
-      return await mapHttpError(response, trimmedToken);
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
     }
 
-    const rawText = await response.text();
+    if (!response.ok) {
+      const httpFailure = await mapHttpError(response, trimmedToken);
+
+      if (isAnySignalAborted(signal)) {
+        return createInterruptedGraphqlFailure();
+      }
+
+      return httpFailure;
+    }
+
+    let rawText: string;
+
+    try {
+      rawText = await response.text();
+    } catch (error) {
+      if (isAnySignalAborted(signal)) {
+        return createInterruptedGraphqlFailure();
+      }
+
+      const rawMessage = error instanceof Error ? error.message : String(error);
+
+      return {
+        ok: false,
+        reason: "network",
+        message: redactSensitiveTokens(
+          `Failed to read GitHub GraphQL response: ${rawMessage}`,
+          trimmedToken
+        ),
+        httpStatus: response.status,
+      };
+    }
+
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
+    }
 
     return parseGraphqlEnvelopeText(
       rawText,
@@ -459,15 +511,79 @@ const tryParseGhGraphqlErrorStdout = (
   return null;
 };
 
+const parseGhHttpStatus = (text: string): number | null => {
+  const match = GH_HTTP_STATUS_PATTERN.exec(text);
+  const statusText = match?.groups?.status;
+
+  if (statusText === undefined) {
+    return null;
+  }
+
+  const parsed = Math.trunc(Number(statusText));
+
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+const classifyGhCliFailure = (
+  exitCode: number,
+  stdout: string,
+  stderr: string
+): FetchOpenRepositoryIssuesFailure => {
+  const stderrTrimmed = stderr.trim();
+  const stdoutTrimmed = stdout.trim();
+  const detail = stderrTrimmed || stdoutTrimmed;
+
+  const message =
+    detail.length > 0
+      ? redactSensitiveTokens(detail)
+      : `gh api graphql exited with code ${exitCode}.`;
+
+  const combined = [stderrTrimmed, stdoutTrimmed]
+    .filter((part) => part.length > 0)
+    .join("\n");
+
+  const httpStatus = parseGhHttpStatus(combined);
+
+  if (httpStatus === 401 || GH_UNAUTHORIZED_PATTERN.test(combined)) {
+    return {
+      ok: false,
+      reason: "unauthorized",
+      message,
+      httpStatus,
+    };
+  }
+
+  if (httpStatus === 429 || GH_RATE_LIMIT_PATTERN.test(combined)) {
+    return {
+      ok: false,
+      reason: "rate-limited",
+      message,
+      httpStatus,
+    };
+  }
+
+  return {
+    ok: false,
+    reason: "gh-cli-error",
+    message,
+    httpStatus,
+  };
+};
+
 const createGhCliGraphqlExecutor = (
   auth: ResolvedGitHubAuth,
   runGhProcess: GhGraphqlProcessRunner,
   baseEnv: NodeJS.ProcessEnv,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): GraphqlExecutor => {
   const env = buildGhCliEnv(auth, baseEnv);
 
   return async (query, variables) => {
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     let result: GhProcessResult;
 
     try {
@@ -477,9 +593,17 @@ const createGhCliGraphqlExecutor = (
           env,
           stdin: JSON.stringify({ query, variables }),
           timeoutMs,
+          signal,
         }
       );
     } catch (error) {
+      if (
+        isAnySignalAborted(signal) ||
+        error instanceof AbortableProcessInterruptedError
+      ) {
+        return createInterruptedGraphqlFailure();
+      }
+
       const rawMessage = error instanceof Error ? error.message : String(error);
 
       return {
@@ -492,6 +616,10 @@ const createGhCliGraphqlExecutor = (
       };
     }
 
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     if (result.exitCode !== 0) {
       const graphqlFailure = tryParseGhGraphqlErrorStdout(result.stdout);
 
@@ -499,19 +627,11 @@ const createGhCliGraphqlExecutor = (
         return graphqlFailure;
       }
 
-      const detail = result.stderr.trim() || result.stdout.trim();
-
-      const message =
-        detail.length > 0
-          ? redactSensitiveTokens(detail)
-          : `gh api graphql exited with code ${result.exitCode}.`;
-
-      return {
-        ok: false,
-        reason: "gh-cli-error",
-        message,
-        httpStatus: null,
-      };
+      return classifyGhCliFailure(
+        result.exitCode,
+        result.stdout,
+        result.stderr
+      );
     }
 
     return parseGraphqlEnvelopeText(
@@ -580,10 +700,15 @@ export const fetchRemainingIssueLabels = async (
   executeGraphql: GraphqlExecutor,
   repo: GitHubOriginRepo,
   issueNumber: number,
-  initialPageInfo: z.infer<typeof PageInfoSchema>
+  initialPageInfo: z.infer<typeof PageInfoSchema>,
+  signal?: AbortSignal
 ): Promise<
   { ok: true; labels: string[] } | FetchOpenRepositoryIssuesFailure
 > => {
+  if (isAnySignalAborted(signal)) {
+    return createInterruptedGraphqlFailure();
+  }
+
   const seenCursors = new Set<string>();
 
   const firstStep = resolveNextCursor(
@@ -600,6 +725,10 @@ export const fetchRemainingIssueLabels = async (
   const extraLabels: string[] = [];
 
   while (cursor !== null) {
+    if (isAnySignalAborted(signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     // oxlint-disable-next-line no-await-in-loop -- Cursor-based GraphQL pagination requires each page's endCursor before fetching the next page.
     const response = await executeGraphql(ISSUE_LABELS_PAGE_QUERY, {
       owner: repo.owner,
@@ -655,10 +784,15 @@ export const fetchRemainingIssueLabels = async (
 const normalizeIssueNode = async (
   node: z.infer<typeof IssueNodeSchema>,
   executeGraphql: GraphqlExecutor,
-  repo: GitHubOriginRepo
+  repo: GitHubOriginRepo,
+  signal?: AbortSignal
 ): Promise<
   { ok: true; issue: OpenRepositoryIssue } | FetchOpenRepositoryIssuesFailure
 > => {
+  if (isAnySignalAborted(signal)) {
+    return createInterruptedGraphqlFailure();
+  }
+
   const labels = extractLabelNames(node.labels);
 
   if (node.labels !== null && node.labels.pageInfo.hasNextPage) {
@@ -666,7 +800,8 @@ const normalizeIssueNode = async (
       executeGraphql,
       repo,
       node.number,
-      node.labels.pageInfo
+      node.labels.pageInfo,
+      signal
     );
 
     if (!remaining.ok) {
@@ -700,6 +835,7 @@ export interface CreateGitHubGraphqlExecutorOptions {
   runGhProcess?: GhGraphqlProcessRunner;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export const createGitHubGraphqlExecutor = (
@@ -711,13 +847,15 @@ export const createGitHubGraphqlExecutor = (
     ? createTokenGraphqlExecutor(
         options.auth.token,
         options.fetch ?? globalThis.fetch,
-        timeoutMs
+        timeoutMs,
+        options.signal
       )
     : createGhCliGraphqlExecutor(
         options.auth,
         options.runGhProcess ?? defaultGhGraphqlProcessRunner,
         options.env ?? process.env,
-        timeoutMs
+        timeoutMs,
+        options.signal
       );
 };
 
@@ -731,6 +869,10 @@ export const fetchOpenRepositoryIssues = async (
   let cursor: string | null = null;
 
   for (;;) {
+    if (isAnySignalAborted(options.signal)) {
+      return createInterruptedGraphqlFailure();
+    }
+
     // oxlint-disable-next-line no-await-in-loop -- Cursor-based GraphQL pagination requires each page's endCursor before fetching the next page.
     const response = await executeGraphql(OPEN_REPOSITORY_ISSUES_QUERY, {
       owner: options.repo.owner,
@@ -770,7 +912,12 @@ export const fetchOpenRepositoryIssues = async (
     const normalizedResults = await Promise.all(
       nonNullNodes.map(
         async (node) =>
-          await normalizeIssueNode(node, executeGraphql, options.repo)
+          await normalizeIssueNode(
+            node,
+            executeGraphql,
+            options.repo,
+            options.signal
+          )
       )
     );
 

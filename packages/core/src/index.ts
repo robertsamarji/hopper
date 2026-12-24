@@ -301,6 +301,7 @@ export type {
 
 export {
   parseAgyModelsOutput,
+  pipelineUsesAgy,
   runAgyPreflight,
   runPromptFilesystemPreflight,
   selectHopperPipeline,
@@ -308,6 +309,7 @@ export {
 } from "./hopper-config-preflight.ts";
 
 export type {
+  AgyPreflightInterrupted,
   AgyPreflightResult,
   AgyPreflightSuccess,
   HopperStartupValidationOptions,
@@ -332,7 +334,10 @@ export type {
   OpenRepositoryIssue,
 } from "./flow-filter.ts";
 
-export { fetchOpenRepositoryIssues } from "./github-issues.ts";
+export {
+  fetchOpenRepositoryIssues,
+  isSystemicGitHubFetchFailure,
+} from "./github-issues.ts";
 
 export type {
   FetchOpenRepositoryIssuesErrorReason,

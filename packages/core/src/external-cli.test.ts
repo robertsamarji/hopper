@@ -209,4 +209,38 @@ describe("checkAgyAuthStatus", () => {
       detail: "Failed to run `agy login --status`: spawn ENOENT",
     });
   });
+
+  it("returns interrupted when signal is already aborted or aborts during agy login --status", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAbortedCalled = false;
+
+    const preAbortedResult = await checkAgyAuthStatus({
+      signal: preAborted.signal,
+      runProcess: async () => {
+        preAbortedCalled = true;
+
+        return await Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+      },
+    });
+
+    expect(preAbortedCalled).toBe(false);
+    expect(preAbortedResult).toEqual({ status: "interrupted" });
+
+    const midController = new AbortController();
+    let receivedSignal: AbortSignal | undefined;
+
+    const midResult = await checkAgyAuthStatus({
+      signal: midController.signal,
+      runProcess: async (_args, options) => {
+        receivedSignal = options.signal;
+        midController.abort();
+
+        return await Promise.reject(new DOMException("Aborted", "AbortError"));
+      },
+    });
+
+    expect(receivedSignal).toBe(midController.signal);
+    expect(midResult).toEqual({ status: "interrupted" });
+  });
 });
