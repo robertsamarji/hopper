@@ -16,7 +16,7 @@ const DEFAULT_GRAPHQL_TIMEOUT_MS = 15_000;
 
 export const OPEN_REPOSITORY_ISSUES_QUERY = `query FetchOpenRepositoryIssues($owner: String!, $repo: String!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
-    issues(states: [OPEN], first: 100, after: $cursor) {
+    issues(states: [OPEN], first: 100, after: $cursor, orderBy: { field: CREATED_AT, direction: ASC }) {
       nodes {
         number
         title
@@ -35,6 +35,9 @@ export const OPEN_REPOSITORY_ISSUES_QUERY = `query FetchOpenRepositoryIssues($ow
         }
         subIssuesSummary {
           total
+        }
+        issueDependenciesSummary {
+          blockedBy
         }
       }
       pageInfo {
@@ -97,6 +100,9 @@ const IssueNodeSchema = z.object({
   issueType: z.object({ name: z.string() }).nullable(),
   subIssuesSummary: z.object({
     total: z.number().int().min(0),
+  }),
+  issueDependenciesSummary: z.object({
+    blockedBy: z.number().int().min(0),
   }),
 });
 
@@ -680,6 +686,9 @@ const normalizeIssueNode = async (
       issueType: node.issueType?.name ?? null,
       subIssuesSummary: {
         total: node.subIssuesSummary.total,
+      },
+      issueDependenciesSummary: {
+        blockedBy: node.issueDependenciesSummary.blockedBy,
       },
     },
   };

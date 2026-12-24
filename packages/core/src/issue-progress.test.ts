@@ -18,6 +18,7 @@ const SAMPLE_ISSUE_CONTEXT = {
     state: "OPEN",
     issueType: "Feature",
     subIssuesSummary: { total: 0 },
+    issueDependenciesSummary: { blockedBy: 0 },
     labels: ["ready"],
     body: "Body",
     comments: [],
@@ -29,6 +30,7 @@ const SAMPLE_ISSUE_CONTEXT = {
     state: "OPEN",
     issueType: "Epic",
     subIssuesSummary: { total: 2 },
+    issueDependenciesSummary: { blockedBy: 0 },
     labels: [],
     body: "Parent body",
     comments: [],
@@ -85,6 +87,10 @@ describe("formatFlowFilterWarningReasons", () => {
           subIssueCount: 3,
         },
         {
+          kind: "blocked-issue",
+          openBlockerCount: 2,
+        },
+        {
           kind: "excluded-issue-type",
           issueType: "Epic",
         },
@@ -96,7 +102,24 @@ describe("formatFlowFilterWarningReasons", () => {
       "Missing required labels: ready, backend.",
       "Has excluded label: blocked.",
       "Issue is a parent issue with 3 sub-issues (skipParentIssues is enabled).",
+      "Issue is blocked by 2 open issues (skipBlockedIssues is enabled).",
       "Has excluded Issue Type: Epic.",
+    ]);
+  });
+
+  it("uses singular 'issue' when blocked by 1 open issue", () => {
+    const reasons = formatFlowFilterWarningReasons("OPEN", {
+      eligible: false,
+      reasons: [
+        {
+          kind: "blocked-issue",
+          openBlockerCount: 1,
+        },
+      ],
+    });
+
+    expect(reasons).toEqual([
+      "Issue is blocked by 1 open issue (skipBlockedIssues is enabled).",
     ]);
   });
 

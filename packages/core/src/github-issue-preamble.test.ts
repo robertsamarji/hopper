@@ -60,6 +60,7 @@ const runStaticGhIssueProcess: GhGraphqlProcessRunner = async () =>
             state: "OPEN",
             issueType: null,
             subIssuesSummary: { total: 0 },
+            issueDependenciesSummary: { blockedBy: 0 },
             labels: {
               nodes: [],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -110,6 +111,7 @@ const makeIssueDetails = (
   state: "OPEN",
   issueType: "Task",
   subIssuesSummary: { total: 0 },
+  issueDependenciesSummary: { blockedBy: 0 },
   labels: ["ready-for-agent", "core"],
   body: "Build prompt step execution.\n\n```ts\nconst x = 1;\n```",
   comments: [
@@ -234,6 +236,7 @@ describe("fetchGitHubIssueContext", () => {
                 state: "OPEN",
                 issueType: { name: "Task" },
                 subIssuesSummary: { total: 2 },
+                issueDependenciesSummary: { blockedBy: 1 },
                 labels: {
                   nodes: [{ name: "ready-for-agent" }],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -265,6 +268,10 @@ describe("fetchGitHubIssueContext", () => {
     });
 
     expect(result.ok).toBe(true);
+    expect(GITHUB_ISSUE_CONTEXT_QUERY).toContain("issueDependenciesSummary");
+    expect(GITHUB_ISSUE_CONTEXT_QUERY).toContain("blockedBy");
+    expect(GITHUB_PARENT_ISSUE_QUERY).toContain("issueDependenciesSummary");
+    expect(GITHUB_PARENT_ISSUE_QUERY).toContain("blockedBy");
     expect(queries).toEqual([GITHUB_ISSUE_CONTEXT_QUERY]);
 
     if (result.ok) {
@@ -276,6 +283,7 @@ describe("fetchGitHubIssueContext", () => {
         state: "OPEN",
         issueType: "Task",
         subIssuesSummary: { total: 2 },
+        issueDependenciesSummary: { blockedBy: 1 },
         labels: ["ready-for-agent"],
         body: "Target body",
         comments: [
@@ -312,6 +320,7 @@ describe("fetchGitHubIssueContext", () => {
                   state: "OPEN",
                   issueType: null,
                   subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 2 },
                   labels: {
                     nodes: [{ name: "ready-for-agent" }],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -369,6 +378,7 @@ describe("fetchGitHubIssueContext", () => {
                 state: "OPEN",
                 issueType: { name: "Feature" },
                 subIssuesSummary: { total: 3 },
+                issueDependenciesSummary: { blockedBy: 0 },
                 labels: {
                   nodes: [{ name: "spec" }],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -414,6 +424,9 @@ describe("fetchGitHubIssueContext", () => {
       expect(result.context.parent?.number).toBe(38);
       expect(result.context.parent?.title).toBe("Parent spec");
       expect(result.context.parent?.issueType).toBe("Feature");
+      expect(result.context.parent?.issueDependenciesSummary).toEqual({
+        blockedBy: 0,
+      });
     }
   });
 
@@ -440,6 +453,7 @@ describe("fetchGitHubIssueContext", () => {
                   state: "OPEN",
                   issueType: null,
                   subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 0 },
                   labels: {
                     nodes: [],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -474,6 +488,7 @@ describe("fetchGitHubIssueContext", () => {
                 state: "OPEN",
                 issueType: { name: "Epic" },
                 subIssuesSummary: { total: 1 },
+                issueDependenciesSummary: { blockedBy: 0 },
                 labels: {
                   nodes: [],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -560,9 +575,10 @@ describe("fetchGitHubIssueContext", () => {
     });
   });
 
-  it("populates subIssuesSummary so context.issue satisfies FlowFilterIssueInput without changing XML preamble", () => {
+  it("populates subIssuesSummary and issueDependenciesSummary so context.issue satisfies FlowFilterIssueInput without changing XML preamble", () => {
     const issue = makeIssueDetails({
       subIssuesSummary: { total: 3 },
+      issueDependenciesSummary: { blockedBy: 2 },
       labels: ["ready-for-agent"],
       issueType: "Task",
     });
@@ -571,6 +587,7 @@ describe("fetchGitHubIssueContext", () => {
       includeLabels: { mode: "all" },
       excludeLabels: { mode: "none" },
       skipParentIssues: true,
+      skipBlockedIssues: false,
       excludeIssueTypes: { mode: "none" },
     });
 
@@ -582,5 +599,7 @@ describe("fetchGitHubIssueContext", () => {
     const xml = formatGitHubIssuePreamble({ issue, parent: null });
     expect(xml).not.toContain("subIssuesSummary");
     expect(xml).not.toContain("sub-issues");
+    expect(xml).not.toContain("issueDependenciesSummary");
+    expect(xml).not.toContain("blockedBy");
   });
 });

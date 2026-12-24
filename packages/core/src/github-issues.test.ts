@@ -66,6 +66,7 @@ interface MockIssueNode {
   labels: MockLabelsConnection;
   issueType: { name: string } | null;
   subIssuesSummary: { total: number };
+  issueDependenciesSummary: { blockedBy: number };
 }
 
 type MockGraphqlResponseBody =
@@ -162,6 +163,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   },
                   issueType: { name: "Task" },
                   subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 0 },
                 },
               ],
               pageInfo: { hasNextPage: true, endCursor: "cursor-page-1" },
@@ -184,6 +186,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   },
                   issueType: null,
                   subIssuesSummary: { total: 2 },
+                  issueDependenciesSummary: { blockedBy: 3 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: "cursor-page-2" },
@@ -209,6 +212,7 @@ describe("fetchOpenRepositoryIssues", () => {
           labels: ["hopper", "ready-for-agent"],
           issueType: "Task",
           subIssuesSummary: { total: 0 },
+          issueDependenciesSummary: { blockedBy: 0 },
         },
         {
           number: 11,
@@ -217,10 +221,16 @@ describe("fetchOpenRepositoryIssues", () => {
           labels: [],
           issueType: null,
           subIssuesSummary: { total: 2 },
+          issueDependenciesSummary: { blockedBy: 3 },
         },
       ],
     });
 
+    expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain(
+      "orderBy: { field: CREATED_AT, direction: ASC }"
+    );
+    expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain("issueDependenciesSummary");
+    expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain("blockedBy");
     expect(requests).toHaveLength(2);
     expect(requests[0]).toMatchObject({
       url: "https://api.github.com/graphql",
@@ -259,6 +269,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   },
                   issueType: { name: "Feature" },
                   subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 0 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -308,6 +319,7 @@ describe("fetchOpenRepositoryIssues", () => {
           labels: ["label-1", "label-2", "label-3", "label-4"],
           issueType: "Feature",
           subIssuesSummary: { total: 0 },
+          issueDependenciesSummary: { blockedBy: 0 },
         },
       ],
     });
@@ -352,6 +364,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   },
                   issueType: null,
                   subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 1 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -390,6 +403,7 @@ describe("fetchOpenRepositoryIssues", () => {
           labels: ["hopper"],
           issueType: null,
           subIssuesSummary: { total: 0 },
+          issueDependenciesSummary: { blockedBy: 1 },
         },
       ],
     });
@@ -575,6 +589,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   },
                   issueType: { name: "Task" },
                   subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 0 },
                 },
                 {
                   number: 38,
@@ -586,6 +601,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   },
                   issueType: { name: "Epic" },
                   subIssuesSummary: { total: 4 },
+                  issueDependenciesSummary: { blockedBy: 0 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -608,6 +624,7 @@ describe("fetchOpenRepositoryIssues", () => {
       },
       excludeLabels: { mode: "none" },
       skipParentIssues: true,
+      skipBlockedIssues: false,
       excludeIssueTypes: { mode: "any", types: ["Epic"] },
     };
 

@@ -25,6 +25,7 @@ const makeValidConfig = () => ({
     },
     excludeLabels: { mode: "any" as const, labels: ["needs-updating"] },
     skipParentIssues: true,
+    skipBlockedIssues: true,
     excludeIssueTypes: { mode: "any" as const, types: ["Epic", "Feature"] },
   },
   pipelines: {
@@ -408,6 +409,7 @@ describe("HopperConfigSchema", () => {
           includeLabels: { mode: "all" },
           excludeLabels: { mode: "none" },
           skipParentIssues: false,
+          skipBlockedIssues: false,
           excludeIssueTypes: { mode: "none" },
         },
       }).success
@@ -442,6 +444,27 @@ describe("HopperConfigSchema", () => {
         },
       }).success
     ).toBe(false);
+
+    const { skipBlockedIssues: _, ...flowWithoutSkipBlockedIssues } = base.flow;
+
+    expect(
+      HopperConfigSchema.safeParse({
+        ...base,
+        flow: flowWithoutSkipBlockedIssues,
+      }).success
+    ).toBe(false);
+
+    for (const invalidSkipBlocked of ["true", 1, 0, null, undefined, {}, []]) {
+      expect(
+        HopperConfigSchema.safeParse({
+          ...base,
+          flow: {
+            ...base.flow,
+            skipBlockedIssues: invalidSkipBlocked,
+          },
+        }).success
+      ).toBe(false);
+    }
   });
 
   it("matches the committed Draft 2020-12 JSON Schema at schemas/hopper.v1.schema.json byte-for-byte", async () => {

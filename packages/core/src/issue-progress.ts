@@ -116,6 +116,12 @@ const formatSingleFlowFilterReason = (
       return `Issue is a parent issue with ${reason.subIssueCount} ${noun} (skipParentIssues is enabled).`;
     }
 
+    case "blocked-issue": {
+      const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
+
+      return `Issue is blocked by ${reason.openBlockerCount} open ${noun} (skipBlockedIssues is enabled).`;
+    }
+
     case "excluded-issue-type": {
       return `Has excluded Issue Type: ${reason.issueType}.`;
     }

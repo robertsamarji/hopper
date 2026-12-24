@@ -43,6 +43,7 @@ const COMMAND_ONLY_CONFIG: HopperConfig = {
     includeLabels: { mode: "match-all", labels: ["ready"] },
     excludeLabels: { mode: "any", labels: ["blocked"] },
     skipParentIssues: true,
+    skipBlockedIssues: true,
     excludeIssueTypes: { mode: "any", types: ["Epic"] },
   },
   pipelines: {
@@ -93,6 +94,7 @@ const makeIssueContext = (
     state: "OPEN",
     issueType: "Feature",
     subIssuesSummary: { total: 0 },
+    issueDependenciesSummary: { blockedBy: 0 },
     labels: ["ready"],
     body: "Issue body",
     comments: [],
@@ -255,6 +257,7 @@ describe("executeIssue", () => {
                 labels: ["blocked"],
                 issueType: "Epic",
                 subIssuesSummary: { total: 2 },
+                issueDependenciesSummary: { blockedBy: 3 },
               }),
             });
           },
@@ -294,6 +297,9 @@ describe("executeIssue", () => {
       expect(errOutput).toContain("  - Has excluded label: blocked.");
       expect(errOutput).toContain(
         "  - Issue is a parent issue with 2 sub-issues"
+      );
+      expect(errOutput).toContain(
+        "  - Issue is blocked by 3 open issues (skipBlockedIssues is enabled)."
       );
       expect(errOutput).toContain("  - Has excluded Issue Type: Epic.");
 
