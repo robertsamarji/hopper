@@ -183,4 +183,143 @@ describe("hopper runs CLI surface", () => {
     },
     CLI_TEST_TIMEOUT_MS
   );
+
+  test(
+    "supports --flow and --trigger filtering, FLOW column, and runs delete --flow via CLI",
+    async () => {
+      const stateHome = makeTempDir();
+      const dbPath = path.join(stateHome, "hopper", "runs.db");
+      const store = createRunStore({ dbPath });
+
+      let issueRunId: string;
+      let flowRun1Id: string;
+      let flowRun2Id: string;
+
+      try {
+        const issueRun = store.createRun({
+          repo: "Acme/Hopper",
+          projectRoot: "/workspace/hopper",
+          pipelineName: "implement",
+          conversation: "isolated",
+          trigger: "issue",
+          startedAt: "2026-12-23T10:00:00.000Z",
+          issue: {
+            number: 70,
+            title: "Issue run",
+            url: "https://github.com/Acme/Hopper/issues/70",
+            labels: [],
+            issueType: null,
+            parentNumber: null,
+          },
+        });
+
+        issueRunId = issueRun.id;
+
+        const flowRun1 = store.createRun({
+          repo: "Acme/Hopper",
+          projectRoot: "/workspace/hopper",
+          pipelineName: "implement",
+          conversation: "isolated",
+          trigger: "flow",
+          flowId: "flow-20261224-100000-abc123",
+          startedAt: "2026-12-23T11:00:00.000Z",
+          issue: {
+            number: 71,
+            title: "Flow run 1",
+            url: "https://github.com/Acme/Hopper/issues/71",
+            labels: [],
+            issueType: null,
+            parentNumber: null,
+          },
+        });
+
+        flowRun1Id = flowRun1.id;
+
+        const flowRun2 = store.createRun({
+          repo: "Other/Repo",
+          projectRoot: "/workspace/other",
+          pipelineName: "implement",
+          conversation: "isolated",
+          trigger: "flow",
+          flowId: "flow-20261224-100000-abc123",
+          startedAt: "2026-12-23T12:00:00.000Z",
+          issue: {
+            number: 72,
+            title: "Flow run 2",
+            url: "https://github.com/Other/Repo/issues/72",
+            labels: [],
+            issueType: null,
+            parentNumber: null,
+          },
+        });
+
+        flowRun2Id = flowRun2.id;
+      } finally {
+        store.close();
+      }
+
+      const flowListRes = await runCli(
+        [
+          "runs",
+          "--all",
+          "--flow",
+          "flow-20261224-100000-abc123",
+          "--trigger",
+          "flow",
+        ],
+        { stateHome }
+      );
+
+      expect(flowListRes.exitCode).toBe(0);
+      expect(flowListRes.stdout).toContain("FLOW");
+      expect(flowListRes.stdout).toContain("flow-20261224-100000-abc123");
+      expect(flowListRes.stdout).toContain(flowRun1Id);
+      expect(flowListRes.stdout).toContain(flowRun2Id);
+      expect(flowListRes.stdout).not.toContain(issueRunId);
+
+      const contradictoryRes = await runCli(
+        [
+          "runs",
+          "--all",
+          "--flow",
+          "flow-20261224-100000-abc123",
+          "--trigger",
+          "issue",
+        ],
+        { stateHome }
+      );
+
+      expect(contradictoryRes.exitCode).toBe(1);
+      expect(contradictoryRes.stderr).toContain("--flow");
+
+      const deleteFlowRes = await runCli(
+        [
+          "runs",
+          "delete",
+          "--flow",
+          "flow-20261224-100000-abc123",
+          "-y",
+          "--format",
+          "json",
+        ],
+        { stateHome }
+      );
+
+      expect(deleteFlowRes.exitCode).toBe(0);
+      expect(JSON.parse(deleteFlowRes.stdout)).toEqual({
+        deletedIds: [flowRun2Id, flowRun1Id],
+        deletedCount: 2,
+      });
+
+      const remainingRes = await runCli(["runs", "--all", "--format", "json"], {
+        stateHome,
+      });
+
+      expect(remainingRes.exitCode).toBe(0);
+      expect(JSON.parse(remainingRes.stdout)).toEqual([
+        expect.objectContaining({ id: issueRunId }),
+      ]);
+    },
+    CLI_TEST_TIMEOUT_MS
+  );
 });

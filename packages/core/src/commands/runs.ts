@@ -1,6 +1,7 @@
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
+import { pickRunsListFlags } from "../runs-query.ts";
 import {
   executeRunsDelete,
   executeRunsList,
@@ -27,8 +28,12 @@ export const runsShowCommand = defineCommand({
 
 export const runsDeleteCommand = defineCommand({
   name: "delete",
-  description: "Delete one or more recorded Runs by ID",
+  description: "Delete recorded Runs by ID or by Flow ID",
   options: {
+    flow: option(z.string().optional(), {
+      description:
+        "Delete all Runs belonging to a Flow ID (mutually exclusive with <run-id...>)",
+    }),
     yes: option(z.boolean().default(false), {
       short: "y",
       description: "Delete without prompting for confirmation",
@@ -47,6 +52,7 @@ export const runsDeleteCommand = defineCommand({
     const result = await executeRunsDelete(
       positional,
       {
+        flow: flags.flow,
         yes: flags.yes,
       },
       {
@@ -83,6 +89,12 @@ export const runsCommandOptions = {
   pipeline: option(z.string().optional(), {
     description: "Filter Runs by Pipeline name",
   }),
+  flow: option(z.string().optional(), {
+    description: "Filter Runs by Flow ID (exact match)",
+  }),
+  trigger: option(z.string().optional(), {
+    description: "Filter Runs by trigger (issue|flow)",
+  }),
   limit: option(z.string().optional(), {
     description: "Maximum number of Runs to show (no limit when omitted)",
   }),
@@ -95,29 +107,19 @@ const baseRunsCommand = defineCommand({
   handler: async ({ positional, flags, cwd, env, formatExplicit, output }) => {
     if (positional.length > 0) {
       defaultStderr(
-        `Unknown subcommand or argument "${positional[0]}". Expected "hopper runs [options]", "hopper runs show <run-id>", or "hopper runs delete <run-id...>".`
+        `Unknown subcommand or argument "${positional[0]}". Expected "hopper runs [options]", "hopper runs show <run-id>", or "hopper runs delete <run-id...> | --flow <flow-id>".`
       );
       process.exitCode = EXIT_FAILURE;
 
       return;
     }
 
-    const result = await executeRunsList(
-      {
-        all: flags.all,
-        repo: flags.repo,
-        status: flags.status,
-        issue: flags.issue,
-        pipeline: flags.pipeline,
-        limit: flags.limit,
-      },
-      {
-        cwd,
-        env,
-        formatExplicit,
-        output,
-      }
-    );
+    const result = await executeRunsList(pickRunsListFlags(flags), {
+      cwd,
+      env,
+      formatExplicit,
+      output,
+    });
 
     if (result.exitCode !== 0) {
       process.exitCode = result.exitCode;

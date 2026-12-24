@@ -9,6 +9,7 @@ import {
 import {
   buildListRunsFilter,
   hasActiveRunsFilters,
+  parseFlowFlag,
   parseRunsListFlags,
   resolveRunsEmptyState,
   resolveRunsScope,
@@ -60,7 +61,16 @@ export interface RunsShowOptions extends RunsCommandBaseOptions {
 
 export interface RunsDeleteFlagInput {
   yes?: boolean;
+  flow?: string;
 }
+
+export type RunsDeleteTarget =
+  | { mode: "ids"; ids: string[] }
+  | { mode: "flow"; flowId: string };
+
+export type ParseRunsDeleteTargetResult =
+  | { ok: true; target: RunsDeleteTarget }
+  | { ok: false; message: string };
 
 export interface RunsDeleteOptions extends RunsCommandBaseOptions {
   stdinIsTTY?: boolean;
@@ -162,13 +172,16 @@ const writeLines = (
   }
 };
 
+const DELETE_USAGE_MESSAGE =
+  "Usage: hopper runs delete <run-id...> [-y|--yes] | hopper runs delete --flow <flow-id> [-y|--yes]";
+
 const dedupeNonEmptyRunIds = (
   positional: readonly string[]
 ): { ok: true; ids: string[] } | { ok: false; message: string } => {
   if (positional.length === 0) {
     return {
       ok: false,
-      message: "Usage: hopper runs delete <run-id...> [-y|--yes]",
+      message: DELETE_USAGE_MESSAGE,
     };
   }
 
@@ -192,6 +205,46 @@ const dedupeNonEmptyRunIds = (
   }
 
   return { ok: true, ids };
+};
+
+export const parseRunsDeleteTarget = (
+  positional: readonly string[],
+  flags: RunsDeleteFlagInput
+): ParseRunsDeleteTargetResult => {
+  const hasFlow = flags.flow !== undefined;
+  const hasPositional = positional.length > 0;
+
+  if (hasFlow && hasPositional) {
+    return {
+      ok: false,
+      message:
+        "Cannot combine --flow with positional <run-id...> arguments. Pass either <run-id...> or --flow <flow-id>.",
+    };
+  }
+
+  if (flags.flow !== undefined) {
+    const flowResult = parseFlowFlag(flags.flow);
+
+    if (!flowResult.ok) {
+      return flowResult;
+    }
+
+    return {
+      ok: true,
+      target: { mode: "flow", flowId: flowResult.flowId },
+    };
+  }
+
+  const parsedIds = dedupeNonEmptyRunIds(positional);
+
+  if (!parsedIds.ok) {
+    return parsedIds;
+  }
+
+  return {
+    ok: true,
+    target: { mode: "ids", ids: parsedIds.ids },
+  };
 };
 
 const formatRunningWarningLines = (
@@ -389,6 +442,41 @@ const confirmDeleteTargetRuns = async (
   return "proceed";
 };
 
+const resolveDeleteTargets = (
+  store: RunStore,
+  target: RunsDeleteTarget
+):
+  | { ok: true; found: RunHeader[]; ids: string[] }
+  | { ok: false; message: string } => {
+  if (target.mode === "flow") {
+    const found = store.listRuns({ flowId: target.flowId });
+
+    if (found.length === 0) {
+      return {
+        ok: false,
+        message: `No runs found for flow "${target.flowId}".`,
+      };
+    }
+
+    return {
+      ok: true,
+      found,
+      ids: found.map((run) => run.id),
+    };
+  }
+
+  const { found, missingIds } = store.getRunHeaders(target.ids);
+
+  if (missingIds.length > 0) {
+    return {
+      ok: false,
+      message: formatMissingIdsMessage(missingIds),
+    };
+  }
+
+  return { ok: true, found, ids: target.ids };
+};
+
 export const executeRunsDelete = async (
   positional: readonly string[],
   flags: RunsDeleteFlagInput,
@@ -400,25 +488,24 @@ export const executeRunsDelete = async (
   const formatExplicit = options.formatExplicit === true;
   const skipConfirmation = flags.yes === true;
 
-  const parsedIds = dedupeNonEmptyRunIds(positional);
+  const parsedTarget = parseRunsDeleteTarget(positional, flags);
 
-  if (!parsedIds.ok) {
-    stderr(parsedIds.message);
+  if (!parsedTarget.ok) {
+    stderr(parsedTarget.message);
 
     return { exitCode: EXIT_FAILURE };
   }
 
-  const { ids } = parsedIds;
-
   return await withRunStoreAsync(options, stderr, async (store) => {
-    const { found, missingIds } = store.getRunHeaders(ids);
+    const resolved = resolveDeleteTargets(store, parsedTarget.target);
 
-    if (missingIds.length > 0) {
-      stderr(formatMissingIdsMessage(missingIds));
+    if (!resolved.ok) {
+      stderr(resolved.message);
 
       return { exitCode: EXIT_FAILURE };
     }
 
+    const { found, ids } = resolved;
     const runningRuns = found.filter((run) => run.status === "running");
 
     const gate = await confirmDeleteTargetRuns(found, runningRuns, {

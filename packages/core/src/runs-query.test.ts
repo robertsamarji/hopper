@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  buildListRunsFilter,
+  hasActiveRunsFilters,
   parseRunsListFlags,
+  pickRunsListFlags,
   resolveRunsEmptyState,
   resolveRunsScope,
 } from "./runs-query.ts";
@@ -17,6 +20,8 @@ describe("parseRunsListFlags", () => {
         status: null,
         issueNumber: null,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: null,
       },
     });
@@ -32,6 +37,8 @@ describe("parseRunsListFlags", () => {
         status: null,
         issueNumber: null,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: null,
       },
     });
@@ -51,6 +58,8 @@ describe("parseRunsListFlags", () => {
         status: null,
         issueNumber: null,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: null,
       },
     });
@@ -82,11 +91,13 @@ describe("parseRunsListFlags", () => {
     }
   });
 
-  test("parses --status, --issue (n and #n), --pipeline, and --limit", () => {
+  test("parses --status, --issue (n and #n), --pipeline, --flow, --trigger, and --limit", () => {
     const result = parseRunsListFlags({
       status: "failed",
       issue: "#42",
       pipeline: " implement ",
+      flow: "  flow-20261224-100000-abc123  ",
+      trigger: "flow",
       limit: "25",
     });
 
@@ -97,6 +108,8 @@ describe("parseRunsListFlags", () => {
         status: "failed",
         issueNumber: 42,
         pipelineName: "implement",
+        flowId: "flow-20261224-100000-abc123",
+        trigger: "flow",
         limit: 25,
       },
     });
@@ -115,9 +128,51 @@ describe("parseRunsListFlags", () => {
         status: null,
         issueNumber: 7,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: 5,
       },
     });
+  });
+
+  test("validates --flow and --trigger with exact error contracts and rejects --flow + --trigger issue", () => {
+    expect(parseRunsListFlags({ flow: "" })).toEqual({
+      ok: false,
+      message: "Invalid --flow value: flow ID must not be empty.",
+    });
+    expect(parseRunsListFlags({ flow: "   " })).toEqual({
+      ok: false,
+      message: "Invalid --flow value: flow ID must not be empty.",
+    });
+    expect(parseRunsListFlags({ trigger: "manual" })).toEqual({
+      ok: false,
+      message:
+        'Invalid --trigger value "manual". Expected one of: issue, flow.',
+    });
+    expect(parseRunsListFlags({ trigger: " issue " })).toEqual({
+      ok: true,
+      query: {
+        scope: { mode: "default" },
+        status: null,
+        issueNumber: null,
+        pipelineName: null,
+        flowId: null,
+        trigger: "issue",
+        limit: null,
+      },
+    });
+
+    const contradictory = parseRunsListFlags({
+      flow: "flow-20261224-100000-abc123",
+      trigger: "issue",
+    });
+
+    expect(contradictory.ok).toBe(false);
+
+    if (!contradictory.ok) {
+      expect(contradictory.message).toContain("--flow");
+      expect(contradictory.message).toContain("--trigger issue");
+    }
   });
 
   test("rejects invalid --status, --issue, --pipeline, and --limit", () => {
@@ -210,6 +265,8 @@ describe("resolveRunsEmptyState", () => {
         status: "failed",
         issueNumber: null,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: null,
       },
       storeHasAnyRuns: true,
@@ -218,6 +275,81 @@ describe("resolveRunsEmptyState", () => {
     expect(empty).toEqual({
       kind: "filtered-empty",
       lines: ["No runs match the active filters."],
+    });
+  });
+
+  test("counts flowId and trigger as active filters in hasActiveRunsFilters and buildListRunsFilter", () => {
+    const flowQuery = {
+      scope: { mode: "default" as const },
+      status: null,
+      issueNumber: null,
+      pipelineName: null,
+      flowId: "flow-20261224-100000-abc123",
+      trigger: null,
+      limit: null,
+    };
+
+    const triggerQuery = {
+      scope: { mode: "default" as const },
+      status: null,
+      issueNumber: null,
+      pipelineName: null,
+      flowId: null,
+      trigger: "flow" as const,
+      limit: null,
+    };
+
+    expect(hasActiveRunsFilters(flowQuery)).toBe(true);
+    expect(hasActiveRunsFilters(triggerQuery)).toBe(true);
+
+    expect(
+      buildListRunsFilter(
+        { mode: "current-repo", repo: "Acme/Hopper", repoKey: "acme/hopper" },
+        { ...flowQuery, trigger: "flow" }
+      )
+    ).toEqual({
+      repo: "acme/hopper",
+      flowId: "flow-20261224-100000-abc123",
+      trigger: "flow",
+    });
+
+    expect(
+      resolveRunsEmptyState({
+        scope: {
+          mode: "current-repo",
+          repo: "Acme/Hopper",
+          repoKey: "acme/hopper",
+        },
+        query: flowQuery,
+        storeHasAnyRuns: true,
+      })
+    ).toEqual({
+      kind: "filtered-empty",
+      lines: ["No runs match the active filters."],
+    });
+  });
+
+  test("pickRunsListFlags extracts only the supported list flags", () => {
+    const picked = pickRunsListFlags({
+      all: true,
+      repo: "Acme/Hopper",
+      status: "failed",
+      issue: "42",
+      pipeline: "implement",
+      flow: "flow-1",
+      trigger: "flow",
+      limit: "10",
+    });
+
+    expect(picked).toEqual({
+      all: true,
+      repo: "Acme/Hopper",
+      status: "failed",
+      issue: "42",
+      pipeline: "implement",
+      flow: "flow-1",
+      trigger: "flow",
+      limit: "10",
     });
   });
 
@@ -233,6 +365,8 @@ describe("resolveRunsEmptyState", () => {
         status: null,
         issueNumber: null,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: null,
       },
       storeHasAnyRuns: true,
@@ -255,6 +389,8 @@ describe("resolveRunsEmptyState", () => {
         status: null,
         issueNumber: null,
         pipelineName: null,
+        flowId: null,
+        trigger: null,
         limit: null,
       },
       storeHasAnyRuns: false,
