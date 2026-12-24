@@ -6,5 +6,7 @@
 - Package example hopper config, which includes an example pipeline e.g. an implement pipeline with bun typescript. The example config can be added during setup (recommended) or installed subsequently. The example pipeline should effectively attempt to replicate the following 2 step workflow I use to implement tickets using agy:
   1. /implement-x #n
   2. /ship-ticket The "implement-x" ticket relies on the agent to remember to run tests and lint and typechecking etc, which can be split out into steps, whilst also placing the prompt instructions (like implement using tdd) in the correct order. Same with ship-ticket. The prompts in the steps should **not** rely on using repo skills or calling skill tools.
+- Once all built, test a scenario where you write a test pipeline. the first step is a prompt step and it asks a question before continuing. The 2nd step is a command step which just logs/prints some random output. I want to see how hopper handles this. I think just auto-accepting the recommended answer (if there is one) is a bad idea.
+- Update the README now that Hopper is essentially complete.
+- Release hopper.
 - Add nextjs marketing site and docs site. Use Shadcn components for marketing site. Use Fumadocs for docs.
-- Once all built, test a scenario where you write a test pipeline. the first step is a prompt step and it asks a question before continuing. The 2nd step is a command step which just logs/prints some random output. I want to see how hopper handles this. I think just auto-accepting the recommended answer (if there is one) is a bad idea. But then also test a permission request, in some cases we do want to auto-approve the request.
