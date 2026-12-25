@@ -210,6 +210,83 @@ jobs:
           "./release-stage/${{ matrix.target }}/hopper" --version
           "./release-stage/${{ matrix.target }}/hopper" --help
 
+          BIN_ABS="$PWD/release-stage/${{ matrix.target }}/hopper"
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+
+          STUB_BIN="${SMOKE_DIR}/stub-bin"
+          REPO_DIR="${SMOKE_DIR}/repo"
+          mkdir -p "$STUB_BIN" "$REPO_DIR"
+          git init -q "$REPO_DIR"
+
+          cat <<'EOF' > "${STUB_BIN}/agy"
+          #!/bin/sh
+          set -eu
+          case "${1:-}" in
+            --version)
+              printf 'agy 1.5.28\n'
+              ;;
+            login)
+              if [ "${2:-}" = "--status" ]; then
+                printf 'Signed in as smoke@example.com\n'
+              else
+                printf 'Unexpected agy login args: %s\n' "$*" >&2
+                exit 1
+              fi
+              ;;
+            models)
+              printf 'stub-primary-model\tStub Primary Model\n'
+              ;;
+            *)
+              printf 'Unexpected agy invocation: %s\n' "$*" >&2
+              exit 1
+              ;;
+          esac
+          EOF
+          chmod +x "${STUB_BIN}/agy"
+
+          (cd "$REPO_DIR" && PATH="${STUB_BIN}:${PATH}" "$BIN_ABS" init --yes)
+
+          if [ ! -s "${REPO_DIR}/hopper.json" ]; then
+            echo "Expected non-empty hopper.json after hopper init --yes" >&2
+            exit 1
+          fi
+
+          bun -e '
+            import { readFileSync } from "node:fs";
+            const raw = readFileSync(process.argv[1], "utf8");
+            const parsed = JSON.parse(raw);
+            if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+              throw new Error("Expected hopper.json to parse as a JSON object");
+            }
+            if (parsed.version !== 1 || !JSON.stringify(parsed.pipelines).includes("stub-primary-model")) {
+              throw new Error("Expected hopper.json v1 pipelines to reference stub-primary-model");
+            }
+          ' "${REPO_DIR}/hopper.json"
+
+          for prompt_file in \
+            implement.md \
+            fix-checks.md \
+            review-standards.md \
+            review-spec.md \
+            address-review.md \
+            verify.md \
+            ship.md; do
+            PROMPT_PATH="${REPO_DIR}/.hopper/prompts/${prompt_file}"
+            if [ ! -s "$PROMPT_PATH" ]; then
+              echo "Missing or empty starter prompt: ${PROMPT_PATH}" >&2
+              exit 1
+            fi
+            if ! grep -q '^# ' "$PROMPT_PATH"; then
+              echo "Starter prompt missing Markdown heading (# ): ${PROMPT_PATH}" >&2
+              exit 1
+            fi
+            if grep -Eiq '<h1>|<h1[[:space:]]|<!doctype' "$PROMPT_PATH"; then
+              echo "Starter prompt appears HTML-rendered instead of raw Markdown: ${PROMPT_PATH}" >&2
+              exit 1
+            fi
+          done
+
       - name: Smoke-test macOS binaries (native arm64 and Rosetta 2 x64)
         if: runner.os == 'macOS'
         shell: bash
@@ -219,6 +296,91 @@ jobs:
           ./release-stage/darwin-arm64/hopper --help
           arch -x86_64 ./release-stage/darwin-x64/hopper --version
           arch -x86_64 ./release-stage/darwin-x64/hopper --help
+
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+
+          STUB_BIN="${SMOKE_DIR}/stub-bin"
+          mkdir -p "$STUB_BIN"
+
+          cat <<'EOF' > "${STUB_BIN}/agy"
+          #!/bin/sh
+          set -eu
+          case "${1:-}" in
+            --version)
+              printf 'agy 1.5.28\n'
+              ;;
+            login)
+              if [ "${2:-}" = "--status" ]; then
+                printf 'Signed in as smoke@example.com\n'
+              else
+                printf 'Unexpected agy login args: %s\n' "$*" >&2
+                exit 1
+              fi
+              ;;
+            models)
+              printf 'stub-primary-model\tStub Primary Model\n'
+              ;;
+            *)
+              printf 'Unexpected agy invocation: %s\n' "$*" >&2
+              exit 1
+              ;;
+          esac
+          EOF
+          chmod +x "${STUB_BIN}/agy"
+
+          smoke_test_init() {
+            local target_label="$1"
+            shift
+            local repo_dir="${SMOKE_DIR}/repo-${target_label}"
+            mkdir -p "$repo_dir"
+            git init -q "$repo_dir"
+
+            (cd "$repo_dir" && PATH="${STUB_BIN}:${PATH}" "$@" init --yes)
+
+            if [ ! -s "${repo_dir}/hopper.json" ]; then
+              echo "Expected non-empty hopper.json after hopper init --yes (${target_label})" >&2
+              exit 1
+            fi
+
+            bun -e '
+              import { readFileSync } from "node:fs";
+              const raw = readFileSync(process.argv[1], "utf8");
+              const parsed = JSON.parse(raw);
+              if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+                throw new Error("Expected hopper.json to parse as a JSON object");
+              }
+              if (parsed.version !== 1 || !JSON.stringify(parsed.pipelines).includes("stub-primary-model")) {
+                throw new Error("Expected hopper.json v1 pipelines to reference stub-primary-model");
+              }
+            ' "${repo_dir}/hopper.json"
+
+            for prompt_file in \
+              implement.md \
+              fix-checks.md \
+              review-standards.md \
+              review-spec.md \
+              address-review.md \
+              verify.md \
+              ship.md; do
+              local prompt_path="${repo_dir}/.hopper/prompts/${prompt_file}"
+              if [ ! -s "$prompt_path" ]; then
+                echo "Missing or empty starter prompt (${target_label}): ${prompt_path}" >&2
+                exit 1
+              fi
+              if ! grep -q '^# ' "$prompt_path"; then
+                echo "Starter prompt missing Markdown heading (# ) (${target_label}): ${prompt_path}" >&2
+                exit 1
+              fi
+              if grep -Eiq '<h1>|<h1[[:space:]]|<!doctype' "$prompt_path"; then
+                echo "Starter prompt appears HTML-rendered instead of raw Markdown (${target_label}): ${prompt_path}" >&2
+                exit 1
+              fi
+            done
+          }
+
+          smoke_test_init darwin-arm64 "$PWD/release-stage/darwin-arm64/hopper"
+          smoke_test_init darwin-x64 arch -x86_64 "$PWD/release-stage/darwin-x64/hopper"
 
       - name: Package release archives
         shell: bash
