@@ -4,6 +4,7 @@ import {
   createUpgradeCommand,
   flowCommand,
   HOPPER_CLI_NAME,
+  initCommand,
   INTERNAL_UPDATE_CHECK_ENV,
   issueCommand,
   refreshUpdateCheckCache,
@@ -39,6 +40,8 @@ const cli = await createCLI({
 });
 
 cli.command(setupCommand);
+
+cli.command(initCommand);
 
 cli.command(issueCommand);
 

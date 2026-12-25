@@ -743,7 +743,12 @@ describe("formatHopperConfigValidationReport", () => {
       expect(report).toContain(path.join(emptyDir, "hopper.json"));
       expect(report).toContain("Phase 1 (Discovery & Read)");
       expect(report).toContain("- <root>:");
-      expect(report).toContain("Hint:");
+      expect(report).toContain(
+        "Hint: Run `hopper init` or create `hopper.json` at your project root."
+      );
+      expect(phase1Failure.issues[0].hint).toBe(
+        "Run `hopper init` or create `hopper.json` at your project root."
+      );
     }
 
     const failure = validateHopperConfigObject(
