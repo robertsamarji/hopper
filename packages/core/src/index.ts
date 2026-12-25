@@ -724,6 +724,17 @@ export type {
   WriteStarterConfigFilesOptions,
 } from "./starter-config/writer.ts";
 
+export { executeInit } from "./init.ts";
+
+export type {
+  InitCommandResult,
+  InitFlagInput,
+  InitPrompt,
+  InitRunOptions,
+} from "./init.ts";
+
+export { initCommand } from "./commands/init.ts";
+
 export {
   formatStarterConfigSummary,
   scaffoldStarterConfig,

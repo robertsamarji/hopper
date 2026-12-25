@@ -750,7 +750,7 @@ export const loadHopperConfig = async (
         {
           path: "<root>",
           message: `Hopper Config file not found at ${location.configPath}.`,
-          hint: `Create \`${HOPPER_CONFIG_FILENAME}\` at your project root.`,
+          hint: `Run \`hopper init\` or create \`${HOPPER_CONFIG_FILENAME}\` at your project root.`,
         },
       ]);
     }
