@@ -413,8 +413,17 @@ export const runPromptFilesystemPreflight = async (
   };
 };
 
+export interface AgyModelCatalogEntry {
+  slug: string;
+  label: string;
+}
+
 export type ParseAgyModelsResult =
-  | { ok: true; slugs: ReadonlySet<string> }
+  | {
+      ok: true;
+      slugs: ReadonlySet<string>;
+      models: readonly AgyModelCatalogEntry[];
+    }
   | { ok: false; reason: string };
 
 export interface RunAgyPreflightOptions {
@@ -484,6 +493,7 @@ export const parseAgyModelsOutput = (stdout: string): ParseAgyModelsResult => {
   }
 
   const slugs = new Set<string>();
+  const models: AgyModelCatalogEntry[] = [];
 
   for (const line of lines) {
     const tabIndex = line.indexOf("\t");
@@ -496,23 +506,25 @@ export const parseAgyModelsOutput = (stdout: string): ParseAgyModelsResult => {
     }
 
     const slug = line.slice(0, tabIndex);
-    const label = line.slice(tabIndex + 1).trim();
+    const rawLabel = line.slice(tabIndex + 1).trim();
 
-    if (
-      slug.length === 0 ||
-      WHITESPACE_PATTERN.test(slug) ||
-      label.length === 0
-    ) {
+    if (slug.length === 0 || WHITESPACE_PATTERN.test(slug)) {
       return {
         ok: false,
         reason: `Unparseable \`agy models\` entry (expected "<slug>\\t<label>"): ${JSON.stringify(line)}.`,
       };
     }
 
-    slugs.add(slug);
+    if (!slugs.has(slug)) {
+      slugs.add(slug);
+      models.push({
+        slug,
+        label: rawLabel.length > 0 ? rawLabel : slug,
+      });
+    }
   }
 
-  return { ok: true, slugs };
+  return { ok: true, slugs, models };
 };
 
 const collectCommandStepModelRefs = (

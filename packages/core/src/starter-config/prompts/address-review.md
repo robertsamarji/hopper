@@ -1,0 +1,20 @@
+# Address Code Review Findings for Issue #{{issue.number}}
+
+Triage and resolve the review findings produced by the standards and spec reviews for issue `#{{issue.number}}`.
+
+## Rules
+
+- Do not invoke slash commands or skill tools, and do not assume any repository-specific skills exist.
+- Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
+- Do not run git branch, commit, push, PR, or GitHub issue-editing commands — shipping is handled exclusively by the `ship` step.
+
+## Workflow
+
+1. Read `<step-context name="review-standards">` and `<step-context name="review-spec">` inside `<hopper-run-context>`.
+2. If both reviews report zero findings or `NO CHANGES`, make no edits, state that there were no review findings to address, and finish cleanly.
+3. Triage and fix findings:
+   - Fix every valid `[HARD VIOLATION]`, `[SPEC GAP]`, `[DEFECT]`, and `[SCOPE CREEP]` finding.
+   - Evaluate each `[JUDGEMENT CALL]` finding and apply every clearly warranted improvement or refactoring (this step is the designated place for refactoring).
+   - If you dismiss a `[JUDGEMENT CALL]` finding, record a concise 1-line rationale explaining why it was left unchanged.
+4. Run targeted tests and checks covering every modified file to confirm all fixes pass without regressions.
+5. In your summary, list each addressed finding, any dismissed `[JUDGEMENT CALL]` with its 1-line rationale, and the commands verified.

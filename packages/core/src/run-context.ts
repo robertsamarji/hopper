@@ -11,6 +11,7 @@ export const HOPPER_STEP_SUMMARIZATION_PROMPT = [
   "- Concrete files created, edited, or inspected and key changes made",
   "- Commands, checks, or tests run and their observed outcomes",
   "- Important decisions, assumptions, blockers, or remaining work",
+  "- Structured review findings, verification verdicts, and per-criterion checklists verbatim when produced by this step",
   "Output only the summary text with no conversational preamble.",
 ].join("\n");
 
