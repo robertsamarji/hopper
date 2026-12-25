@@ -309,6 +309,7 @@ export {
 } from "./hopper-config-preflight.ts";
 
 export type {
+  AgyModelCatalogEntry,
   AgyPreflightInterrupted,
   AgyPreflightResult,
   AgyPreflightSuccess,
@@ -666,3 +667,34 @@ export {
   runsDeleteCommand,
   runsShowCommand,
 } from "./commands/runs.ts";
+
+export {
+  composeStarterFinalChecksCommand,
+  detectStarterConfigScripts,
+} from "./starter-config/scripts.ts";
+
+export type {
+  DetectStarterConfigScriptsOptions,
+  StarterConfigCommandSlots,
+  StarterConfigPackageJsonStatus,
+  StarterConfigResolvedScripts,
+  StarterConfigScriptDetectionResult,
+  StarterConfigScriptSlotResolution,
+} from "./starter-config/scripts.ts";
+
+export {
+  buildStarterConfig,
+  getStarterConfigPromptAssets,
+  serializeStarterConfig,
+  STARTER_CONFIG_DEFAULT_PIPELINE,
+  STARTER_CONFIG_FLOW_FILTER,
+  STARTER_CONFIG_SCHEMA_URL,
+} from "./starter-config/builder.ts";
+
+export type {
+  BuildStarterConfigInput,
+  BuildStarterConfigScriptsInput,
+  BuiltStarterConfig,
+  StarterConfigManifestEntry,
+  StarterConfigPromptAsset,
+} from "./starter-config/builder.ts";

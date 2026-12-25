@@ -11,8 +11,11 @@ import {
 } from "./run-context.ts";
 
 describe("run-context", () => {
-  it("exports a non-empty built-in handoff summarization prompt", () => {
+  it("exports a non-empty built-in handoff summarization prompt with structured-handoff preservation", () => {
     expect(HOPPER_STEP_SUMMARIZATION_PROMPT.trim().length).toBeGreaterThan(0);
+    expect(HOPPER_STEP_SUMMARIZATION_PROMPT).toContain(
+      "- Structured review findings, verification verdicts, and per-criterion checklists verbatim when produced by this step"
+    );
   });
 
   it("creates prompt Run Context entries with trimmed summary text", () => {

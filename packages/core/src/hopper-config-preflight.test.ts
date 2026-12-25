@@ -537,7 +537,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
 });
 
 describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
-  it("parses valid <slug>\\t<label> agy models output and rejects empty or malformed output", () => {
+  it("parses valid <slug>\\t<label> agy models output in order with slug label fallback and rejects malformed output", () => {
     const valid = parseAgyModelsOutput(
       "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-helium-low\tGemini Helium (Low)\n"
     );
@@ -548,12 +548,35 @@ describe("Phase 5: Live agy Preflight (Selected Pipeline Only)", () => {
       expect(valid.slugs.has("gemini-4-neon-high")).toBe(true);
       expect(valid.slugs.has("gemini-helium-low")).toBe(true);
       expect(valid.slugs.has("Gemini-4-Neon-High")).toBe(false);
+      expect(valid.models).toEqual([
+        { slug: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+        { slug: "gemini-helium-low", label: "Gemini Helium (Low)" },
+      ]);
+    }
+
+    const fallbackAndDedup = parseAgyModelsOutput(
+      "model-z\tModel Z\nslug-only\t   \nmodel-a\t\nmodel-z\tModel Z Duplicate\n"
+    );
+
+    expect(fallbackAndDedup.ok).toBe(true);
+
+    if (fallbackAndDedup.ok) {
+      expect([...fallbackAndDedup.slugs]).toEqual([
+        "model-z",
+        "slug-only",
+        "model-a",
+      ]);
+      expect(fallbackAndDedup.models).toEqual([
+        { slug: "model-z", label: "Model Z" },
+        { slug: "slug-only", label: "slug-only" },
+        { slug: "model-a", label: "model-a" },
+      ]);
     }
 
     expect(parseAgyModelsOutput("").ok).toBe(false);
     expect(parseAgyModelsOutput("   \n\t\n").ok).toBe(false);
     expect(parseAgyModelsOutput("not-a-tab-separated-line\n").ok).toBe(false);
-    expect(parseAgyModelsOutput("slug-only\t   \n").ok).toBe(false);
+    expect(parseAgyModelsOutput("\tMissing Slug\n").ok).toBe(false);
     expect(parseAgyModelsOutput("bad slug\tLabel\n").ok).toBe(false);
   });
 
