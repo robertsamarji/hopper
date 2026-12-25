@@ -1,5 +1,6 @@
-import { unlink } from "node:fs/promises";
+import { lstat, unlink } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 
 import type { PromptSpinnerFactory } from "@bunli/core";
 import { z } from "zod";
@@ -32,7 +33,9 @@ import type {
   GitHubFetch,
   GitHubTokenValidationResult,
 } from "./github-validation.ts";
-import { readProjectDotenvToken } from "./project-dotenv.ts";
+import { HOPPER_CONFIG_FILENAME } from "./hopper-config-schema.ts";
+import { findGitRoot, readProjectDotenvToken } from "./project-dotenv.ts";
+import { scaffoldStarterConfig } from "./starter-config/scaffold.ts";
 
 const EXIT_OK = 0;
 const EXIT_FAILURE = 1;
@@ -127,6 +130,7 @@ export interface SetupRunOptions {
   runGhProcess?: GhProcessRunner;
   runAgyProcess?: AgyProcessRunner;
   runInteractiveProcess?: InteractiveProcessRunner;
+  findGitRoot?: (cwd: string) => Promise<string | null>;
   prompt?: SetupPrompt;
   spinner?: SetupSpinnerFactory | PromptSpinnerFactory;
   signal?: AbortSignal;
@@ -153,6 +157,7 @@ interface SetupContext {
   runGhProcess?: GhProcessRunner;
   runAgyProcess?: AgyProcessRunner;
   runInteractiveProcess: InteractiveProcessRunner;
+  findGitRoot: (cwd: string) => Promise<string | null>;
   prompt?: SetupPrompt;
   spinner: SetupSpinnerFactory;
   signal?: AbortSignal;
@@ -178,6 +183,14 @@ type InvalidStoredTokenChoice =
   | "clear-gh-login"
   | "clear"
   | "skip";
+
+type StarterConfigStepResult =
+  | { status: "created"; configPath: string }
+  | { status: "already-exists"; configPath: string }
+  | { status: "skipped" }
+  | { status: "skipped-not-git" }
+  | { status: "skipped-agy-not-ready" }
+  | { status: "failed" };
 
 const createCancelledError = (): Error => {
   const err = new Error("Setup cancelled");
@@ -298,6 +311,7 @@ const createSetupContext = (options: SetupRunOptions): SetupContext => {
     runAgyProcess: options.runAgyProcess,
     runInteractiveProcess:
       options.runInteractiveProcess ?? defaultInteractiveProcessRunner,
+    findGitRoot: options.findGitRoot ?? findGitRoot,
     prompt: options.prompt,
     spinner,
     signal: options.signal,
@@ -1258,6 +1272,152 @@ const runInteractiveAgyStep = async (
   return { agyCliReady: true, agyAuthReady: false };
 };
 
+const STARTER_CONFIG_SIMPLE_STATUS_LABELS: Record<
+  Exclude<StarterConfigStepResult["status"], "created" | "already-exists">,
+  string
+> = {
+  skipped: "skipped",
+  "skipped-not-git": "skipped (not in a git repo)",
+  "skipped-agy-not-ready": "skipped (agy not ready)",
+  failed: "failed",
+};
+
+const formatStarterConfigSummaryStatus = (
+  result: StarterConfigStepResult
+): string => {
+  if (result.status === "created") {
+    return `created (${result.configPath})`;
+  }
+
+  if (result.status === "already-exists") {
+    return `already exists (${result.configPath})`;
+  }
+
+  return STARTER_CONFIG_SIMPLE_STATUS_LABELS[result.status];
+};
+
+const hopperConfigExists = async (configPath: string): Promise<boolean> => {
+  try {
+    await lstat(configPath);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const runInteractiveStarterConfigStep = async (
+  ctx: SetupContext,
+  prompt: SetupPrompt,
+  agyStep: { agyCliReady: boolean; agyAuthReady: boolean }
+): Promise<StarterConfigStepResult> => {
+  ctx.stdout("\nStep 4: Starter Config");
+
+  const gitRoot = await ctx.findGitRoot(ctx.cwd);
+  assertNotAborted(ctx);
+
+  if (gitRoot === null) {
+    ctx.stdout(
+      "Skipping Starter Config: not inside a git repository. Run `hopper init` inside a project repository to scaffold one."
+    );
+
+    return { status: "skipped-not-git" };
+  }
+
+  const configPath = path.join(gitRoot, HOPPER_CONFIG_FILENAME);
+  const exists = await hopperConfigExists(configPath);
+  assertNotAborted(ctx);
+
+  if (exists) {
+    ctx.stdout(
+      `Hopper Config already exists at ${configPath}. Run \`hopper init --force\` to overwrite.`
+    );
+
+    return { status: "already-exists", configPath };
+  }
+
+  if (!agyStep.agyCliReady || !agyStep.agyAuthReady) {
+    ctx.stdout(
+      "Skipping Starter Config because `agy` is not ready. Run `hopper init` once `agy` is installed and signed in."
+    );
+
+    return { status: "skipped-agy-not-ready" };
+  }
+
+  const shouldScaffold = await prompt.confirm(
+    "Scaffold the Bun + TypeScript Starter Config into this repository? (recommended)",
+    { default: true }
+  );
+
+  assertNotAborted(ctx);
+
+  if (!shouldScaffold) {
+    return { status: "skipped" };
+  }
+
+  const scaffoldResult = await scaffoldStarterConfig({
+    cwd: ctx.cwd,
+    dryRun: false,
+    force: false,
+    interactive: true,
+    agyReadiness: "ready",
+    env: ctx.env,
+    homeDir: ctx.homeDir,
+    signal: ctx.signal,
+    prompt,
+    stdout: ctx.stdout,
+    stderr: ctx.stderr,
+    runAgyProcess: ctx.runAgyProcess,
+    resolveConfigLocation: async () =>
+      await Promise.resolve({
+        projectRoot: gitRoot,
+        configPath,
+        source: "git-root" as const,
+      }),
+  });
+
+  if (scaffoldResult.ok) {
+    return { status: "created", configPath: scaffoldResult.configPath };
+  }
+
+  if (scaffoldResult.cancelled) {
+    throw createCancelledError();
+  }
+
+  return { status: "failed" };
+};
+
+const renderInteractiveSummary = (
+  ctx: SetupContext,
+  summary: {
+    ghReady: boolean;
+    agyCliReady: boolean;
+    githubReady: boolean;
+    agyAuthReady: boolean;
+    starterConfigStep: StarterConfigStepResult;
+  }
+): number => {
+  ctx.stdout("\nSetup summary:");
+  ctx.stdout(`  gh CLI: ${summary.ghReady ? "ready" : "missing"}`);
+  ctx.stdout(`  agy CLI: ${summary.agyCliReady ? "ready" : "not ready"}`);
+  ctx.stdout(`  GitHub auth: ${summary.githubReady ? "ready" : "not ready"}`);
+  ctx.stdout(
+    `  Antigravity auth: ${summary.agyAuthReady ? "ready" : "not ready"}`
+  );
+  ctx.stdout(
+    `  Starter Config: ${formatStarterConfigSummaryStatus(summary.starterConfigStep)}`
+  );
+
+  const allReady =
+    summary.ghReady &&
+    summary.agyCliReady &&
+    summary.githubReady &&
+    summary.agyAuthReady &&
+    summary.starterConfigStep.status !== "failed";
+
+  return allReady ? EXIT_OK : EXIT_FAILURE;
+};
+
 const runInteractiveMode = async (
   ctx: SetupContext,
   noBrowser: boolean
@@ -1317,21 +1477,21 @@ const runInteractiveMode = async (
       noBrowser
     );
 
-    ctx.stdout("\nSetup summary:");
-    ctx.stdout(`  gh CLI: ${ghReady ? "ready" : "missing"}`);
-    ctx.stdout(`  agy CLI: ${agyStep.agyCliReady ? "ready" : "not ready"}`);
-    ctx.stdout(`  GitHub auth: ${githubStep.ready ? "ready" : "not ready"}`);
-    ctx.stdout(
-      `  Antigravity auth: ${agyStep.agyAuthReady ? "ready" : "not ready"}`
+    const starterConfigStep = await runInteractiveStarterConfigStep(
+      ctx,
+      prompt,
+      agyStep
     );
 
-    const allReady =
-      ghReady &&
-      agyStep.agyCliReady &&
-      githubStep.ready &&
-      agyStep.agyAuthReady;
-
-    return { exitCode: allReady ? EXIT_OK : EXIT_FAILURE };
+    return {
+      exitCode: renderInteractiveSummary(ctx, {
+        ghReady,
+        agyCliReady: agyStep.agyCliReady,
+        githubReady: githubStep.ready,
+        agyAuthReady: agyStep.agyAuthReady,
+        starterConfigStep,
+      }),
+    };
   } catch (error) {
     const cancelledByPrompt =
       error instanceof Error && error.name === "PromptCancelledError";
