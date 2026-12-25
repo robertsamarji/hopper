@@ -10,5 +10,5 @@ Hopper uses a single project-owned strict JSON file at `<git-root>/hopper.json` 
 
 ## Consequences
 
-- Authors write slightly more verbose `hopper.json` files (such as explicit `"onSuccess": { "action": "continue" }`), mitigated by editor completion via `schemas/hopper.v1.schema.json` and future packaged example configs.
+- Authors write slightly more verbose `hopper.json` files (such as explicit `"onSuccess": { "action": "continue" }`), mitigated by editor completion via `schemas/hopper.v1.schema.json` and the packaged **Starter Config** (`hopper init` / `hopper setup`).
 - Introducing breaking schema changes later requires bumping the envelope to `version: 2` (`schemas/hopper.v2.schema.json`).
