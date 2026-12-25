@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -27,6 +28,79 @@ const makeTempDir = async (): Promise<string> => {
   tempDirs.push(dir);
 
   return dir;
+};
+
+const makeTempGitRepo = async (): Promise<string> => {
+  const dir = await makeTempDir();
+  await mkdir(path.join(dir, ".git"));
+
+  return dir;
+};
+
+const AGY_MODELS_TWO_ENTRIES = [
+  "gemini-3-pro\tGemini 3 Pro",
+  "gemini-3-flash\tGemini 3 Flash",
+].join("\n");
+
+const createAgySetupRunner = (options?: {
+  authExitCode?: number;
+  authStdout?: string;
+  authStderr?: string;
+  modelsExitCode?: number;
+  modelsStdout?: string;
+  modelsStderr?: string;
+}) => {
+  const calls: string[][] = [];
+
+  const runner: AgyProcessRunner = async (args) => {
+    calls.push([...args]);
+
+    if (args[1] === "models") {
+      return await Promise.resolve({
+        exitCode: options?.modelsExitCode ?? 0,
+        stdout: options?.modelsStdout ?? AGY_MODELS_TWO_ENTRIES,
+        stderr: options?.modelsStderr ?? "",
+      });
+    }
+
+    return await Promise.resolve({
+      exitCode: options?.authExitCode ?? 0,
+      stdout:
+        options?.authStdout ??
+        "Signed in as grace@example.com (Google OAuth).\n",
+      stderr: options?.authStderr ?? "",
+    });
+  };
+
+  return { runner, calls };
+};
+
+const runInteractiveStep4Setup = async (options: {
+  cwd: string;
+  credentialsFilePath: string;
+  prompt: SetupPrompt;
+  runAgyProcess?: AgyProcessRunner;
+}) => {
+  const out = createOutputCapture();
+  const agy = createAgySetupRunner();
+
+  const result = await executeSetup(
+    {},
+    {
+      cwd: options.cwd,
+      env: {},
+      credentialsFilePath: options.credentialsFilePath,
+      stdinIsTTY: true,
+      which: (cmd) => `/usr/local/bin/${cmd}`,
+      runGhProcess: createGhAuthRunner("grace", true),
+      runAgyProcess: options.runAgyProcess ?? agy.runner,
+      prompt: options.prompt,
+      stdout: out.stdout,
+      stderr: out.stderr,
+    }
+  );
+
+  return { result, out, agyCalls: agy.calls };
 };
 
 const fileExists = async (filePath: string): Promise<boolean> => {
@@ -109,21 +183,27 @@ const createGhAuthRunner =
   };
 
 const createMockPrompt = (responses: {
-  confirm?: boolean[];
-  select?: string[];
+  confirm?: (boolean | Error)[];
+  select?: (string | Error)[];
   password?: (string | Error)[];
 }) => {
   const confirmQueue = [...(responses.confirm ?? [])];
   const selectQueue = [...(responses.select ?? [])];
   const passwordQueue = [...(responses.password ?? [])];
+  const confirmCalls: { message: string; default?: boolean }[] = [];
   const selectOptionsSeen: { message: string; labels: string[] }[] = [];
 
   const prompt: SetupPrompt = {
-    confirm: async () => {
+    confirm: async (message, options) => {
+      confirmCalls.push({ message, default: options?.default });
       const next = confirmQueue.shift();
 
       if (next === undefined) {
         throw new Error("Unexpected prompt.confirm call");
+      }
+
+      if (next instanceof Error) {
+        throw next;
       }
 
       return await Promise.resolve(next);
@@ -141,6 +221,10 @@ const createMockPrompt = (responses: {
 
       if (nextValue === undefined) {
         throw new Error("Unexpected prompt.select call");
+      }
+
+      if (nextValue instanceof Error) {
+        throw nextValue;
       }
 
       const matched = options.options.find(
@@ -168,7 +252,7 @@ const createMockPrompt = (responses: {
     },
   };
 
-  return { prompt, selectOptionsSeen };
+  return { prompt, confirmCalls, selectOptionsSeen };
 };
 
 afterEach(async () => {
@@ -1086,5 +1170,331 @@ describe("hopper setup (interactive)", () => {
 
     expect(result.exitCode).toBe(130);
     expect(out.stdoutLines.join("\n")).toContain("Setup cancelled.");
+  });
+
+  it("offers Step 4 with default:true, delegates to starter-config scaffolder reusing agy readiness, and reports created in summary", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+    await writeFile(
+      path.join(repoDir, "package.json"),
+      JSON.stringify({
+        name: "demo-bun-app",
+        scripts: {
+          fix: "oxlint --fix",
+          check: "oxlint",
+          typecheck: "tsc --noEmit",
+          test: "bun test",
+        },
+      })
+    );
+
+    const { prompt, confirmCalls } = createMockPrompt({
+      select: ["use-gh", "gemini-3-pro", "gemini-3-flash"],
+      confirm: [true],
+    });
+
+    const { result, out, agyCalls } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(confirmCalls).toHaveLength(1);
+    expect(confirmCalls[0]?.default).toBe(true);
+    expect(confirmCalls[0]?.message.toLowerCase()).toContain("recommended");
+    expect(agyCalls).toEqual([
+      ["agy", "login", "--status"],
+      ["agy", "models"],
+    ]);
+
+    const configPath = path.join(repoDir, "hopper.json");
+    expect(await fileExists(configPath)).toBe(true);
+    expect(
+      await fileExists(path.join(repoDir, ".hopper", "prompts", "implement.md"))
+    ).toBe(true);
+
+    const stdout = out.stdoutLines.join("\n");
+    expect(stdout).toContain("Step 4:");
+    expect(stdout).toContain(`Starter Config: created (${configPath})`);
+  });
+
+  it("declining Step 4 preserves exit 0, writes no files, and reports Starter Config: skipped", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const { prompt, confirmCalls } = createMockPrompt({
+      select: ["use-gh"],
+      confirm: [false],
+    });
+
+    const { result, out, agyCalls } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(confirmCalls).toHaveLength(1);
+    expect(agyCalls).toEqual([["agy", "login", "--status"]]);
+    expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
+    expect(out.stdoutLines.join("\n")).toContain("Starter Config: skipped");
+  });
+
+  it("skips Step 4 silently outside a git repository with a hopper init note and exit 0", async () => {
+    const nonGitDir = await makeTempDir();
+    const credsPath = path.join(nonGitDir, "credentials.json");
+
+    const { prompt, confirmCalls } = createMockPrompt({
+      select: ["use-gh"],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: nonGitDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(confirmCalls).toHaveLength(0);
+    const stdout = out.stdoutLines.join("\n");
+    expect(stdout).toContain("hopper init");
+    expect(stdout).toContain("Starter Config: skipped (not in a git repo)");
+  });
+
+  it("skips Step 4 silently when <git-root>/hopper.json already exists with a hopper init --force note", async () => {
+    const repoDir = await makeTempGitRepo();
+    const nestedDir = path.join(repoDir, "packages", "app");
+    await mkdir(nestedDir, { recursive: true });
+    const configPath = path.join(repoDir, "hopper.json");
+    await writeFile(configPath, '{"version":1}\n', "utf-8");
+
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const { prompt, confirmCalls } = createMockPrompt({
+      select: ["use-gh"],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: nestedDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(confirmCalls).toHaveLength(0);
+    const stdout = out.stdoutLines.join("\n");
+    expect(stdout).toContain("hopper init --force");
+    expect(stdout).toContain(`Starter Config: already exists (${configPath})`);
+    expect(await readFile(configPath, "utf-8")).toBe('{"version":1}\n');
+  });
+
+  it("skips Step 4 silently when agy is not ready with a hopper init note", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const { prompt, confirmCalls } = createMockPrompt({
+      select: ["use-gh"],
+      confirm: [false],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+      runAgyProcess: createAgyAuthRunner(1, "", "Error: not signed in"),
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(confirmCalls).toHaveLength(1);
+    expect(confirmCalls[0]?.message).toContain("agy login");
+    const stdout = out.stdoutLines.join("\n");
+    expect(stdout).toContain("hopper init");
+    expect(stdout).toContain("Starter Config: skipped (agy not ready)");
+  });
+
+  it("reports Starter Config: failed and exits 1 on orphaned .hopper/prompts/*.md conflict when Step 4 is accepted", async () => {
+    const repoDir = await makeTempGitRepo();
+    const orphanPath = path.join(repoDir, ".hopper", "prompts", "implement.md");
+    await mkdir(path.dirname(orphanPath), { recursive: true });
+    await writeFile(orphanPath, "# existing custom prompt\n", "utf-8");
+
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const { prompt } = createMockPrompt({
+      select: ["use-gh"],
+      confirm: [true],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(out.stderrLines.join("\n")).toContain(
+      ".hopper/prompts/implement.md"
+    );
+    expect(out.stderrLines.join("\n")).toContain("--force");
+    expect(out.stdoutLines.join("\n")).toContain("Starter Config: failed");
+    expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
+    expect(await readFile(orphanPath, "utf-8")).toBe(
+      "# existing custom prompt\n"
+    );
+  });
+
+  it("reports Starter Config: failed and exits 1 when scaffolding fails during Step 4", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const agy = createAgySetupRunner({
+      modelsExitCode: 1,
+      modelsStderr: "agy models failed",
+    });
+
+    const { prompt } = createMockPrompt({
+      select: ["use-gh"],
+      confirm: [true],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+      runAgyProcess: agy.runner,
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(out.stderrLines.join("\n")).toContain("agy models");
+    expect(out.stdoutLines.join("\n")).toContain("Starter Config: failed");
+  });
+
+  it("prints Setup cancelled. and exits 130 on Ctrl+C during Step 4 confirmation or model selection", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const cancelError = new Error("User cancelled");
+    cancelError.name = "PromptCancelledError";
+
+    const confirmCancelPrompt = createMockPrompt({
+      select: ["use-gh"],
+      confirm: [cancelError],
+    });
+
+    const { result: confirmCancelResult, out: confirmCancelOut } =
+      await runInteractiveStep4Setup({
+        cwd: repoDir,
+        credentialsFilePath: credsPath,
+        prompt: confirmCancelPrompt.prompt,
+      });
+
+    expect(confirmCancelResult.exitCode).toBe(130);
+    expect(confirmCancelOut.stdoutLines.join("\n")).toContain(
+      "Setup cancelled."
+    );
+    expect(confirmCancelOut.stdoutLines.join("\n")).not.toContain(
+      "Setup summary:"
+    );
+
+    const modelCancelPrompt = createMockPrompt({
+      select: ["use-gh", cancelError],
+      confirm: [true],
+    });
+
+    const { result: modelCancelResult, out: modelCancelOut } =
+      await runInteractiveStep4Setup({
+        cwd: repoDir,
+        credentialsFilePath: credsPath,
+        prompt: modelCancelPrompt.prompt,
+      });
+
+    expect(modelCancelResult.exitCode).toBe(130);
+    expect(modelCancelOut.stdoutLines.join("\n")).toContain("Setup cancelled.");
+    expect(modelCancelOut.stdoutLines.join("\n")).not.toContain(
+      "Setup summary:"
+    );
+  });
+
+  it("keeps --status, --reset, and --github-token-stdin strictly CLI/credential-only inside a git repository", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+    let findGitRootCalled = false;
+
+    const trackedFindGitRoot = async (): Promise<string | null> => {
+      findGitRootCalled = true;
+
+      return await Promise.resolve(repoDir);
+    };
+
+    const statusOut = createOutputCapture();
+
+    const statusResult = await executeSetup(
+      { status: true },
+      {
+        cwd: repoDir,
+        env: {},
+        credentialsFilePath: credsPath,
+        which: (cmd) => `/usr/local/bin/${cmd}`,
+        runGhProcess: createGhAuthRunner("grace", true),
+        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        findGitRoot: trackedFindGitRoot,
+        stdout: statusOut.stdout,
+        stderr: statusOut.stderr,
+      }
+    );
+
+    expect(statusResult.exitCode).toBe(0);
+    const statusText = statusOut.allText();
+    expect(statusText).toContain("1. gh CLI");
+    expect(statusText).toContain("2. agy CLI");
+    expect(statusText).toContain("3. GitHub auth");
+    expect(statusText).toContain("4. Antigravity auth");
+    expect(statusText).not.toContain("5.");
+    expect(statusText).not.toContain("Starter Config");
+    expect(statusText).not.toContain("hopper.json");
+    expect(findGitRootCalled).toBe(false);
+
+    const stdinOut = createOutputCapture();
+
+    const stdinResult = await executeSetup(
+      { githubTokenStdin: true },
+      {
+        cwd: repoDir,
+        env: {},
+        credentialsFilePath: credsPath,
+        stdinIsTTY: false,
+        readStdin: async () =>
+          await Promise.resolve("ghp_nonInteractiveOnlyToken123456\n"),
+        fetch: createValidGitHubFetch("grace", "repo"),
+        findGitRoot: trackedFindGitRoot,
+        stdout: stdinOut.stdout,
+        stderr: stdinOut.stderr,
+      }
+    );
+
+    expect(stdinResult.exitCode).toBe(0);
+    expect(stdinOut.allText()).not.toContain("Starter Config");
+    expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
+    expect(findGitRootCalled).toBe(false);
+
+    const resetOut = createOutputCapture();
+
+    const resetResult = await executeSetup(
+      { reset: true },
+      {
+        cwd: repoDir,
+        env: {},
+        credentialsFilePath: credsPath,
+        findGitRoot: trackedFindGitRoot,
+        stdout: resetOut.stdout,
+        stderr: resetOut.stderr,
+      }
+    );
+
+    expect(resetResult.exitCode).toBe(0);
+    expect(resetOut.allText()).not.toContain("Starter Config");
+    expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
+    expect(findGitRootCalled).toBe(false);
   });
 });
