@@ -698,3 +698,45 @@ export type {
   StarterConfigManifestEntry,
   StarterConfigPromptAsset,
 } from "./starter-config/builder.ts";
+
+export {
+  inspectStarterConfigWriteTargets,
+  STARTER_CONFIG_FORCE_HINT,
+  writeStarterConfigFiles,
+} from "./starter-config/writer.ts";
+
+export type {
+  InspectStarterConfigWriteTargetsOptions,
+  StarterConfigFilesystemAdapter,
+  StarterConfigPreflightInspectFailure,
+  StarterConfigPreflightResult,
+  StarterConfigPreflightSuccess,
+  StarterConfigPreflightUnsafeParentFailure,
+  StarterConfigPreflightUnsafeTargetsFailure,
+  StarterConfigTargetAction,
+  StarterConfigUnsafeTarget,
+  StarterConfigUnsafeTargetKind,
+  StarterConfigWriteConflictsFailure,
+  StarterConfigWriteErrorFailure,
+  StarterConfigWritePlanEntry,
+  StarterConfigWriteResult,
+  StarterConfigWriteSuccess,
+  WriteStarterConfigFilesOptions,
+} from "./starter-config/writer.ts";
+
+export {
+  formatStarterConfigSummary,
+  scaffoldStarterConfig,
+} from "./starter-config/scaffold.ts";
+
+export type {
+  FormatStarterConfigSummaryInput,
+  ScaffoldStarterConfigCancelled,
+  ScaffoldStarterConfigFailure,
+  ScaffoldStarterConfigFailureReason,
+  ScaffoldStarterConfigOptions,
+  ScaffoldStarterConfigResult,
+  ScaffoldStarterConfigSuccess,
+  StarterConfigScaffoldPrompt,
+  StarterConfigSelectOption,
+} from "./starter-config/scaffold.ts";
