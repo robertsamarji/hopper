@@ -80,6 +80,26 @@ const requireJob = (workflow: ReleaseWorkflow, name: string): WorkflowJob => {
   return job;
 };
 
+const requireStep = (job: WorkflowJob, name: string): WorkflowStep => {
+  const step = (job.steps ?? []).find((candidate) => candidate.name === name);
+
+  if (step === undefined) {
+    throw new Error(`Expected step "${name}" to be defined in release.yml`);
+  }
+
+  return step;
+};
+
+const EXPECTED_STARTER_PROMPT_FILES = [
+  "implement.md",
+  "fix-checks.md",
+  "review-standards.md",
+  "review-spec.md",
+  "address-review.md",
+  "verify.md",
+  "ship.md",
+] as const;
+
 describe("GitHub Actions release workflow", () => {
   it("triggers on v* tag pushes, validates tag against packages/cli/package.json version, and checks schema drift", async () => {
     const { parsed } = await parseWorkflow();
@@ -174,6 +194,56 @@ describe("GitHub Actions release workflow", () => {
     );
 
     expect(hasAlwaysCleanup).toBe(true);
+  });
+
+  it("smoke-tests hopper init --yes with a stub agy across Linux and macOS targets including Rosetta 2 darwin-x64", async () => {
+    const { parsed } = await parseWorkflow();
+    const buildJob = requireJob(parsed, "build");
+
+    const linuxSmokeStep = requireStep(buildJob, "Smoke-test Linux binary");
+
+    const macSmokeStep = requireStep(
+      buildJob,
+      "Smoke-test macOS binaries (native arm64 and Rosetta 2 x64)"
+    );
+
+    expect(linuxSmokeStep.if).toContain("Linux");
+    expect(macSmokeStep.if).toContain("macOS");
+
+    const linuxRun = linuxSmokeStep.run ?? "";
+    const macRun = macSmokeStep.run ?? "";
+
+    for (const script of [linuxRun, macRun]) {
+      expect(script).toContain("mktemp -d");
+      expect(script).toContain("rm -rf");
+      expect(script).toContain("git init");
+      expect(script).toContain("agy");
+      expect(script).toContain("login");
+      expect(script).toContain("--status");
+      expect(script).toContain("models");
+      expect(script).toContain("init --yes");
+      expect(script).toContain("stub-primary-model");
+      expect(script).toContain("hopper.json");
+      expect(script).toContain("JSON.parse");
+      expect(script).toContain(".hopper/prompts");
+      expect(script).toContain("^# ");
+      expect(script).toContain("<h1>");
+      expect(script).toContain("<!doctype");
+
+      for (const promptFile of EXPECTED_STARTER_PROMPT_FILES) {
+        expect(script).toContain(promptFile);
+      }
+    }
+
+    expect(linuxRun).toMatch(
+      /release-stage\/\$\{\{\s*matrix\.target\s*\}\}\/hopper/u
+    );
+    expect(macRun).toContain(
+      'smoke_test_init darwin-arm64 "$PWD/release-stage/darwin-arm64/hopper"'
+    );
+    expect(macRun).toContain(
+      'smoke_test_init darwin-x64 arch -x86_64 "$PWD/release-stage/darwin-x64/hopper"'
+    );
   });
 
   it("checks in Hardened Runtime entitlements without get-task-allow", async () => {
