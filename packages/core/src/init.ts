@@ -10,7 +10,10 @@ import {
   EXIT_FAILURE,
   EXIT_OK,
 } from "./runtime.ts";
-import { scaffoldStarterConfig } from "./starter-config/scaffold.ts";
+import {
+  scaffoldStarterConfig,
+  validateDefaultPipelineOption,
+} from "./starter-config/scaffold.ts";
 import type {
   ScaffoldStarterConfigOptions,
   ScaffoldStarterConfigResult,
@@ -21,6 +24,7 @@ export interface InitFlagInput {
   yes?: boolean;
   dryRun?: boolean;
   force?: boolean;
+  defaultPipeline?: string;
   model?: string;
   summarizerModel?: string;
 }
@@ -35,6 +39,7 @@ export interface InitPrompt extends StarterConfigScaffoldPrompt {
 type InheritedScaffoldOptions = Omit<
   ScaffoldStarterConfigOptions,
   | "agyReadiness"
+  | "defaultPipeline"
   | "dryRun"
   | "force"
   | "interactive"
@@ -148,10 +153,24 @@ export const executeInit = async (
 
   if (positional.length > 0) {
     stderr(
-      `Unexpected positional argument "${positional[0]}". Usage: hopper init [--yes] [--dry-run] [--force] [--model <slug>] [--summarizer-model <slug>]`
+      `Unexpected positional argument "${positional[0]}". Usage: hopper init [--yes] [--dry-run] [--force] [--default-pipeline <name>] [--model <slug>] [--summarizer-model <slug>]`
     );
 
     return { exitCode: EXIT_FAILURE };
+  }
+
+  if (flags.defaultPipeline !== undefined) {
+    const validated = validateDefaultPipelineOption(flags.defaultPipeline);
+
+    if (!validated.ok) {
+      stderr(validated.failure.message);
+
+      if (validated.failure.hint !== undefined) {
+        stderr(validated.failure.hint);
+      }
+
+      return { exitCode: EXIT_FAILURE };
+    }
   }
 
   const yes = flags.yes === true;
@@ -209,6 +228,7 @@ export const executeInit = async (
       dryRun,
       force,
       interactive,
+      defaultPipeline: flags.defaultPipeline,
       model: flags.model,
       summarizerModel: flags.summarizerModel,
       signal: controller.signal,

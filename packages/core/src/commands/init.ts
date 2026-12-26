@@ -23,6 +23,10 @@ export const initCommand = defineCommand({
       description: "Overwrite existing Starter Config files",
       argumentKind: "flag",
     }),
+    "default-pipeline": option(z.string().optional(), {
+      description:
+        "Default Pipeline name or alias (isolated, implement-and-ship-isolated, shared, implement-and-ship-shared)",
+    }),
     model: option(z.string().optional(), {
       description:
         "Primary Antigravity model slug (validated against live `agy models`)",
@@ -39,6 +43,7 @@ export const initCommand = defineCommand({
         yes: flags.yes,
         dryRun: flags["dry-run"],
         force: flags.force,
+        defaultPipeline: flags["default-pipeline"],
         model: flags.model,
         summarizerModel: flags["summarizer-model"],
       },

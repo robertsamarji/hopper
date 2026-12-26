@@ -23,8 +23,18 @@ import {
   AbortableProcessInterruptedError,
   isAnySignalAborted,
 } from "../process-group.ts";
-import { buildStarterConfig, getStarterConfigPromptAssets } from "./builder.ts";
-import type { BuiltStarterConfig } from "./builder.ts";
+import {
+  buildStarterConfig,
+  getStarterConfigPromptAssets,
+  resolveStarterDefaultPipeline,
+  STARTER_CONFIG_DEFAULT_PIPELINE,
+  STARTER_CONFIG_ISOLATED_PIPELINE,
+  STARTER_CONFIG_SHARED_PIPELINE,
+} from "./builder.ts";
+import type {
+  BuiltStarterConfig,
+  StarterConfigPipelineName,
+} from "./builder.ts";
 import { detectStarterConfigScripts } from "./scripts.ts";
 import type { StarterConfigScriptDetectionResult } from "./scripts.ts";
 import {
@@ -46,6 +56,27 @@ const AGY_SETUP_HINT =
 
 const AGY_MODELS_HINT = "Run `agy models` to see available model slugs.";
 
+const DEFAULT_PIPELINE_ACCEPTED_HINT = `Accepted values: isolated, ${STARTER_CONFIG_ISOLATED_PIPELINE}, shared, ${STARTER_CONFIG_SHARED_PIPELINE}.`;
+
+const DEFAULT_PIPELINE_TRADEOFFS_BLOCK = [
+  "Choose your default Pipeline (both are added to hopper.json; switch anytime via defaultPipeline or --pipeline):",
+  `  - ${STARTER_CONFIG_ISOLATED_PIPELINE} (isolated): Fresh agent conversation per Step with a Summarizer forwarding Run Context. Best isolation against context drift and predictable per-step context size; slower and uses more tokens across the Run.`,
+  `  - ${STARTER_CONFIG_SHARED_PIPELINE} (shared): One shared conversation across the Run, while code-review spawns two parallel fresh read-only sub-agents (standards + spec) and verify spawns a fresh sub-agent to verify and fix defects. Faster and uses fewer tokens with full working memory; relies on agy auto-compaction on long Runs.`,
+].join("\n");
+
+const DEFAULT_PIPELINE_SELECT_OPTIONS: StarterConfigSelectOption[] = [
+  {
+    label: "Isolated (recommended)",
+    value: STARTER_CONFIG_ISOLATED_PIPELINE,
+    hint: "fresh conversation per Step",
+  },
+  {
+    label: "Shared",
+    value: STARTER_CONFIG_SHARED_PIPELINE,
+    hint: "shared conversation + fresh review/verify sub-agents",
+  },
+];
+
 export interface StarterConfigSelectOption {
   label: string;
   value: string;
@@ -65,6 +96,7 @@ export interface ScaffoldStarterConfigOptions {
   dryRun?: boolean;
   force?: boolean;
   interactive?: boolean;
+  defaultPipeline?: string;
   model?: string;
   summarizerModel?: string;
   agyReadiness?: "check" | "ready";
@@ -88,6 +120,7 @@ export interface ScaffoldStarterConfigOptions {
 
 export type ScaffoldStarterConfigFailureReason =
   | "agy-unavailable"
+  | "invalid-default-pipeline"
   | "invalid-model"
   | "prompt-unavailable"
   | "unsafe-parent"
@@ -102,6 +135,7 @@ export interface ScaffoldStarterConfigSuccess {
   dryRun: boolean;
   projectRoot: string;
   configPath: string;
+  defaultPipeline: StarterConfigPipelineName;
   primaryModel: string;
   summarizerModel: string;
   plan: readonly StarterConfigWritePlanEntry[];
@@ -131,6 +165,7 @@ export type ScaffoldStarterConfigResult =
 export interface FormatStarterConfigSummaryInput {
   dryRun: boolean;
   projectRoot: string;
+  defaultPipeline: StarterConfigPipelineName;
   primaryModel: string;
   summarizerModel: string;
   plan: readonly StarterConfigWritePlanEntry[];
@@ -144,6 +179,11 @@ interface LiveAgyCatalog {
 
 type LiveAgyDiscoveryResult =
   | { ok: true; catalog: LiveAgyCatalog }
+  | ScaffoldStarterConfigCancelled
+  | ScaffoldStarterConfigFailure;
+
+type DefaultPipelineResolutionResult =
+  | { ok: true; defaultPipeline: StarterConfigPipelineName }
   | ScaffoldStarterConfigCancelled
   | ScaffoldStarterConfigFailure;
 
@@ -407,24 +447,45 @@ const validateExplicitModelSlug = (
   );
 };
 
-const promptForModelRole = async (input: {
+export const validateDefaultPipelineOption = (
+  value: string
+):
+  | { ok: true; defaultPipeline: StarterConfigPipelineName }
+  | { ok: false; failure: ScaffoldStarterConfigFailure } => {
+  const resolved = resolveStarterDefaultPipeline(value);
+
+  if (resolved !== null) {
+    return { ok: true, defaultPipeline: resolved };
+  }
+
+  return {
+    ok: false,
+    failure: createFailure(
+      "invalid-default-pipeline",
+      `Invalid default Pipeline ${JSON.stringify(value)} (matching is exact and case-sensitive).`,
+      DEFAULT_PIPELINE_ACCEPTED_HINT
+    ),
+  };
+};
+
+const promptSelect = async (input: {
   message: string;
   selectOptions: StarterConfigSelectOption[];
-  defaultSlug: string;
+  defaultValue: string;
   prompt: StarterConfigScaffoldPrompt;
   signal?: AbortSignal;
-}): Promise<{ ok: true; slug: string } | ScaffoldStarterConfigCancelled> => {
+}): Promise<{ ok: true; value: string } | ScaffoldStarterConfigCancelled> => {
   if (isAnySignalAborted(input.signal)) {
     return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
   }
 
   try {
-    const slug = await input.prompt.select(input.message, {
+    const value = await input.prompt.select(input.message, {
       options: input.selectOptions,
-      default: input.defaultSlug,
+      default: input.defaultValue,
     });
 
-    return { ok: true, slug };
+    return { ok: true, value };
   } catch (error) {
     const cancelledByPrompt =
       error instanceof Error && error.name === "PromptCancelledError";
@@ -435,6 +496,47 @@ const promptForModelRole = async (input: {
 
     throw error;
   }
+};
+
+const resolveStarterDefaultPipelineSelection = async (options: {
+  interactive: boolean;
+  prompt?: StarterConfigScaffoldPrompt;
+  signal?: AbortSignal;
+  stdout: (line: string) => void;
+}): Promise<DefaultPipelineResolutionResult> => {
+  if (!options.interactive) {
+    return { ok: true, defaultPipeline: STARTER_CONFIG_DEFAULT_PIPELINE };
+  }
+
+  if (options.prompt === undefined) {
+    return createFailure(
+      "prompt-unavailable",
+      "Interactive default Pipeline selection requires a prompt adapter.",
+      "Pass --yes or --default-pipeline for non-interactive mode."
+    );
+  }
+
+  options.stdout(DEFAULT_PIPELINE_TRADEOFFS_BLOCK);
+
+  const selected = await promptSelect({
+    message: "Select default Pipeline",
+    selectOptions: DEFAULT_PIPELINE_SELECT_OPTIONS,
+    defaultValue: STARTER_CONFIG_DEFAULT_PIPELINE,
+    prompt: options.prompt,
+    signal: options.signal,
+  });
+
+  if (!selected.ok) {
+    return selected;
+  }
+
+  const validated = validateDefaultPipelineOption(selected.value);
+
+  if (!validated.ok) {
+    return validated.failure;
+  }
+
+  return { ok: true, defaultPipeline: validated.defaultPipeline };
 };
 
 const validateRequestedModels = (
@@ -511,10 +613,10 @@ const resolveInteractiveMultiModelSelection = async (
   let primaryModel = model;
 
   if (primaryModel === undefined) {
-    const selected = await promptForModelRole({
+    const selected = await promptSelect({
       message: "Select Primary model",
       selectOptions,
-      defaultSlug: firstModel.slug,
+      defaultValue: firstModel.slug,
       prompt,
       signal,
     });
@@ -523,16 +625,16 @@ const resolveInteractiveMultiModelSelection = async (
       return selected;
     }
 
-    primaryModel = selected.slug;
+    primaryModel = selected.value;
   }
 
   let summarizerModel = requestedSummarizer;
 
   if (summarizerModel === undefined) {
-    const selected = await promptForModelRole({
-      message: "Select Summarizer model",
+    const selected = await promptSelect({
+      message: `Select Summarizer model (used by ${STARTER_CONFIG_ISOLATED_PIPELINE})`,
       selectOptions,
-      defaultSlug: primaryModel,
+      defaultValue: primaryModel,
       prompt,
       signal,
     });
@@ -541,7 +643,7 @@ const resolveInteractiveMultiModelSelection = async (
       return selected;
     }
 
-    summarizerModel = selected.slug;
+    summarizerModel = selected.value;
   }
 
   return {
@@ -623,10 +725,23 @@ export const formatStarterConfigSummary = (
     lines.push(`    ${label} ${entry.relativePath}`);
   }
 
+  const isolatedLabel =
+    input.defaultPipeline === STARTER_CONFIG_ISOLATED_PIPELINE
+      ? `${STARTER_CONFIG_ISOLATED_PIPELINE} (isolated) [default]`
+      : `${STARTER_CONFIG_ISOLATED_PIPELINE} (isolated)`;
+
+  const sharedLabel =
+    input.defaultPipeline === STARTER_CONFIG_SHARED_PIPELINE
+      ? `${STARTER_CONFIG_SHARED_PIPELINE} (shared) [default]`
+      : `${STARTER_CONFIG_SHARED_PIPELINE} (shared)`;
+
   lines.push(
+    "  Pipelines:",
+    `    ${isolatedLabel}`,
+    `    ${sharedLabel}`,
     "  Models:",
     `    Primary: ${input.primaryModel}`,
-    `    Summarizer: ${input.summarizerModel}`,
+    `    Summarizer (isolated): ${input.summarizerModel}`,
     "  Commands:",
     `    check: ${input.scriptDetection.scripts.check.command} (${input.scriptDetection.scripts.check.source})`,
     `    typecheck: ${input.scriptDetection.scripts.typecheck.command} (${input.scriptDetection.scripts.typecheck.source})`,
@@ -651,6 +766,7 @@ export const formatStarterConfigSummary = (
 interface ScaffoldExecutionInput {
   location: HopperConfigLocation;
   built: BuiltStarterConfig;
+  defaultPipeline: StarterConfigPipelineName;
   primaryModel: string;
   summarizerModel: string;
   scriptDetection: StarterConfigScriptDetectionResult;
@@ -672,6 +788,7 @@ const finalizeScaffoldSuccess = (
     formatStarterConfigSummary({
       dryRun: resolved.dryRun,
       projectRoot: resolved.projectRoot,
+      defaultPipeline: input.defaultPipeline,
       primaryModel: input.primaryModel,
       summarizerModel: input.summarizerModel,
       plan: resolved.plan,
@@ -685,6 +802,7 @@ const finalizeScaffoldSuccess = (
     dryRun: resolved.dryRun,
     projectRoot: resolved.projectRoot,
     configPath: input.location.configPath,
+    defaultPipeline: input.defaultPipeline,
     primaryModel: input.primaryModel,
     summarizerModel: input.summarizerModel,
     plan: resolved.plan,
@@ -761,46 +879,112 @@ const executeWriteScaffold = async (
   });
 };
 
+const emitOrReturnCancellation = (
+  stderr: (line: string) => void,
+  result: ScaffoldStarterConfigCancelled | ScaffoldStarterConfigFailure
+): ScaffoldStarterConfigCancelled | ScaffoldStarterConfigFailure =>
+  result.cancelled ? result : emitFailure(stderr, result);
+
+const resolveScaffoldLocationAndPreflight = async (params: {
+  cwd: string;
+  dryRun: boolean;
+  force: boolean;
+  signal?: AbortSignal;
+  resolveConfigLocation?: (cwd: string) => Promise<HopperConfigLocation>;
+  fs?: Partial<StarterConfigFilesystemAdapter>;
+  stderr: (line: string) => void;
+}): Promise<
+  | { ok: true; location: HopperConfigLocation }
+  | ScaffoldStarterConfigCancelled
+  | ScaffoldStarterConfigFailure
+> => {
+  if (isAnySignalAborted(params.signal)) {
+    return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
+  }
+
+  const resolveLocation =
+    params.resolveConfigLocation ?? resolveHopperConfigLocation;
+
+  const location = await resolveLocation(params.cwd);
+
+  const preflight = await inspectStarterConfigWriteTargets(
+    location.projectRoot,
+    createPlaceholderManifest(),
+    { fs: params.fs }
+  );
+
+  if (!preflight.ok) {
+    return emitFailure(
+      params.stderr,
+      createFailure(preflight.reason, preflight.message, preflight.hint)
+    );
+  }
+
+  if (!params.dryRun && !params.force && preflight.conflicts.length > 0) {
+    return emitConflictFailure(params.stderr, preflight.conflicts);
+  }
+
+  return { ok: true, location };
+};
+
 export const scaffoldStarterConfig = async (
   options: ScaffoldStarterConfigOptions = {}
 ): Promise<ScaffoldStarterConfigResult> => {
   const stdout = options.stdout ?? defaultStdout;
   const stderr = options.stderr ?? defaultStderr;
+
+  let explicitDefaultPipeline: StarterConfigPipelineName | undefined;
+
+  if (options.defaultPipeline !== undefined) {
+    const validated = validateDefaultPipelineOption(options.defaultPipeline);
+
+    if (!validated.ok) {
+      return emitFailure(stderr, validated.failure);
+    }
+
+    explicitDefaultPipeline = validated.defaultPipeline;
+  }
+
   const dryRun = options.dryRun ?? false;
   const force = options.force ?? false;
   const interactive = options.interactive ?? true;
   const cwd = options.cwd ?? process.cwd();
 
-  const resolveLocation =
-    options.resolveConfigLocation ?? resolveHopperConfigLocation;
+  const preflightLocation = await resolveScaffoldLocationAndPreflight({
+    cwd,
+    dryRun,
+    force,
+    signal: options.signal,
+    resolveConfigLocation: options.resolveConfigLocation,
+    fs: options.fs,
+    stderr,
+  });
 
-  if (isAnySignalAborted(options.signal)) {
-    return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
-  }
-
-  const location = await resolveLocation(cwd);
-
-  const preflight = await inspectStarterConfigWriteTargets(
-    location.projectRoot,
-    createPlaceholderManifest(),
-    { fs: options.fs }
-  );
-
-  if (!preflight.ok) {
-    return emitFailure(
-      stderr,
-      createFailure(preflight.reason, preflight.message, preflight.hint)
-    );
-  }
-
-  if (!dryRun && !force && preflight.conflicts.length > 0) {
-    return emitConflictFailure(stderr, preflight.conflicts);
+  if (!preflightLocation.ok) {
+    return preflightLocation;
   }
 
   const discovery = await discoverLiveAgyModels(options);
 
   if (!discovery.ok) {
-    return discovery.cancelled ? discovery : emitFailure(stderr, discovery);
+    return emitOrReturnCancellation(stderr, discovery);
+  }
+
+  let defaultPipeline = explicitDefaultPipeline;
+
+  if (defaultPipeline === undefined) {
+    const pipelineSelection = await resolveStarterDefaultPipelineSelection({
+      interactive,
+      prompt: options.prompt,
+      signal: options.signal,
+      stdout,
+    });
+
+    if (!pipelineSelection.ok) {
+      return emitOrReturnCancellation(stderr, pipelineSelection);
+    }
+
+    ({ defaultPipeline } = pipelineSelection);
   }
 
   const models = await resolveStarterConfigModels(discovery.catalog, {
@@ -813,8 +997,10 @@ export const scaffoldStarterConfig = async (
   });
 
   if (!models.ok) {
-    return models.cancelled ? models : emitFailure(stderr, models);
+    return emitOrReturnCancellation(stderr, models);
   }
+
+  const { location } = preflightLocation;
 
   const scriptDetection = await detectStarterConfigScripts(
     location.projectRoot,
@@ -824,6 +1010,7 @@ export const scaffoldStarterConfig = async (
   );
 
   const built = buildStarterConfig({
+    defaultPipeline,
     primaryModel: models.primaryModel,
     summarizerModel: models.summarizerModel,
     scripts: {
@@ -836,6 +1023,7 @@ export const scaffoldStarterConfig = async (
   const sharedInput = {
     location,
     built,
+    defaultPipeline,
     primaryModel: models.primaryModel,
     summarizerModel: models.summarizerModel,
     scriptDetection,

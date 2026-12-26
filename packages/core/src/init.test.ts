@@ -115,6 +115,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
     expect(detectAgyCalled).toBe(false);
     expect(output.stderrText()).toContain("./some-dir");
     expect(output.stderrText()).toContain("hopper init");
+    expect(output.stderrText()).toContain("[--default-pipeline <name>]");
   });
 
   it("exits 1 with an actionable hint in non-TTY mode when --yes is omitted for writes", async () => {
@@ -156,9 +157,44 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
 
     expect(result.exitCode).toBe(0);
     expect(output.stdoutText()).toContain("Starter Config dry run");
+    expect(output.stdoutText()).toContain(
+      "implement-and-ship-isolated (isolated) [default]"
+    );
     expect(output.stdoutText()).toContain("gemini-4-neon-high");
     expect(await Bun.file(path.join(repoDir, "hopper.json")).exists()).toBe(
       false
+    );
+
+    const ttyYesOutput = createOutputCapture();
+    let ttyYesSelectCalled = false;
+
+    const ttyYesResult = await executeInit(
+      [],
+      { dryRun: true, yes: true },
+      {
+        cwd: repoDir,
+        stdinIsTTY: true,
+        prompt: {
+          confirm: async () => await Promise.resolve(true),
+          select: async () => {
+            ttyYesSelectCalled = true;
+
+            return await Promise.resolve("gemini-4-neon-high");
+          },
+        },
+        stdout: ttyYesOutput.stdout,
+        stderr: ttyYesOutput.stderr,
+        ...createReadyAgySeams(),
+      }
+    );
+
+    expect(ttyYesResult.exitCode).toBe(0);
+    expect(ttyYesSelectCalled).toBe(false);
+    expect(ttyYesOutput.stdoutText()).toContain(
+      "implement-and-ship-isolated (isolated) [default]"
+    );
+    expect(ttyYesOutput.stdoutText()).not.toContain(
+      "Choose your default Pipeline"
     );
   });
 
@@ -194,6 +230,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
               dryRun: true,
               projectRoot: repoDir,
               configPath: path.join(repoDir, "hopper.json"),
+              defaultPipeline: "implement-and-ship-isolated" as const,
               primaryModel: "gemini-4-neon-high",
               summarizerModel: "gemini-4-neon-high",
               plan: [],
@@ -335,8 +372,12 @@ describe("executeInit outside-git warning and confirmation", () => {
       select: async (message) => {
         selectCalls.push(message);
 
+        if (selectCalls.length === 1) {
+          return await Promise.resolve("implement-and-ship-isolated");
+        }
+
         return await Promise.resolve(
-          selectCalls.length === 1 ? "gemini-4-neon-high" : "gemini-helium-low"
+          selectCalls.length === 2 ? "gemini-4-neon-high" : "gemini-helium-low"
         );
       },
     };
@@ -358,7 +399,11 @@ describe("executeInit outside-git warning and confirmation", () => {
     expect(output.stdoutText()).toContain(
       `Not inside a git repository — Hopper will scaffold into ${path.resolve(nonGitDir)}.`
     );
-    expect(selectCalls).toHaveLength(2);
+    expect(selectCalls).toEqual([
+      "Select default Pipeline",
+      "Select Primary model",
+      "Select Summarizer model (used by implement-and-ship-isolated)",
+    ]);
     expect(await Bun.file(path.join(nonGitDir, "hopper.json")).exists()).toBe(
       true
     );
@@ -369,13 +414,23 @@ describe("executeInit outside-git warning and confirmation", () => {
     const dryRunOutput = createOutputCapture();
     let confirmCalled = false;
 
+    const dryRunSelectCalls: string[] = [];
+
     const prompt: InitPrompt = {
       confirm: async () => {
         confirmCalled = true;
 
         return await Promise.resolve(false);
       },
-      select: async () => await Promise.resolve("gemini-4-neon-high"),
+      select: async (message) => {
+        dryRunSelectCalls.push(message);
+
+        if (message === "Select default Pipeline") {
+          return await Promise.resolve("implement-and-ship-isolated");
+        }
+
+        return await Promise.resolve("gemini-4-neon-high");
+      },
     };
 
     const dryRunResult = await executeInit(
@@ -393,6 +448,11 @@ describe("executeInit outside-git warning and confirmation", () => {
 
     expect(dryRunResult.exitCode).toBe(0);
     expect(confirmCalled).toBe(false);
+    expect(dryRunSelectCalls).toEqual([
+      "Select default Pipeline",
+      "Select Primary model",
+      "Select Summarizer model (used by implement-and-ship-isolated)",
+    ]);
     expect(dryRunOutput.stdoutText()).toContain(
       `Not inside a git repository — Hopper will scaffold into ${path.resolve(nonGitDir)}.`
     );
@@ -563,6 +623,7 @@ describe("executeInit flag pass-through and cancellation", () => {
   it("exposes initCommand with exact flags and no --dir flag", () => {
     expect(initCommand.name).toBe("init");
     expect(Object.keys(initCommand.options ?? {}).toSorted()).toEqual([
+      "default-pipeline",
       "dry-run",
       "force",
       "model",
@@ -570,5 +631,167 @@ describe("executeInit flag pass-through and cancellation", () => {
       "yes",
     ]);
     expect(initCommand.options?.yes?.short).toBe("y");
+  });
+
+  it("supports --default-pipeline aliases and full names in non-interactive mode", async () => {
+    const cases: {
+      flag: string;
+      expected: "implement-and-ship-isolated" | "implement-and-ship-shared";
+    }[] = [
+      { flag: "isolated", expected: "implement-and-ship-isolated" },
+      {
+        flag: "implement-and-ship-isolated",
+        expected: "implement-and-ship-isolated",
+      },
+      { flag: "shared", expected: "implement-and-ship-shared" },
+      {
+        flag: "implement-and-ship-shared",
+        expected: "implement-and-ship-shared",
+      },
+    ];
+
+    await Promise.all(
+      cases.map(async (testCase) => {
+        const repoDir = await createTempGitRepo();
+        const output = createOutputCapture();
+
+        const result = await executeInit(
+          [],
+          { yes: true, defaultPipeline: testCase.flag },
+          {
+            cwd: repoDir,
+            stdinIsTTY: false,
+            stdout: output.stdout,
+            stderr: output.stderr,
+            ...createReadyAgySeams(),
+          }
+        );
+
+        expect(result.exitCode).toBe(0);
+
+        const writtenConfig = HopperConfigSchema.parse(
+          JSON.parse(await readFile(path.join(repoDir, "hopper.json"), "utf-8"))
+        );
+
+        expect(writtenConfig.defaultPipeline).toBe(testCase.expected);
+      })
+    );
+  });
+
+  it("validates --default-pipeline fail-fast before outside-git, conflict, or agy checks", async () => {
+    const nonGitDir = await createTempDir("hopper-init-invalid-pipeline-");
+    await writeFile(path.join(nonGitDir, "hopper.json"), '{"old":true}\n');
+    const output = createOutputCapture();
+    let findGitRootCalled = false;
+    let detectAgyCalled = false;
+
+    const result = await executeInit(
+      [],
+      { yes: true, defaultPipeline: "invalid" },
+      {
+        cwd: nonGitDir,
+        stdinIsTTY: false,
+        stdout: output.stdout,
+        stderr: output.stderr,
+        findGitRoot: async () => {
+          findGitRootCalled = true;
+
+          return await Promise.resolve(null);
+        },
+        detectAgy: async () => {
+          detectAgyCalled = true;
+
+          return await Promise.resolve({
+            status: "installed",
+            path: "/usr/local/bin/agy",
+          });
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(findGitRootCalled).toBe(false);
+    expect(detectAgyCalled).toBe(false);
+    expect(output.stdoutLines).toEqual([]);
+    expect(output.stderrText()).toContain("invalid");
+    expect(output.stderrText()).toContain("isolated");
+    expect(output.stderrText()).toContain("implement-and-ship-isolated");
+    expect(output.stderrText()).toContain("shared");
+    expect(output.stderrText()).toContain("implement-and-ship-shared");
+  });
+
+  it("skips default Pipeline prompt when --default-pipeline is passed in TTY and skips all prompts when models are also provided", async () => {
+    const repoDir = await createTempGitRepo();
+    const partialOutput = createOutputCapture();
+    const partialSelectMessages: string[] = [];
+
+    const partialResult = await executeInit(
+      [],
+      { dryRun: true, defaultPipeline: "shared" },
+      {
+        cwd: repoDir,
+        stdinIsTTY: true,
+        prompt: {
+          confirm: async () => await Promise.resolve(true),
+          select: async (message) => {
+            partialSelectMessages.push(message);
+
+            return await Promise.resolve("gemini-4-neon-high");
+          },
+        },
+        stdout: partialOutput.stdout,
+        stderr: partialOutput.stderr,
+        ...createReadyAgySeams(),
+      }
+    );
+
+    expect(partialResult.exitCode).toBe(0);
+    expect(partialSelectMessages).toEqual([
+      "Select Primary model",
+      "Select Summarizer model (used by implement-and-ship-isolated)",
+    ]);
+    expect(partialOutput.stdoutText()).not.toContain(
+      "Choose your default Pipeline"
+    );
+    expect(partialOutput.stdoutText()).toContain(
+      "implement-and-ship-shared (shared) [default]"
+    );
+
+    const fullOutput = createOutputCapture();
+    let fullSelectCalled = false;
+
+    const fullResult = await executeInit(
+      [],
+      {
+        dryRun: true,
+        defaultPipeline: "shared",
+        model: "gemini-4-neon-high",
+        summarizerModel: "gemini-helium-low",
+      },
+      {
+        cwd: repoDir,
+        stdinIsTTY: true,
+        prompt: {
+          confirm: async () => await Promise.resolve(true),
+          select: async () => {
+            fullSelectCalled = true;
+
+            return await Promise.resolve("gemini-4-neon-high");
+          },
+        },
+        stdout: fullOutput.stdout,
+        stderr: fullOutput.stderr,
+        ...createReadyAgySeams(),
+      }
+    );
+
+    expect(fullResult.exitCode).toBe(0);
+    expect(fullSelectCalled).toBe(false);
+    expect(fullOutput.stdoutText()).not.toContain(
+      "Choose your default Pipeline"
+    );
+    expect(fullOutput.stdoutText()).toContain(
+      "implement-and-ship-shared (shared) [default]"
+    );
   });
 });

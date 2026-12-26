@@ -17,7 +17,10 @@ import type {
   AgyProcessRunner,
 } from "../external-cli.ts";
 import { HopperConfigSchema } from "../hopper-config-schema.ts";
-import { scaffoldStarterConfig } from "./scaffold.ts";
+import {
+  formatStarterConfigSummary,
+  scaffoldStarterConfig,
+} from "./scaffold.ts";
 import type {
   StarterConfigScaffoldPrompt,
   StarterConfigSelectOption,
@@ -122,7 +125,7 @@ afterEach(async () => {
 });
 
 describe("scaffoldStarterConfig", () => {
-  it("auto-selects when agy models returns 1 model and writes all 10 files with resolved summary", async () => {
+  it("prompts for default Pipeline before auto-selecting 1 model and writes all 10 files with Pipelines summary", async () => {
     const projectRoot = await createTempProjectDir();
     await writeFile(
       path.join(projectRoot, "package.json"),
@@ -139,14 +142,22 @@ describe("scaffoldStarterConfig", () => {
 
     const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
-    let selectCalled = false;
+
+    const promptCalls: {
+      message: string;
+      options: StarterConfigSelectOption[];
+      defaultValue: string | undefined;
+    }[] = [];
 
     const prompt: StarterConfigScaffoldPrompt = {
-      select: async () => {
-        await Promise.resolve();
-        selectCalled = true;
+      select: async (message, opts) => {
+        promptCalls.push({
+          message,
+          options: opts.options,
+          defaultValue: opts.default,
+        });
 
-        throw new Error("Should not prompt when only 1 model is available");
+        return await Promise.resolve("implement-and-ship-isolated");
       },
     };
 
@@ -168,8 +179,25 @@ describe("scaffoldStarterConfig", () => {
       return;
     }
 
-    expect(selectCalled).toBe(false);
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toEqual({
+      message: "Select default Pipeline",
+      defaultValue: "implement-and-ship-isolated",
+      options: [
+        {
+          label: "Isolated (recommended)",
+          value: "implement-and-ship-isolated",
+          hint: "fresh conversation per Step",
+        },
+        {
+          label: "Shared",
+          value: "implement-and-ship-shared",
+          hint: "shared conversation + fresh review/verify sub-agents",
+        },
+      ],
+    });
     expect(result.exitCode).toBe(0);
+    expect(result.defaultPipeline).toBe("implement-and-ship-isolated");
     expect(result.primaryModel).toBe("gemini-3-pro");
     expect(result.summarizerModel).toBe("gemini-3-pro");
     expect(agy.calls).toEqual([
@@ -179,7 +207,22 @@ describe("scaffoldStarterConfig", () => {
     ]);
 
     const summary = output.stdoutText();
-    expect(summary).toContain("gemini-3-pro");
+    expect(summary).toContain(
+      [
+        "Choose your default Pipeline (both are added to hopper.json; switch anytime via defaultPipeline or --pipeline):",
+        "  - implement-and-ship-isolated (isolated): Fresh agent conversation per Step with a Summarizer forwarding Run Context. Best isolation against context drift and predictable per-step context size; slower and uses more tokens across the Run.",
+        "  - implement-and-ship-shared (shared): One shared conversation across the Run, while code-review spawns two parallel fresh read-only sub-agents (standards + spec) and verify spawns a fresh sub-agent to verify and fix defects. Faster and uses fewer tokens with full working memory; relies on agy auto-compaction on long Runs.",
+      ].join("\n")
+    );
+    expect(summary).toContain(
+      "Auto-selected model (only available): Gemini 3 Pro (gemini-3-pro)"
+    );
+    expect(summary).toContain("  Pipelines:\n");
+    expect(summary).toContain(
+      "    implement-and-ship-isolated (isolated) [default]\n    implement-and-ship-shared (shared)"
+    );
+    expect(summary).toContain("    Primary: gemini-3-pro");
+    expect(summary).toContain("    Summarizer (isolated): gemini-3-pro");
     expect(summary).toContain("bun run fix && bun run check");
     expect(summary).toContain("detected");
     expect(summary).toContain("ready-for-agent");
@@ -195,7 +238,7 @@ describe("scaffoldStarterConfig", () => {
     expect(writtenConfig.defaultPipeline).toBe("implement-and-ship-isolated");
   });
 
-  it("prompts for Primary and Summarizer when 2+ models are returned, defaulting Summarizer to chosen Primary", async () => {
+  it("prompts for default Pipeline before Primary and Summarizer when 2+ models are returned, defaulting Summarizer to chosen Primary", async () => {
     const projectRoot = await createTempProjectDir();
 
     const agy = createReadyAgySeams(
@@ -210,7 +253,11 @@ describe("scaffoldStarterConfig", () => {
       defaultValue: string | undefined;
     }[] = [];
 
-    const answers = ["gemini-3-flash", "gemini-3-pro"];
+    const answers = [
+      "implement-and-ship-shared",
+      "gemini-3-flash",
+      "gemini-3-pro",
+    ];
 
     const prompt: StarterConfigScaffoldPrompt = {
       select: async (message, opts) => {
@@ -247,9 +294,12 @@ describe("scaffoldStarterConfig", () => {
       return;
     }
 
-    expect(promptCalls).toHaveLength(2);
-    expect(promptCalls[0]?.defaultValue).toBe("gemini-3-pro");
-    expect(promptCalls[0]?.options).toEqual([
+    expect(promptCalls).toHaveLength(3);
+    expect(promptCalls[0]?.message).toBe("Select default Pipeline");
+    expect(promptCalls[0]?.defaultValue).toBe("implement-and-ship-isolated");
+    expect(promptCalls[1]?.message).toBe("Select Primary model");
+    expect(promptCalls[1]?.defaultValue).toBe("gemini-3-pro");
+    expect(promptCalls[1]?.options).toEqual([
       { label: "Gemini 3 Pro", value: "gemini-3-pro", hint: "gemini-3-pro" },
       {
         label: "Gemini 3 Flash",
@@ -257,9 +307,24 @@ describe("scaffoldStarterConfig", () => {
         hint: "gemini-3-flash",
       },
     ]);
-    expect(promptCalls[1]?.defaultValue).toBe("gemini-3-flash");
+    expect(promptCalls[2]?.message).toBe(
+      "Select Summarizer model (used by implement-and-ship-isolated)"
+    );
+    expect(promptCalls[2]?.defaultValue).toBe("gemini-3-flash");
+    expect(result.defaultPipeline).toBe("implement-and-ship-shared");
     expect(result.primaryModel).toBe("gemini-3-flash");
     expect(result.summarizerModel).toBe("gemini-3-pro");
+
+    const summary = output.stdoutText();
+    expect(summary).toContain(
+      "    implement-and-ship-isolated (isolated)\n    implement-and-ship-shared (shared) [default]"
+    );
+
+    const writtenConfig = HopperConfigSchema.parse(
+      JSON.parse(await readFile(path.join(projectRoot, "hopper.json"), "utf-8"))
+    );
+
+    expect(writtenConfig.defaultPipeline).toBe("implement-and-ship-shared");
   });
 
   it("skips only the pre-selected role prompt and validates supplied slugs case-sensitively", async () => {
@@ -284,6 +349,7 @@ describe("scaffoldStarterConfig", () => {
       cwd: projectRoot,
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: true,
+      defaultPipeline: "isolated",
       model: "gemini-3-pro",
       prompt,
       dryRun: true,
@@ -295,8 +361,10 @@ describe("scaffoldStarterConfig", () => {
     });
 
     expect(okResult.ok).toBe(true);
-    expect(promptedMessages).toHaveLength(1);
-    expect(promptedMessages[0]).toContain("Summarizer");
+    expect(promptedMessages).toEqual([
+      "Select Summarizer model (used by implement-and-ship-isolated)",
+    ]);
+    expect(output.stdoutText()).not.toContain("Choose your default Pipeline");
 
     const badOutput = createOutputCapture();
 
@@ -649,6 +717,7 @@ describe("scaffoldStarterConfig", () => {
       cwd: projectRoot,
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: true,
+      defaultPipeline: "isolated",
       summarizerModel: "gemini-3-flash",
       prompt: {
         select: async (message) => {
@@ -666,8 +735,7 @@ describe("scaffoldStarterConfig", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(promptedMessages).toHaveLength(1);
-    expect(promptedMessages[0]).toContain("Primary");
+    expect(promptedMessages).toEqual(["Select Primary model"]);
 
     const badSumOutput = createOutputCapture();
 
@@ -744,6 +812,238 @@ describe("scaffoldStarterConfig", () => {
     expect(result.projectRoot).toBe(path.resolve(projectRoot));
     expect(result.configPath).toBe(
       path.join(path.resolve(projectRoot), "hopper.json")
+    );
+  });
+
+  it("validates defaultPipeline fail-fast before location, conflict, or agy calls", async () => {
+    const projectRoot = await createTempProjectDir();
+    await writeFile(
+      path.join(projectRoot, "hopper.json"),
+      '{"existing":true}\n',
+      "utf-8"
+    );
+    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const output = createOutputCapture();
+    let resolveLocationCalled = false;
+
+    const result = await scaffoldStarterConfig({
+      cwd: projectRoot,
+      defaultPipeline: "Shared",
+      interactive: false,
+      resolveConfigLocation: async () => {
+        resolveLocationCalled = true;
+
+        return await resolveFixedLocation(projectRoot)();
+      },
+      detectAgy: agy.detectAgy,
+      checkAuth: agy.checkAuth,
+      runAgyProcess: agy.runAgyProcess,
+      stdout: output.stdout,
+      stderr: output.stderr,
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok && !result.cancelled) {
+      expect(result.exitCode).toBe(1);
+      expect(result.reason).toBe("invalid-default-pipeline");
+    }
+
+    expect(resolveLocationCalled).toBe(false);
+    expect(agy.calls).toEqual([]);
+    expect(output.stdoutLines).toEqual([]);
+    expect(output.stderrText()).toContain("Shared");
+    expect(output.stderrText()).toContain("isolated");
+    expect(output.stderrText()).toContain("implement-and-ship-isolated");
+    expect(output.stderrText()).toContain("shared");
+    expect(output.stderrText()).toContain("implement-and-ship-shared");
+  });
+
+  it("accepts all 4 defaultPipeline aliases/full names and skips trade-offs and prompt when provided", async () => {
+    const cases: {
+      input: string;
+      expected: "implement-and-ship-isolated" | "implement-and-ship-shared";
+    }[] = [
+      { input: "isolated", expected: "implement-and-ship-isolated" },
+      {
+        input: "implement-and-ship-isolated",
+        expected: "implement-and-ship-isolated",
+      },
+      { input: "shared", expected: "implement-and-ship-shared" },
+      {
+        input: "implement-and-ship-shared",
+        expected: "implement-and-ship-shared",
+      },
+    ];
+
+    await Promise.all(
+      cases.map(async (testCase) => {
+        const projectRoot = await createTempProjectDir();
+        const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+        const output = createOutputCapture();
+        let selectCalled = false;
+
+        const result = await scaffoldStarterConfig({
+          cwd: projectRoot,
+          resolveConfigLocation: resolveFixedLocation(projectRoot),
+          interactive: true,
+          defaultPipeline: testCase.input,
+          prompt: {
+            select: async () => {
+              await Promise.resolve();
+              selectCalled = true;
+
+              throw new Error(
+                "Should not prompt when defaultPipeline is provided and only 1 model exists"
+              );
+            },
+          },
+          detectAgy: agy.detectAgy,
+          checkAuth: agy.checkAuth,
+          runAgyProcess: agy.runAgyProcess,
+          stdout: output.stdout,
+          stderr: output.stderr,
+        });
+
+        expect(result.ok).toBe(true);
+
+        if (!result.ok) {
+          return;
+        }
+
+        expect(selectCalled).toBe(false);
+        expect(result.defaultPipeline).toBe(testCase.expected);
+        expect(output.stdoutText()).not.toContain(
+          "Choose your default Pipeline"
+        );
+
+        const writtenConfig = HopperConfigSchema.parse(
+          JSON.parse(
+            await readFile(path.join(projectRoot, "hopper.json"), "utf-8")
+          )
+        );
+
+        expect(writtenConfig.defaultPipeline).toBe(testCase.expected);
+      })
+    );
+  });
+
+  it("exits 130 on Ctrl+C during default Pipeline selection even when only 1 model exists", async () => {
+    const projectRoot = await createTempProjectDir();
+    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const output = createOutputCapture();
+    const promptedMessages: string[] = [];
+
+    const result = await scaffoldStarterConfig({
+      cwd: projectRoot,
+      resolveConfigLocation: resolveFixedLocation(projectRoot),
+      interactive: true,
+      prompt: {
+        select: async (message) => {
+          promptedMessages.push(message);
+          await Promise.resolve();
+          const err = new Error("User cancelled");
+          err.name = "PromptCancelledError";
+
+          throw err;
+        },
+      },
+      detectAgy: agy.detectAgy,
+      checkAuth: agy.checkAuth,
+      runAgyProcess: agy.runAgyProcess,
+      stdout: output.stdout,
+      stderr: output.stderr,
+    });
+
+    expect(promptedMessages).toEqual(["Select default Pipeline"]);
+    expect(result).toEqual({
+      ok: false,
+      cancelled: true,
+      exitCode: 130,
+    });
+  });
+
+  it("formats Pipelines summary section between Files and Models with [default] marker", () => {
+    const baseInput = {
+      dryRun: false,
+      projectRoot: "/repo",
+      primaryModel: "gemini-3-pro",
+      summarizerModel: "gemini-3-flash",
+      plan: [
+        {
+          relativePath: ".hopper/prompts/implement.md",
+          absolutePath: "/repo/.hopper/prompts/implement.md",
+          content: "",
+          kind: "prompt" as const,
+          action: "create" as const,
+        },
+        {
+          relativePath: "hopper.json",
+          absolutePath: "/repo/hopper.json",
+          content: "",
+          kind: "config" as const,
+          action: "create" as const,
+        },
+      ],
+      scriptDetection: {
+        packageJson: {
+          status: "ok" as const,
+          packageJsonPath: "/repo/package.json",
+        },
+        scripts: {
+          check: {
+            command: "bun run check",
+            source: "detected" as const,
+            matchedScripts: ["check"],
+          },
+          typecheck: {
+            command: "bun run typecheck",
+            source: "detected" as const,
+            matchedScripts: ["typecheck"],
+          },
+          test: {
+            command: "bun test",
+            source: "detected" as const,
+            matchedScripts: ["test"],
+          },
+          finalChecksCommand: "bun run check && bun run typecheck && bun test",
+        },
+        warnings: [],
+      },
+    };
+
+    const isolatedSummary = formatStarterConfigSummary({
+      ...baseInput,
+      defaultPipeline: "implement-and-ship-isolated",
+    });
+
+    const sharedSummary = formatStarterConfigSummary({
+      ...baseInput,
+      defaultPipeline: "implement-and-ship-shared",
+    });
+
+    expect(isolatedSummary).toContain(
+      [
+        "    create    hopper.json",
+        "  Pipelines:",
+        "    implement-and-ship-isolated (isolated) [default]",
+        "    implement-and-ship-shared (shared)",
+        "  Models:",
+        "    Primary: gemini-3-pro",
+        "    Summarizer (isolated): gemini-3-flash",
+      ].join("\n")
+    );
+
+    expect(sharedSummary).toContain(
+      [
+        "    create    hopper.json",
+        "  Pipelines:",
+        "    implement-and-ship-isolated (isolated)",
+        "    implement-and-ship-shared (shared) [default]",
+        "  Models:",
+        "    Primary: gemini-3-pro",
+        "    Summarizer (isolated): gemini-3-flash",
+      ].join("\n")
     );
   });
 });
