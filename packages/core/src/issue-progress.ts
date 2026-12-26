@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import type { CommandExecutionResult } from "./command-runner.ts";
 import type {
   FlowFilterEvaluation,
@@ -362,6 +364,31 @@ const extractCommandExcerptSource = (
   return "";
 };
 
+const AgyResponseExcerptSchema = z.object({
+  response: z.string(),
+});
+
+const extractAgyResponseFromStdout = (stdout: string): string => {
+  const trimmed = stdout.trim();
+
+  if (trimmed.length === 0) {
+    return "";
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    const validated = AgyResponseExcerptSchema.safeParse(parsed);
+
+    if (validated.success && validated.data.response.trim().length > 0) {
+      return validated.data.response;
+    }
+  } catch {
+    // Ignore non-JSON stdout so raw JSON/non-JSON is never dumped as an excerpt.
+  }
+
+  return "";
+};
+
 const extractAgyErrorExcerpt = (
   failure: Extract<
     RunPipelineFailure,
@@ -378,6 +405,14 @@ const extractAgyErrorExcerpt = (
   }
 
   const promptFailure = failure.failure;
+
+  if (promptFailure.kind === "permission-denied") {
+    if (promptFailure.stderr.trim().length > 0) {
+      return promptFailure.stderr;
+    }
+
+    return extractAgyResponseFromStdout(promptFailure.stdout);
+  }
 
   if (promptFailure.agyError !== null) {
     const detail =

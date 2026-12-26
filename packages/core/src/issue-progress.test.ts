@@ -690,6 +690,169 @@ describe("createIssueProgressRenderer", () => {
 
     expect(intLines).toEqual(["", "⊘ Run interrupted (2.0s) [run-int-3]"]);
   });
+
+  it("renders permission-denied excerpts using stderr when present and partial response or no excerpt when stderr is empty", () => {
+    const redactor = createSecretRedactor({
+      literals: ["ghp_secret_partial_token"],
+    });
+
+    // 1. Non-empty stderr: shows stderr as the excerpt, not raw JSON stdout.
+    const stderrLines: string[] = [];
+
+    const stderrRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        stderrLines.push(line);
+      },
+      isTTY: false,
+      redactor,
+    });
+
+    stderrRenderer.printCompletionFooter(
+      {
+        ok: false,
+        kind: "prompt-step-failed",
+        stepName: "implement",
+        message:
+          '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash).',
+        failure: {
+          ok: false,
+          kind: "permission-denied",
+          message:
+            '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash).',
+          exitCode: 0,
+          status: "SUCCESS",
+          finishedReason: null,
+          agyError: null,
+          deniedActions: [{ action: "command", display_name: "Bash" }],
+          stdout: JSON.stringify({
+            conversation_id: "conv-stderr",
+            status: "SUCCESS",
+            response: "Partial response that should not shadow stderr",
+            denied_actions: [{ action: "command", display_name: "Bash" }],
+          }),
+          stderr: "Permission denied running Bash command",
+        },
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 600, runId: "run-perm-stderr", isDegraded: false }
+    );
+
+    const stderrOutput = stderrLines.join("\n");
+    expect(stderrOutput).toContain(
+      "  | Permission denied running Bash command"
+    );
+    expect(stderrOutput).not.toContain('"conversation_id"');
+    expect(stderrOutput).not.toContain(
+      "Partial response that should not shadow"
+    );
+
+    // 2. Empty stderr + non-empty partial response in JSON stdout (sub-agent soft-deny):
+    // extracts and redacts partial response without dumping raw JSON.
+    const partialLines: string[] = [];
+
+    const partialRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        partialLines.push(line);
+      },
+      isTTY: false,
+      redactor,
+      mode: { kind: "flow", index: 1, total: 2 },
+    });
+
+    partialRenderer.printCompletionFooter(
+      {
+        ok: false,
+        kind: "prompt-step-failed",
+        stepName: "implement",
+        message:
+          '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
+        failure: {
+          ok: false,
+          kind: "permission-denied",
+          message:
+            '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
+          exitCode: 0,
+          status: "SUCCESS",
+          finishedReason: null,
+          agyError: null,
+          deniedActions: [{ action: "command", display_name: "Bash" }],
+          stdout: JSON.stringify({
+            conversation_id: "conv-subagent",
+            status: "SUCCESS",
+            response:
+              "Delegated work started with ghp_secret_partial_token\nWaiting on sub-agent",
+            denied_actions: [{ action: "command", display_name: "Bash" }],
+          }),
+          stderr: "   ",
+        },
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 700, runId: "run-perm-partial", isDegraded: false }
+    );
+
+    const partialOutput = partialLines.join("\n");
+    expect(partialOutput).toContain(
+      "  | Delegated work started with [REDACTED]"
+    );
+    expect(partialOutput).toContain("  | Waiting on sub-agent");
+    expect(partialOutput).not.toContain("ghp_secret_partial_token");
+    expect(partialOutput).not.toContain('"conversation_id"');
+    expect(partialOutput).not.toContain('"denied_actions"');
+
+    // 3. Empty stderr + empty response in JSON stdout: omits excerpt block cleanly.
+    const emptyLines: string[] = [];
+
+    const emptyRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        emptyLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    emptyRenderer.printCompletionFooter(
+      {
+        ok: false,
+        kind: "prompt-step-failed",
+        stepName: "implement",
+        message:
+          '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash).',
+        failure: {
+          ok: false,
+          kind: "permission-denied",
+          message:
+            '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash).',
+          exitCode: 0,
+          status: "SUCCESS",
+          finishedReason: null,
+          agyError: null,
+          deniedActions: [{ action: "command", display_name: "Bash" }],
+          stdout: JSON.stringify({
+            conversation_id: "conv-empty",
+            status: "SUCCESS",
+            response: "   ",
+            denied_actions: [{ action: "command", display_name: "Bash" }],
+          }),
+          stderr: "",
+        },
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 400, runId: "run-perm-empty", isDegraded: false }
+    );
+
+    const emptyOutput = emptyLines.join("\n");
+    expect(emptyOutput).toContain("Failure: `agy` prompt turn denied actions");
+    expect(emptyOutput).not.toContain("  | ");
+    expect(emptyOutput).not.toContain('"conversation_id"');
+  });
 });
 
 describe("FlowFilterExclusionReason UI formatters", () => {

@@ -382,4 +382,182 @@ describe("formatRunShowDocument", () => {
     expect(hasAnsiEscape(plain)).toBe(false);
     expect(colored).toContain("\u001B[32msucceeded\u001B[0m");
   });
+
+  test("appends denied=<formatted actions> to Details across prompt Steps, summarization failures, and prompt Outcome Handlers", () => {
+    const run: RunWithSteps = {
+      ...makeRunHeader({
+        status: "failed",
+        failure: {
+          kind: "prompt-step-failed",
+          stepName: "implement",
+          message: "Denied actions",
+        },
+      }),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "implement",
+          stepType: "prompt",
+          visit: 1,
+          status: "failed",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:10.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: null,
+            response: null,
+            stderr: null,
+            durationSeconds: null,
+            numTurns: null,
+            failure: {
+              kind: "permission-denied",
+              message:
+                '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash) ×2.',
+              exitCode: 0,
+              status: "SUCCESS",
+              finishedReason: null,
+              agyError: null,
+              deniedActions: [
+                { action: "command", display_name: "Bash" },
+                { action: "command", display_name: "Bash" },
+              ],
+              stdout: captured('{"status":"SUCCESS","denied_actions":[]}'),
+              stderr: captured("permission warning"),
+            },
+            summarization: null,
+          },
+        },
+        {
+          sequence: 2,
+          stepName: "plan",
+          stepType: "prompt",
+          visit: 1,
+          status: "failed",
+          startedAt: "2026-12-23T10:15:10.000Z",
+          finishedAt: "2026-12-23T10:15:20.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "auto",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-2",
+            response: captured("Main turn output"),
+            stderr: null,
+            durationSeconds: 8,
+            numTurns: 2,
+            failure: null,
+            summarization: {
+              status: "failed",
+              model: "gemini-3-flash",
+              startedAt: "2026-12-23T10:15:18.000Z",
+              finishedAt: "2026-12-23T10:15:20.000Z",
+              failure: {
+                kind: "agy-error",
+                message: "Summarizer failed with denied actions",
+                exitCode: 1,
+                status: "ERROR",
+                finishedReason: "ABORTED",
+                agyError: { short_error: "PERMISSION_BLOCKED" },
+                deniedActions: [
+                  { action: "read_file", display_name: "ReadFile" },
+                ],
+                stdout: captured(""),
+                stderr: captured("summary stderr"),
+              },
+            },
+          },
+        },
+        {
+          sequence: 3,
+          stepName: "test",
+          stepType: "command",
+          visit: 1,
+          status: "failed",
+          startedAt: "2026-12-23T10:15:20.000Z",
+          finishedAt: "2026-12-23T10:15:30.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "command",
+            maxRetries: 0,
+            attempts: [
+              {
+                attempt: 1,
+                maxAttempts: 1,
+                command: "bun test",
+                startedAt: "2026-12-23T10:15:20.000Z",
+                finishedAt: "2026-12-23T10:15:25.000Z",
+                durationMs: 5000,
+                outcome: {
+                  status: "failed",
+                  exitCode: 1,
+                  signal: null,
+                  stdout: captured(""),
+                  stderr: captured("failing test"),
+                },
+                outcomeHandler: {
+                  handlerAction: "prompt",
+                  branch: "onFail",
+                  model: "claude-sonnet-4",
+                  permissions: "accept-edits",
+                  promptSource: { source: "inline" },
+                  includedPreamble: false,
+                  conversationId: null,
+                  status: "failed",
+                  startedAt: "2026-12-23T10:15:25.000Z",
+                  finishedAt: "2026-12-23T10:15:30.000Z",
+                  durationMs: 5000,
+                  response: null,
+                  stderr: null,
+                  durationSeconds: null,
+                  numTurns: null,
+                  failure: {
+                    kind: "permission-denied",
+                    message: "Handler denied",
+                    exitCode: 0,
+                    status: "SUCCESS",
+                    finishedReason: null,
+                    agyError: null,
+                    deniedActions: [
+                      { action: "write_file", display_name: "WriteFile" },
+                    ],
+                    stdout: captured('{"status":"SUCCESS"}'),
+                    stderr: captured(""),
+                  },
+                  nextAction: null,
+                },
+              },
+            ],
+            transition: {
+              action: "outcome-handler-failed",
+              branch: "onFail",
+              handlerAction: "prompt",
+            },
+          },
+        },
+      ],
+    };
+
+    const doc = formatRunShowDocument(run, { useColor: false });
+
+    expect(doc).toContain(
+      "    Details: exit=0 | status=SUCCESS | denied=command (Bash) ×2"
+    );
+    expect(doc).toContain("    Stdout:");
+    expect(doc).toContain('      {"status":"SUCCESS","denied_actions":[]}');
+    expect(doc).toContain("    Stderr:");
+    expect(doc).toContain("      permission warning");
+    expect(doc).toContain(
+      "    Details: exit=1 | status=ERROR | reason=ABORTED | agy=PERMISSION_BLOCKED | denied=read_file (ReadFile)"
+    );
+    expect(doc).toContain(
+      "        Details: exit=0 | status=SUCCESS | denied=write_file (WriteFile)"
+    );
+  });
 });

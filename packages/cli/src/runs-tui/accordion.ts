@@ -1,3 +1,4 @@
+import { formatDeniedActionsSummary } from "@hopper/core";
 import type {
   CapturedText,
   RunCommandAttempt,
@@ -249,6 +250,12 @@ const formatPromptFailureBody = (failure: RunPromptFailure): string => {
     if (detail !== undefined && detail.length > 0) {
       metaParts.push(`agy=${detail}`);
     }
+  }
+
+  if (failure.deniedActions.length > 0) {
+    metaParts.push(
+      `denied=${formatDeniedActionsSummary(failure.deniedActions)}`
+    );
   }
 
   if (metaParts.length > 0) {

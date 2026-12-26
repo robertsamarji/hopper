@@ -1,3 +1,4 @@
+import { formatDeniedActionsSummary } from "./agy-runner.ts";
 import { formatDurationMs } from "./issue-progress.ts";
 import type {
   CapturedText,
@@ -210,6 +211,12 @@ const appendPromptFailure = (
     if (detail !== undefined && detail.length > 0) {
       metaParts.push(`agy=${detail}`);
     }
+  }
+
+  if (failure.deniedActions.length > 0) {
+    metaParts.push(
+      `denied=${formatDeniedActionsSummary(failure.deniedActions)}`
+    );
   }
 
   if (metaParts.length > 0) {
