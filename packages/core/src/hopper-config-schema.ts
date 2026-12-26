@@ -39,12 +39,11 @@ export const PromptSourceSchema = z.discriminatedUnion("source", [
 
 export type PromptSource = z.infer<typeof PromptSourceSchema>;
 
-export const PromptPermissionsSchema = z.enum([
-  "plan",
-  "accept-edits",
-  "auto",
-  "dangerously-skip",
-]);
+export const PromptPermissionsSchema = z
+  .enum(["plan", "accept-edits", "auto", "dangerously-skip"])
+  .describe(
+    'Permission mode for headless `agy` prompt turns. "plan" runs `agy --mode plan` and omits `--disable-slash-commands` so `/plan` activates; on stock `agy` settings it denies shell commands (such as `git` or `gh`), so reserve it for read-only file analysis or planning. "accept-edits" auto-accepts file edits while keeping `--disable-slash-commands`. "auto" runs `agy --mode auto` with `--disable-slash-commands` (recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox). "dangerously-skip" passes `--dangerously-skip-permissions` with `--disable-slash-commands`.'
+  );
 
 export type PromptPermissions = z.infer<typeof PromptPermissionsSchema>;
 

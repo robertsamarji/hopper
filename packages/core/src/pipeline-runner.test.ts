@@ -144,11 +144,15 @@ describe("runPipeline (Prompt Steps)", () => {
     expect(calls[0]?.args).not.toContain("--conversation");
     expect(calls[1]?.args).not.toContain("--conversation");
 
-    // Each turn uses its own model and permissions flag
+    // Each turn uses its own model, permissions flag, and conditional --disable-slash-commands
     expect(calls[0]?.args).toContain("gemini-4-neon-high");
+    expect(calls[0]?.args).toContain("--mode");
     expect(calls[0]?.args).toContain("plan");
+    expect(calls[0]?.args).not.toContain("--disable-slash-commands");
     expect(calls[1]?.args).toContain("gemini-4-neon-xhigh");
+    expect(calls[1]?.args).toContain("--mode");
     expect(calls[1]?.args).toContain("auto");
+    expect(calls[1]?.args).toContain("--disable-slash-commands");
 
     // Both turns receive the XML preamble with target + parent issue
     expect(calls[0]?.options.stdin).toContain('<hopper-issue number="44"');
@@ -254,8 +258,11 @@ describe("runPipeline (Prompt Steps)", () => {
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(3);
 
-    // Turn 1: fresh conversation + XML preamble
+    // Turn 1: fresh conversation + XML preamble; plan mode omits --disable-slash-commands
     expect(calls[0]?.args).not.toContain("--conversation");
+    expect(calls[0]?.args).toContain("--mode");
+    expect(calls[0]?.args).toContain("plan");
+    expect(calls[0]?.args).not.toContain("--disable-slash-commands");
     expect(calls[0]?.options.stdin).toContain('<hopper-issue number="44"');
     expect(calls[0]?.options.stdin).toContain("Analyze #44");
 
@@ -264,12 +271,14 @@ describe("runPipeline (Prompt Steps)", () => {
     expect(calls[1]?.args).toContain("shared-conv-99");
     expect(calls[1]?.args).toContain("gemini-helium-low");
     expect(calls[1]?.args).toContain("accept-edits");
+    expect(calls[1]?.args).toContain("--disable-slash-commands");
     expect(calls[1]?.options.stdin).toBe("Edit #44");
 
     // Turn 3: --conversation shared-conv-99, dangerously-skip, NO preamble
     expect(calls[2]?.args).toContain("--conversation");
     expect(calls[2]?.args).toContain("shared-conv-99");
     expect(calls[2]?.args).toContain("--dangerously-skip-permissions");
+    expect(calls[2]?.args).toContain("--disable-slash-commands");
     expect(calls[2]?.options.stdin).toBe("Finalize #44");
 
     if (result.ok && result.conversation === "shared") {
@@ -1136,10 +1145,147 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
     expect(ranCommands).toEqual(["check", "finish"]);
     expect(agyCalls).toHaveLength(1);
     expect(agyCalls[0]?.args).not.toContain("--conversation");
+    expect(agyCalls[0]?.args).toContain("--mode");
+    expect(agyCalls[0]?.args).toContain("plan");
+    expect(agyCalls[0]?.args).not.toContain("--disable-slash-commands");
     expect(agyCalls[0]?.options.stdin).toContain('<hopper-issue number="44"');
     expect(agyCalls[0]?.options.stdin).toContain(
       '<hopper-trigger-command status="succeeded" exit-code="0">'
     );
+  });
+
+  it("omits --disable-slash-commands only for plan mode on onSuccess and onFail prompt Outcome Handlers", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "FailPlan",
+          type: "command",
+          command: "fail-plan",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "prompt",
+            model: "gemini-helium-low",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Diagnose failure" },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "continue" },
+          },
+        },
+        {
+          name: "PassAcceptEdits",
+          type: "command",
+          command: "pass-accept-edits",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: {
+            action: "prompt",
+            model: "gemini-helium-low",
+            permissions: "accept-edits",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Follow up accept-edits" },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "continue" },
+          },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "FailAuto",
+          type: "command",
+          command: "fail-auto",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: {
+            action: "prompt",
+            model: "gemini-helium-low",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Fix with auto" },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "continue" },
+          },
+        },
+        {
+          name: "PassDangerouslySkip",
+          type: "command",
+          command: "pass-dangerously-skip",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: {
+            action: "prompt",
+            model: "gemini-helium-low",
+            permissions: "dangerously-skip",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Finalize with skip" },
+            maxOutputChars: 100,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "continue" },
+          },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const agyCalls: RecordedAgyCall[] = [];
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      runCommandProcess: async (command) =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: command.startsWith("fail-") ? 1 : 0,
+          stdout: command,
+          stderr: "",
+        }),
+      runAgyProcess: async (args, options) => {
+        agyCalls.push({ args, options });
+
+        return await Promise.resolve({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: `handler-conv-${agyCalls.length}`,
+            status: "SUCCESS",
+            response: "handled",
+          }),
+          stderr: "",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(agyCalls).toHaveLength(4);
+
+    // onFail with plan omits --disable-slash-commands
+    expect(agyCalls[0]?.args).toContain("--mode");
+    expect(agyCalls[0]?.args).toContain("plan");
+    expect(agyCalls[0]?.args).not.toContain("--disable-slash-commands");
+
+    // onSuccess with accept-edits retains --disable-slash-commands
+    expect(agyCalls[1]?.args).toContain("--mode");
+    expect(agyCalls[1]?.args).toContain("accept-edits");
+    expect(agyCalls[1]?.args).toContain("--disable-slash-commands");
+
+    // onFail with auto retains --disable-slash-commands
+    expect(agyCalls[2]?.args).toContain("--mode");
+    expect(agyCalls[2]?.args).toContain("auto");
+    expect(agyCalls[2]?.args).toContain("--disable-slash-commands");
+
+    // onSuccess with dangerously-skip retains --disable-slash-commands
+    expect(agyCalls[3]?.args).toContain("--dangerously-skip-permissions");
+    expect(agyCalls[3]?.args).toContain("--disable-slash-commands");
   });
 
   it("reuses existing shared conversation_id in prompt Outcome Handler without duplicating issue preamble", async () => {
@@ -1220,7 +1366,7 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
 });
 
 describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
-  it("summarizes isolated prompt steps via --mode plan follow-up (including the last step) and forwards chronological Run Context", async () => {
+  it("summarizes isolated prompt steps via --mode auto follow-up with --disable-slash-commands (including the last step) and forwards chronological Run Context", async () => {
     const pipeline: IsolatedPipeline = {
       conversation: "isolated",
       steps: [
@@ -1301,20 +1447,36 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(4);
 
-    // Turn 1: Plan prompt (no <hopper-run-context> yet)
+    // Turn 1: Plan prompt (no <hopper-run-context> yet, plan omits --disable-slash-commands)
+    expect(agyCalls[0]?.args).toContain("--mode");
+    expect(agyCalls[0]?.args).toContain("plan");
+    expect(agyCalls[0]?.args).not.toContain("--disable-slash-commands");
     expect(agyCalls[0]?.options.stdin).toContain('<hopper-issue number="44"');
     expect(agyCalls[0]?.options.stdin).not.toContain("<hopper-run-context>");
 
-    // Turn 2: Plan summarization follow-up on conv-plan with --mode plan
-    expect(agyCalls[1]?.args).toContain("--conversation");
-    expect(agyCalls[1]?.args).toContain("conv-plan");
-    expect(agyCalls[1]?.args).toContain("--mode");
-    expect(agyCalls[1]?.args).toContain("plan");
-    expect(agyCalls[1]?.args).toContain("gemini-helium-low");
-    expect(agyCalls[1]?.args).toContain("90s");
+    // Turn 2: Plan summarization follow-up on conv-plan with --mode auto and --disable-slash-commands
+    expect(agyCalls[1]?.args).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-helium-low",
+      "--print-timeout",
+      "90s",
+      "--mode",
+      "auto",
+      "--conversation",
+      "conv-plan",
+    ]);
     expect(agyCalls[1]?.options.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
 
     // Turn 3: Implement prompt receives exact ordering: issue -> parent -> run-context -> prompt
+    expect(agyCalls[2]?.args).toContain("--mode");
+    expect(agyCalls[2]?.args).toContain("auto");
+    expect(agyCalls[2]?.args).toContain("--disable-slash-commands");
     const implStdin = agyCalls[2]?.options.stdin ?? "";
     const issueIdx = implStdin.indexOf("<hopper-issue ");
     const parentIdx = implStdin.indexOf("<hopper-parent-issue ");
@@ -1329,10 +1491,23 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       '<step-context name="Plan" type="prompt" visit="1">\nSummary: designed Run Context module.\n</step-context>'
     );
 
-    // Turn 4: Last step still runs summarization follow-up on conv-impl
-    expect(agyCalls[3]?.args).toContain("--conversation");
-    expect(agyCalls[3]?.args).toContain("conv-impl");
-    expect(agyCalls[3]?.args).toContain("120s");
+    // Turn 4: Last step still runs summarization follow-up on conv-impl with --mode auto and --disable-slash-commands
+    expect(agyCalls[3]?.args).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-helium-low",
+      "--print-timeout",
+      "120s",
+      "--mode",
+      "auto",
+      "--conversation",
+      "conv-impl",
+    ]);
     expect(agyCalls[3]?.options.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
 
     if (result.ok) {
