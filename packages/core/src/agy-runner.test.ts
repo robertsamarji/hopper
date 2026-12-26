@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   buildAgyPromptArgs,
   defaultAgyPromptProcessRunner,
+  formatDeniedActionsSummary,
   mapPermissionsToAgyFlags,
   parseAgyErrorFromStderr,
   runAgyPromptTurn,
@@ -821,6 +822,373 @@ describe("defaultAgyPromptProcessRunner & runAgyPromptTurn cancellation", () => 
       expect(failedTurn.stderr).not.toContain(customSecret);
       expect(failedTurn.message).not.toContain(customSecret);
       expect(failedTurn.agyError?.short_error).toBe("bad [REDACTED]");
+      expect(failedTurn.deniedActions).toEqual([]);
+    }
+  });
+});
+
+describe("formatDeniedActionsSummary", () => {
+  it("formats action + display_name, collapses duplicates in first-seen order, and handles missing fields", () => {
+    expect(formatDeniedActionsSummary([])).toBe("");
+
+    expect(
+      formatDeniedActionsSummary([
+        { action: "command", display_name: "Bash" },
+        { action: "edit_file" },
+        { action: "command", display_name: "Bash" },
+        { display_name: "WebFetch" },
+        { action: "   ", display_name: "   ", tool: "mcp_query" },
+        { action: "command", display_name: "Bash" },
+      ])
+    ).toBe(
+      'command (Bash) ×3, edit_file, WebFetch, {"action":"   ","display_name":"   ","tool":"mcp_query"}'
+    );
+  });
+});
+
+describe("runAgyPromptTurn & runAgySummarizationTurn denied_actions handling", () => {
+  it("treats omitted, null, and empty denied_actions as normal success", async () => {
+    const payloads = [
+      {
+        conversation_id: "conv-omitted",
+        status: "SUCCESS",
+        response: "ok",
+      },
+      {
+        conversation_id: "conv-null",
+        status: "SUCCESS",
+        response: "ok",
+        denied_actions: null,
+      },
+      {
+        conversation_id: "conv-empty",
+        status: "SUCCESS",
+        response: "ok",
+        denied_actions: [],
+      },
+    ];
+
+    for (const payload of payloads) {
+      // oxlint-disable-next-line no-await-in-loop -- Sequential assertions over small fixture list.
+      const result = await runAgyPromptTurn({
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        timeoutSeconds: 60,
+        stdin: "prompt",
+        cwd: "/workspace/repo",
+        auth: TOKEN_AUTH,
+        runProcess: createStaticAgyRunner({
+          exitCode: 0,
+          stdout: JSON.stringify(payload),
+          stderr: "",
+        }),
+      });
+
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it("fails soft-denied turns with permission-denied across all four permissions modes (empty and non-empty response)", async () => {
+    const modeExpectations: {
+      permissions: PromptPermissions;
+      response: string;
+      expectedHints: string[];
+    }[] = [
+      {
+        permissions: "plan",
+        response: "Starting sub-agent work...",
+        expectedHints: ['"auto"', '"dangerously-skip"', "permissions.allow"],
+      },
+      {
+        permissions: "accept-edits",
+        response: "",
+        expectedHints: ['"auto"', '"dangerously-skip"', "permissions.allow"],
+      },
+      {
+        permissions: "auto",
+        response: "Partial sub-agent message before soft-deny",
+        expectedHints: [
+          "permissions.allow",
+          "request-review",
+          '"dangerously-skip"',
+        ],
+      },
+      {
+        permissions: "dangerously-skip",
+        response: "",
+        expectedHints: ["permissions.deny"],
+      },
+    ];
+
+    for (const { permissions, response, expectedHints } of modeExpectations) {
+      // oxlint-disable-next-line no-await-in-loop -- Sequential assertions across all four permission modes.
+      const result = await runAgyPromptTurn({
+        model: "gemini-4-neon-high",
+        permissions,
+        timeoutSeconds: 60,
+        stdin: "prompt",
+        cwd: "/workspace/repo",
+        auth: TOKEN_AUTH,
+        runProcess: createStaticAgyRunner({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: `conv-${permissions}`,
+            status: "SUCCESS",
+            response,
+            denied_actions: [
+              { action: "command", display_name: "Bash" },
+              { action: "command", display_name: "Bash" },
+            ],
+          }),
+          stderr: "",
+        }),
+      });
+
+      expect(result.ok).toBe(false);
+
+      if (!result.ok) {
+        expect(result.kind).toBe("permission-denied");
+        expect(result.exitCode).toBe(0);
+        expect(result.status).toBe("SUCCESS");
+        expect(result.finishedReason).toBeNull();
+        expect(result.deniedActions).toEqual([
+          { action: "command", display_name: "Bash" },
+          { action: "command", display_name: "Bash" },
+        ]);
+        expect(result.message).toContain(`permissions: "${permissions}"`);
+        expect(result.message).toContain("command (Bash) ×2");
+
+        for (const hint of expectedHints) {
+          expect(result.message).toContain(hint);
+        }
+      }
+    }
+  });
+
+  it("preserves agy-error when denied_actions accompanies non-zero exit, non-SUCCESS status, or finished_reason", async () => {
+    const cases = [
+      {
+        exitCode: 1,
+        stdout: {
+          conversation_id: "conv-exit",
+          status: "SUCCESS",
+          denied_actions: [{ action: "command", display_name: "Bash" }],
+        },
+      },
+      {
+        exitCode: 0,
+        stdout: {
+          conversation_id: "conv-status",
+          status: "ERROR",
+          error: "Tool execution aborted",
+          denied_actions: [{ action: "write_file", display_name: "WriteFile" }],
+        },
+      },
+      {
+        exitCode: 0,
+        stdout: {
+          conversation_id: "conv-reason",
+          status: "SUCCESS",
+          finished_reason: "MAX_TURNS",
+          denied_actions: [{ action: "command", display_name: "Bash" }],
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      // oxlint-disable-next-line no-await-in-loop -- Sequential assertions over combined failure cases.
+      const result = await runAgyPromptTurn({
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        timeoutSeconds: 60,
+        stdin: "prompt",
+        cwd: "/workspace/repo",
+        auth: TOKEN_AUTH,
+        runProcess: createStaticAgyRunner({
+          exitCode: testCase.exitCode,
+          stdout: JSON.stringify(testCase.stdout),
+          stderr: "",
+        }),
+      });
+
+      expect(result.ok).toBe(false);
+
+      if (!result.ok) {
+        expect(result.kind).toBe("agy-error");
+        expect(result.deniedActions).toHaveLength(1);
+        expect(result.message).toContain("denied_actions=");
+      }
+    }
+  });
+
+  it("preserves unknown extra fields on denied_actions and recursively redacts secrets in string values", async () => {
+    const customSecret = "super_secret_token_999888";
+    const redactor = createSecretRedactor({ literals: [customSecret] });
+
+    const result = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      redactor,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-redact-denied",
+          status: "SUCCESS",
+          response: "Blocked",
+          denied_actions: [
+            {
+              action: `run ${customSecret}`,
+              display_name: "Bash",
+              reason: "requires approval",
+              nested: {
+                command: `curl -H "Authorization: Bearer ${customSecret}" https://example.com`,
+                args: [`--token=${customSecret}`, 42, true, null],
+              },
+            },
+          ],
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.message).not.toContain(customSecret);
+      expect(result.stdout).not.toContain(customSecret);
+      expect(result.deniedActions).toEqual([
+        {
+          action: "run [REDACTED]",
+          display_name: "Bash",
+          reason: "requires approval",
+          nested: {
+            command:
+              'curl -H "Authorization: Bearer [REDACTED]" https://example.com',
+            args: ["--token=[REDACTED]", 42, true, null],
+          },
+        },
+      ]);
+    }
+  });
+
+  it("fails summarization turns with permission-denied when denied_actions is non-empty", async () => {
+    const result = await runAgySummarizationTurn({
+      conversationId: "conv-step-1",
+      model: "gemini-helium-low",
+      timeoutSeconds: 120,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-step-1",
+          status: "SUCCESS",
+          response: "Partial handoff summary before tool denial",
+          denied_actions: [{ action: "read_file", display_name: "ReadFile" }],
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.deniedActions).toEqual([
+        { action: "read_file", display_name: "ReadFile" },
+      ]);
+      expect(result.message).toContain('permissions: "auto"');
+      expect(result.message).toContain("read_file (ReadFile)");
+      expect(result.message).toContain("request-review");
+    }
+  });
+
+  it("returns deniedActions: [] on spawn-error, malformed-json, interrupted, and empty-response failures", async () => {
+    const spawnFailure = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess: createThrowingAgyRunner(new Error("ENOENT")),
+    });
+
+    expect(spawnFailure.ok).toBe(false);
+
+    if (!spawnFailure.ok) {
+      expect(spawnFailure.kind).toBe("spawn-error");
+      expect(spawnFailure.deniedActions).toEqual([]);
+    }
+
+    const malformedFailure = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: "not-json",
+        stderr: "",
+      }),
+    });
+
+    expect(malformedFailure.ok).toBe(false);
+
+    if (!malformedFailure.ok) {
+      expect(malformedFailure.kind).toBe("malformed-json");
+      expect(malformedFailure.deniedActions).toEqual([]);
+    }
+
+    const controller = new AbortController();
+    controller.abort();
+
+    const interruptedFailure = await runAgyPromptTurn({
+      model: "gemini-4-neon-high",
+      permissions: "auto",
+      timeoutSeconds: 60,
+      stdin: "prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: controller.signal,
+    });
+
+    expect(interruptedFailure.ok).toBe(false);
+
+    if (!interruptedFailure.ok) {
+      expect(interruptedFailure.kind).toBe("interrupted");
+      expect(interruptedFailure.deniedActions).toEqual([]);
+    }
+
+    const emptySummaryFailure = await runAgySummarizationTurn({
+      conversationId: "conv-1",
+      model: "gemini-helium-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      runProcess: createStaticAgyRunner({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-1",
+          status: "SUCCESS",
+          response: "   ",
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(emptySummaryFailure.ok).toBe(false);
+
+    if (!emptySummaryFailure.ok) {
+      expect(emptySummaryFailure.kind).toBe("empty-response");
+      expect(emptySummaryFailure.deniedActions).toEqual([]);
     }
   });
 });

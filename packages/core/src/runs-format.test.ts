@@ -203,6 +203,7 @@ describe("formatRunShowDocument", () => {
                 status: "error",
                 finishedReason: null,
                 agyError: { short_error: "quota exceeded" },
+                deniedActions: [],
                 stdout: captured(""),
                 stderr: captured("rate limit hit"),
               },

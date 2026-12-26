@@ -96,11 +96,19 @@ export const RunAgyStructuredErrorSchema = z.looseObject({
   error_id: z.string().optional(),
 });
 
+export const RunAgyDeniedActionSchema = z.looseObject({
+  action: z.string().optional(),
+  display_name: z.string().optional(),
+});
+
+export type RunAgyDeniedAction = z.infer<typeof RunAgyDeniedActionSchema>;
+
 export const RunPromptFailureSchema = z.strictObject({
   kind: z.enum([
     "spawn-error",
     "malformed-json",
     "agy-error",
+    "permission-denied",
     "empty-response",
     "interrupted",
   ]),
@@ -109,6 +117,7 @@ export const RunPromptFailureSchema = z.strictObject({
   status: z.string().nullable(),
   finishedReason: z.string().nullable(),
   agyError: RunAgyStructuredErrorSchema.nullable(),
+  deniedActions: z.array(RunAgyDeniedActionSchema).default([]),
   stdout: CapturedTextSchema,
   stderr: CapturedTextSchema,
 });

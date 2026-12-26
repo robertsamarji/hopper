@@ -135,6 +135,7 @@ const mapPromptFailure = (failure: AgyPromptTurnFailure): RunPromptFailure => ({
   status: failure.status,
   finishedReason: failure.finishedReason,
   agyError: failure.agyError,
+  deniedActions: failure.deniedActions,
   stdout: truncateTail(failure.stdout),
   stderr: truncateTail(failure.stderr),
 });
