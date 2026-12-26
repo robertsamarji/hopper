@@ -18,6 +18,7 @@ import {
 } from "./credentials-store.ts";
 import type { AgyProcessRunner } from "./external-cli.ts";
 import type { GhProcessRunner, GitHubFetch } from "./github-validation.ts";
+import { HopperConfigSchema } from "./hopper-config-schema.ts";
 import { executeSetup, parseSetupMode } from "./setup.ts";
 import type { SetupPrompt } from "./setup.ts";
 
@@ -1188,8 +1189,13 @@ describe("hopper setup (interactive)", () => {
       })
     );
 
-    const { prompt, confirmCalls } = createMockPrompt({
-      select: ["use-gh", "gemini-3-pro", "gemini-3-flash"],
+    const { prompt, confirmCalls, selectOptionsSeen } = createMockPrompt({
+      select: [
+        "use-gh",
+        "implement-and-ship-isolated",
+        "gemini-3-pro",
+        "gemini-3-flash",
+      ],
       confirm: [true],
     });
 
@@ -1203,6 +1209,11 @@ describe("hopper setup (interactive)", () => {
     expect(confirmCalls).toHaveLength(1);
     expect(confirmCalls[0]?.default).toBe(true);
     expect(confirmCalls[0]?.message.toLowerCase()).toContain("recommended");
+    expect(selectOptionsSeen.slice(1).map((call) => call.message)).toEqual([
+      "Select default Pipeline",
+      "Select Primary model",
+      "Select Summarizer model (used by implement-and-ship-isolated)",
+    ]);
     expect(agyCalls).toEqual([
       ["agy", "login", "--status"],
       ["agy", "models"],
@@ -1216,7 +1227,50 @@ describe("hopper setup (interactive)", () => {
 
     const stdout = out.stdoutLines.join("\n");
     expect(stdout).toContain("Step 4:");
-    expect(stdout).toContain(`Starter Config: created (${configPath})`);
+    expect(stdout).toContain("Choose your default Pipeline");
+    expect(stdout).toContain("  Pipelines:\n");
+    expect(stdout).toContain(
+      "    implement-and-ship-isolated (isolated) [default]\n    implement-and-ship-shared (shared)"
+    );
+    expect(stdout).toContain(`  Starter Config: created (${configPath})`);
+  });
+
+  it("supports selecting shared default Pipeline in Step 4 while keeping Setup summary concise", async () => {
+    const repoDir = await makeTempGitRepo();
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const { prompt } = createMockPrompt({
+      select: [
+        "use-gh",
+        "implement-and-ship-shared",
+        "gemini-3-pro",
+        "gemini-3-flash",
+      ],
+      confirm: [true],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(0);
+
+    const configPath = path.join(repoDir, "hopper.json");
+
+    const parsed = HopperConfigSchema.parse(
+      JSON.parse(await readFile(configPath, "utf-8"))
+    );
+
+    expect(parsed.defaultPipeline).toBe("implement-and-ship-shared");
+
+    const stdout = out.stdoutLines.join("\n");
+    expect(stdout).toContain("Choose your default Pipeline");
+    expect(stdout).toContain(
+      "    implement-and-ship-isolated (isolated)\n    implement-and-ship-shared (shared) [default]"
+    );
+    expect(stdout).toContain(`  Starter Config: created (${configPath})`);
   });
 
   it("declining Step 4 preserves exit 0, writes no files, and reports Starter Config: skipped", async () => {
@@ -1341,6 +1395,44 @@ describe("hopper setup (interactive)", () => {
     expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
     expect(await readFile(orphanPath, "utf-8")).toBe(
       "# existing custom prompt\n"
+    );
+  });
+
+  it("reports Starter Config: failed and exits 1 on orphaned shared prompt conflict (.hopper/prompts/code-review-shared.md) when Step 4 is accepted", async () => {
+    const repoDir = await makeTempGitRepo();
+
+    const orphanPath = path.join(
+      repoDir,
+      ".hopper",
+      "prompts",
+      "code-review-shared.md"
+    );
+
+    await mkdir(path.dirname(orphanPath), { recursive: true });
+    await writeFile(orphanPath, "# existing shared review prompt\n", "utf-8");
+
+    const credsPath = path.join(repoDir, "credentials.json");
+
+    const { prompt } = createMockPrompt({
+      select: ["use-gh"],
+      confirm: [true],
+    });
+
+    const { result, out } = await runInteractiveStep4Setup({
+      cwd: repoDir,
+      credentialsFilePath: credsPath,
+      prompt,
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(out.stderrLines.join("\n")).toContain(
+      ".hopper/prompts/code-review-shared.md"
+    );
+    expect(out.stderrLines.join("\n")).toContain("--force");
+    expect(out.stdoutLines.join("\n")).toContain("Starter Config: failed");
+    expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
+    expect(await readFile(orphanPath, "utf-8")).toBe(
+      "# existing shared review prompt\n"
     );
   });
 
