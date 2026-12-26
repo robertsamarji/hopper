@@ -14,9 +14,10 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
    - Try `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix.
    - If that fails, try `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`.
    - If both fail, fall back to `main`.
-2. Resolve the parent spec `#<spec>` when applicable:
+2. Resolve the issue and parent spec `#<spec>` when applicable:
+   - Use `<hopper-issue>` and `<hopper-parent-issue>` from the current turn's input when present; otherwise use them from earlier in the current conversation (or re-fetch `#{{issue.number}}` via `gh issue view {{issue.number}}` if Turn 1 was auto-compacted).
    - If `<hopper-parent-issue>` is present, use its issue number as `<spec>`.
-   - Otherwise, inspect `<hopper-issue><body>` for the first `Part of #<digits>` line and fetch that issue via `gh issue view <n>`.
+   - Otherwise, inspect the issue body for the first `Part of #<digits>` line and fetch that issue via `gh issue view <n>`.
 3. Evaluate the native sub-issue parent-closing guard (`closeSpec`):
    - Default `closeSpec = false`.
    - Only when a parent spec `#<spec>` exists, query `gh api --paginate repos/{owner}/{repo}/issues/<spec>/sub_issues`.
@@ -46,20 +47,20 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
    - Title: Conventional Commit format, strictly under 72 characters.
    - Body must include:
      - `## Summary`
-     - `## Verification` (grounded in `<step-context name="verify">` and command step outcomes)
-     - `## Blocked Acceptance Criteria` (only when any criterion is `BLOCKED` in `<step-context name="verify">`)
+     - `## Verification` (grounded in `<step-context name="verify">` inside `<hopper-run-context>` when present, otherwise the earlier `verify` turn in the current conversation, along with command step outcomes)
+     - `## Blocked Acceptance Criteria` (only when any criterion is `BLOCKED` in `<step-context name="verify">` inside `<hopper-run-context>` when present, otherwise the earlier `verify` turn in the current conversation)
      - `Closes #{{issue.number}}`
      - `Closes #<spec>` (only when `closeSpec = true`)
 
 ## 5. Update Issue Checklist
 
 1. Fetch the fresh issue body via `gh issue view {{issue.number}} --json body --jq .body`.
-2. If the body contains `- [ ]` checklist items, read `## Acceptance Criteria Verdicts` from `<step-context name="verify">` and toggle `- [ ]` to `- [x]` **strictly** for criteria unambiguously marked `VERIFIED`, then save with `gh issue edit {{issue.number}} --body-file -`.
+2. If the body contains `- [ ]` checklist items, read `## Acceptance Criteria Verdicts` from `<step-context name="verify">` inside `<hopper-run-context>` when present, otherwise from the earlier `verify` turn in the current conversation, and toggle `- [ ]` to `- [x]` **strictly** for criteria unambiguously marked `VERIFIED`, then save with `gh issue edit {{issue.number}} --body-file -`.
 3. Skip editing the issue body if no checklist exists or if verdicts cannot be matched unambiguously.
 
 ## 6. Merge or Leave Open and Return to Base
 
-1. Check `## Acceptance Criteria Verdicts` from `<step-context name="verify">`.
+1. Check `## Acceptance Criteria Verdicts` from `<step-context name="verify">` inside `<hopper-run-context>` when present, otherwise from the earlier `verify` turn in the current conversation.
 2. **If zero criteria are `BLOCKED`**:
    - Merge the PR using `--squash --delete-branch` (if the repository disallows squash merges, fall back to `--merge --delete-branch`, then `--rebase --delete-branch`).
    - Prefer `gh pr merge --auto <strategy> --delete-branch`; if `--auto` is unavailable or fails, wait for checks with `gh pr checks --watch` and then run `gh pr merge <strategy> --delete-branch`. Never use `--admin`.

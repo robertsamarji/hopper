@@ -685,10 +685,14 @@ export type {
 export {
   buildStarterConfig,
   getStarterConfigPromptAssets,
+  resolveStarterDefaultPipeline,
   serializeStarterConfig,
   STARTER_CONFIG_DEFAULT_PIPELINE,
   STARTER_CONFIG_FLOW_FILTER,
+  STARTER_CONFIG_ISOLATED_PIPELINE,
+  STARTER_CONFIG_PIPELINE_NAMES,
   STARTER_CONFIG_SCHEMA_URL,
+  STARTER_CONFIG_SHARED_PIPELINE,
 } from "./starter-config/builder.ts";
 
 export type {
@@ -696,6 +700,7 @@ export type {
   BuildStarterConfigScriptsInput,
   BuiltStarterConfig,
   StarterConfigManifestEntry,
+  StarterConfigPipelineName,
   StarterConfigPromptAsset,
 } from "./starter-config/builder.ts";
 

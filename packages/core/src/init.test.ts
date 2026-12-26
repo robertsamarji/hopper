@@ -273,8 +273,11 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
       JSON.parse(await readFile(path.join(repoDir, "hopper.json"), "utf-8"))
     );
 
-    expect(writtenConfig.defaultPipeline).toBe("implement-and-ship");
-    const firstStep = writtenConfig.pipelines["implement-and-ship"]?.steps[0];
+    expect(writtenConfig.defaultPipeline).toBe("implement-and-ship-isolated");
+
+    const firstStep =
+      writtenConfig.pipelines["implement-and-ship-isolated"]?.steps[0];
+
     expect(firstStep?.type).toBe("prompt");
 
     if (firstStep?.type === "prompt") {
@@ -470,7 +473,7 @@ describe("executeInit flag pass-through and cancellation", () => {
       JSON.parse(await readFile(path.join(repoDir, "hopper.json"), "utf-8"))
     );
 
-    const pipeline = writtenConfig.pipelines["implement-and-ship"];
+    const pipeline = writtenConfig.pipelines["implement-and-ship-isolated"];
     const firstStep = pipeline?.steps[0];
     expect(pipeline?.conversation).toBe("isolated");
     expect(firstStep?.type).toBe("prompt");
