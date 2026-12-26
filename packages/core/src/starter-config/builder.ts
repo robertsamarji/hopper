@@ -279,7 +279,7 @@ export const buildStarterConfig = (
     createIsolatedPromptStep({
       name: "review-standards",
       primaryModel,
-      permissions: "plan",
+      permissions: "auto",
       timeoutSeconds: REVIEW_TIMEOUT_SECONDS,
       promptPath: REVIEW_STANDARDS_PROMPT_PATH,
       summarizerModel,
@@ -287,7 +287,7 @@ export const buildStarterConfig = (
     createIsolatedPromptStep({
       name: "review-spec",
       primaryModel,
-      permissions: "plan",
+      permissions: "auto",
       timeoutSeconds: REVIEW_TIMEOUT_SECONDS,
       promptPath: REVIEW_SPEC_PROMPT_PATH,
       summarizerModel,

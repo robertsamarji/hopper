@@ -245,7 +245,7 @@ describe("buildStarterConfig", () => {
         name: "review-standards",
         type: "prompt",
         model: "gemini-4-neon-high",
-        permissions: "plan",
+        permissions: "auto",
         timeoutSeconds: 300,
         prompt: {
           source: "file",
@@ -261,7 +261,7 @@ describe("buildStarterConfig", () => {
         name: "review-spec",
         type: "prompt",
         model: "gemini-4-neon-high",
-        permissions: "plan",
+        permissions: "auto",
         timeoutSeconds: 300,
         prompt: { source: "file", path: ".hopper/prompts/review-spec.md" },
         addToContext: {
