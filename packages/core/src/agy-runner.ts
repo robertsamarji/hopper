@@ -28,6 +28,13 @@ const AgyStructuredErrorSchema = z.looseObject({
 
 export type AgyStructuredError = z.infer<typeof AgyStructuredErrorSchema>;
 
+export const AgyDeniedActionSchema = z.looseObject({
+  action: z.string().optional(),
+  display_name: z.string().optional(),
+});
+
+export type AgyDeniedAction = z.infer<typeof AgyDeniedActionSchema>;
+
 const AgyJsonOutputSchema = z.object({
   conversation_id: z.string().optional(),
   status: z.string(),
@@ -36,6 +43,10 @@ const AgyJsonOutputSchema = z.object({
   finished_reason: z.string().optional(),
   duration_seconds: z.number().optional(),
   num_turns: z.number().optional(),
+  denied_actions: z
+    .array(AgyDeniedActionSchema)
+    .nullish()
+    .transform((value) => value ?? []),
 });
 
 type AgyJsonOutput = z.infer<typeof AgyJsonOutputSchema>;
@@ -111,6 +122,7 @@ export type AgyPromptTurnFailureKind =
   | "spawn-error"
   | "malformed-json"
   | "agy-error"
+  | "permission-denied"
   | "empty-response"
   | "interrupted";
 
@@ -122,6 +134,7 @@ export interface AgyPromptTurnFailure {
   status: string | null;
   finishedReason: string | null;
   agyError: AgyStructuredError | null;
+  deniedActions: AgyDeniedAction[];
   stdout: string;
   stderr: string;
 }
@@ -300,6 +313,121 @@ const tryParseAgyJsonOutput = (
   return { ok: true, data: validated.data };
 };
 
+const JsonStringSchema = z.string();
+const JsonValueSchema = z.json();
+const JsonObjectSchema = z.record(z.string(), JsonValueSchema);
+
+type AgyJsonValue = z.infer<typeof JsonValueSchema>;
+
+type AgyJsonObject = Record<string, AgyJsonValue>;
+
+const redactJsonValue = (
+  value: AgyJsonValue,
+  redactor: SecretRedactor
+): AgyJsonValue => {
+  const stringResult = JsonStringSchema.safeParse(value);
+
+  if (stringResult.success) {
+    return redactor.redact(stringResult.data);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactJsonValue(item, redactor));
+  }
+
+  const objectResult = JsonObjectSchema.safeParse(value);
+
+  if (objectResult.success) {
+    const redacted: AgyJsonObject = {};
+
+    for (const [key, entryValue] of Object.entries(objectResult.data)) {
+      redacted[key] = redactJsonValue(entryValue, redactor);
+    }
+
+    return redacted;
+  }
+
+  return value;
+};
+
+const redactDeniedAction = (
+  entry: AgyDeniedAction,
+  redactor: SecretRedactor
+): AgyDeniedAction => {
+  const parsed = JsonObjectSchema.safeParse(entry);
+
+  if (!parsed.success) {
+    return entry;
+  }
+
+  return AgyDeniedActionSchema.parse(redactJsonValue(parsed.data, redactor));
+};
+
+const formatSingleDeniedAction = (entry: AgyDeniedAction): string => {
+  const action = entry.action?.trim() ?? "";
+  const displayName = entry.display_name?.trim() ?? "";
+
+  if (action.length > 0 && displayName.length > 0) {
+    return `${action} (${displayName})`;
+  }
+
+  if (action.length > 0) {
+    return action;
+  }
+
+  if (displayName.length > 0) {
+    return displayName;
+  }
+
+  return JSON.stringify(entry);
+};
+
+export const formatDeniedActionsSummary = (
+  deniedActions: readonly AgyDeniedAction[]
+): string => {
+  const counts = new Map<string, number>();
+
+  for (const entry of deniedActions) {
+    const label = formatSingleDeniedAction(entry);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+
+  const parts: string[] = [];
+
+  for (const [label, count] of counts) {
+    parts.push(count > 1 ? `${label} ×${count}` : label);
+  }
+
+  return parts.join(", ");
+};
+
+const buildPermissionRemediationHint = (
+  permissions: PromptPermissions
+): string => {
+  if (permissions === "plan" || permissions === "accept-edits") {
+    return 'Switch this step\'s `permissions` to `"auto"` (or `"dangerously-skip"`) in Hopper Config, or add `permissions.allow` rules in `agy` settings.';
+  }
+
+  if (permissions === "auto") {
+    return 'Add `permissions.allow` rules in `agy` settings, verify whether your account supports `agy --mode auto` (Workspace/Enterprise accounts may fall back to `request-review`), or switch this step\'s `permissions` to `"dangerously-skip"`.';
+  }
+
+  return "Check explicit `permissions.deny` rules in `agy` settings.";
+};
+
+const buildPermissionDeniedMessage = (
+  permissions: PromptPermissions,
+  deniedActions: readonly AgyDeniedAction[],
+  redactor: SecretRedactor
+): string => {
+  const summary = formatDeniedActionsSummary(deniedActions);
+  const hint = buildPermissionRemediationHint(permissions);
+
+  return redactor.redact(
+    `\`agy\` prompt turn denied actions under \`permissions: "${permissions}"\`: ${summary}. ${hint}`
+  );
+};
+
 const formatAgyErrorSummary = (agyError: AgyStructuredError): string => {
   const parts: string[] = [];
 
@@ -322,6 +450,7 @@ const buildAgyFailureMessage = (
   exitCode: number,
   parsedOutput: AgyJsonOutput | null,
   agyError: AgyStructuredError | null,
+  deniedActions: readonly AgyDeniedAction[],
   redactedStderr: string,
   redactor: SecretRedactor
 ): string => {
@@ -337,6 +466,10 @@ const buildAgyFailureMessage = (
 
   if (parsedOutput?.finished_reason !== undefined) {
     details.push(`finished_reason=${parsedOutput.finished_reason}`);
+  }
+
+  if (deniedActions.length > 0) {
+    details.push(`denied_actions=${formatDeniedActionsSummary(deniedActions)}`);
   }
 
   if (agyError !== null) {
@@ -360,11 +493,16 @@ const buildAgyFailureMessage = (
 const evaluateParsedAgyOutput = (
   exitCode: number,
   output: AgyJsonOutput,
+  permissions: PromptPermissions,
   agyError: AgyStructuredError | null,
   redactedStdout: string,
   redactedStderr: string,
   redactor: SecretRedactor
 ): AgyPromptTurnResult => {
+  const deniedActions = output.denied_actions.map((entry) =>
+    redactDeniedAction(entry, redactor)
+  );
+
   const isSuccess =
     exitCode === 0 &&
     output.status === "SUCCESS" &&
@@ -378,6 +516,7 @@ const evaluateParsedAgyOutput = (
         exitCode,
         output,
         agyError,
+        deniedActions,
         redactedStderr,
         redactor
       ),
@@ -385,6 +524,26 @@ const evaluateParsedAgyOutput = (
       status: output.status,
       finishedReason: output.finished_reason ?? null,
       agyError,
+      deniedActions,
+      stdout: redactedStdout,
+      stderr: redactedStderr,
+    };
+  }
+
+  if (deniedActions.length > 0) {
+    return {
+      ok: false,
+      kind: "permission-denied",
+      message: buildPermissionDeniedMessage(
+        permissions,
+        deniedActions,
+        redactor
+      ),
+      exitCode: 0,
+      status: output.status,
+      finishedReason: null,
+      agyError,
+      deniedActions,
       stdout: redactedStdout,
       stderr: redactedStderr,
     };
@@ -401,6 +560,7 @@ const evaluateParsedAgyOutput = (
       status: output.status,
       finishedReason: null,
       agyError,
+      deniedActions: [],
       stdout: redactedStdout,
       stderr: redactedStderr,
     };
@@ -449,6 +609,7 @@ const evaluateAgyProcessResult = (
       status: null,
       finishedReason: null,
       agyError,
+      deniedActions: [],
       stdout: redactedStdout,
       stderr: redactedStderr,
     };
@@ -470,6 +631,7 @@ const evaluateAgyProcessResult = (
           exitCode,
           null,
           agyError,
+          [],
           redactedStderr,
           redactor
         ),
@@ -477,6 +639,7 @@ const evaluateAgyProcessResult = (
         status: null,
         finishedReason: null,
         agyError,
+        deniedActions: [],
         stdout: redactedStdout,
         stderr: redactedStderr,
       };
@@ -495,6 +658,7 @@ const evaluateAgyProcessResult = (
       status: null,
       finishedReason: null,
       agyError,
+      deniedActions: [],
       stdout: redactedStdout,
       stderr: redactedStderr,
     };
@@ -503,6 +667,7 @@ const evaluateAgyProcessResult = (
   return evaluateParsedAgyOutput(
     exitCode,
     parsedOutput.data,
+    options.permissions,
     agyError,
     redactedStdout,
     redactedStderr,
@@ -532,6 +697,7 @@ export const runAgyPromptTurn = async (
       status: null,
       finishedReason: null,
       agyError: null,
+      deniedActions: [],
       stdout: "",
       stderr: "",
     };
@@ -560,6 +726,7 @@ export const runAgyPromptTurn = async (
       status: null,
       finishedReason: null,
       agyError: null,
+      deniedActions: [],
       stdout: "",
       stderr: "",
     };
@@ -603,6 +770,7 @@ export const runAgySummarizationTurn = async (
       status: "SUCCESS",
       finishedReason: null,
       agyError: null,
+      deniedActions: [],
       stdout: "",
       stderr: result.stderr,
     };

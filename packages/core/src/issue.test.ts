@@ -9,6 +9,7 @@ import { executeIssue } from "./issue.ts";
 import type { IssuePrompt, IssueRunOptions } from "./issue.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
+import { executeRunsShow } from "./runs.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 
 const tempDirs: string[] = [];
@@ -132,6 +133,47 @@ const createFakeSignalTarget = () => {
       }
     },
   };
+};
+
+const createReadyAgyPreflight = (): NonNullable<IssueRunOptions["agy"]> => ({
+  detectAgy: async () =>
+    await Promise.resolve({
+      status: "installed",
+      path: "/usr/local/bin/agy",
+    }),
+  checkAuth: async () =>
+    await Promise.resolve({
+      status: "authenticated",
+      detail: "signed in",
+    }),
+  runProcess: async () =>
+    await Promise.resolve({
+      exitCode: 0,
+      stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
+      stderr: "",
+    }),
+});
+
+const assertRunsShowJsonMatchesStore = (
+  store: RunStore,
+  runId: string
+): void => {
+  const stored = store.getRun(runId);
+  expect(stored).not.toBeNull();
+
+  const jsonChunks: string[] = [];
+
+  const showResult = executeRunsShow([runId], {
+    formatExplicit: true,
+    runStore: store,
+    stdout: (line) => {
+      jsonChunks.push(line);
+    },
+    stderr: () => {},
+  });
+
+  expect(showResult.exitCode).toBe(0);
+  expect(JSON.parse(jsonChunks.join("\n"))).toEqual(stored);
 };
 
 describe("executeIssue", () => {
@@ -824,6 +866,349 @@ describe("executeIssue", () => {
         expect(result.exitCode).toBe(expectedExit);
         expect(stderrLines).toEqual([]);
         expect(store.listRuns()).toEqual([]);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("halts on soft-denied prompt Step and exposes permission-denied in runs show --format json", async () => {
+    const promptStepConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "work",
+      pipelines: {
+        work: {
+          conversation: "shared",
+          steps: [
+            {
+              name: "implement",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+            },
+            {
+              name: "downstream-check",
+              type: "command",
+              command: "echo should-not-run",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectDir = createTempProject(promptStepConfig);
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+    let downstreamRan = false;
+
+    try {
+      const result = await executeIssue(
+        ["42"],
+        {},
+        {
+          cwd: projectDir,
+          stdoutIsTTY: false,
+          runStore: store,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runAgyProcess: async () =>
+            await Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-soft-deny-step",
+                status: "SUCCESS",
+                response: "Intermediate message before sub-agent denial",
+                denied_actions: [{ action: "command", display_name: "Bash" }],
+              }),
+              stderr: "",
+            }),
+          runCommandProcess: async () => {
+            downstreamRan = true;
+
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              signal: null,
+              stdout: "ran",
+              stderr: "",
+            });
+          },
+          stdout: () => {},
+          stderr: () => {},
+        }
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(downstreamRan).toBe(false);
+
+      const runs = store.listRuns();
+      expect(runs).toHaveLength(1);
+      const runId = runs[0]?.id ?? "";
+      assertRunsShowJsonMatchesStore(store, runId);
+
+      const saved = store.getRun(runId);
+      expect(saved?.status).toBe("failed");
+      expect(saved?.sharedConversationId).toBeNull();
+      expect(saved?.steps).toHaveLength(1);
+      expect(saved?.steps[0]?.detail.stepType).toBe("prompt");
+
+      if (saved?.steps[0]?.detail.stepType === "prompt") {
+        expect(saved.steps[0].detail.failure?.kind).toBe("permission-denied");
+        expect(saved.steps[0].detail.failure?.deniedActions).toEqual([
+          { action: "command", display_name: "Bash" },
+        ]);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("halts on soft-denied prompt Outcome Handler and exposes permission-denied in runs show --format json", async () => {
+    const outcomeHandlerConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "repair",
+      pipelines: {
+        repair: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "test",
+              type: "command",
+              command: "bun test",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: {
+                action: "prompt",
+                model: "claude-sonnet-4",
+                permissions: "accept-edits",
+                timeoutSeconds: 60,
+                prompt: { source: "inline", text: "Fix failing test" },
+                maxOutputChars: 4000,
+                // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                then: { action: "retry", maxRetries: 1 },
+              },
+            },
+            {
+              name: "ship",
+              type: "command",
+              command: "echo ship",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectDir = createTempProject(outcomeHandlerConfig);
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+    let commandCalls = 0;
+
+    try {
+      const result = await executeIssue(
+        ["42"],
+        {},
+        {
+          cwd: projectDir,
+          stdoutIsTTY: false,
+          runStore: store,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runCommandProcess: async () => {
+            commandCalls += 1;
+
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 1,
+              signal: null,
+              stdout: "",
+              stderr: "test failed",
+            });
+          },
+          runAgyProcess: async () =>
+            await Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-handler-denied",
+                status: "SUCCESS",
+                response: "Attempted repair",
+                denied_actions: [{ action: "command", display_name: "Bash" }],
+              }),
+              stderr: "",
+            }),
+          stdout: () => {},
+          stderr: () => {},
+        }
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(commandCalls).toBe(1);
+
+      const runs = store.listRuns();
+      expect(runs).toHaveLength(1);
+      const runId = runs[0]?.id ?? "";
+      assertRunsShowJsonMatchesStore(store, runId);
+
+      const saved = store.getRun(runId);
+      expect(saved?.status).toBe("failed");
+      expect(saved?.steps).toHaveLength(1);
+      expect(saved?.steps[0]?.detail.stepType).toBe("command");
+
+      if (saved?.steps[0]?.detail.stepType === "command") {
+        const handler = saved.steps[0].detail.attempts[0]?.outcomeHandler;
+        expect(handler?.handlerAction).toBe("prompt");
+
+        if (handler?.handlerAction === "prompt") {
+          expect(handler.failure?.kind).toBe("permission-denied");
+          expect(handler.failure?.deniedActions).toEqual([
+            { action: "command", display_name: "Bash" },
+          ]);
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("halts on soft-denied isolated summarization turn and exposes permission-denied in runs show --format json", async () => {
+    const summarizationConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "isolated-work",
+      pipelines: {
+        "isolated-work": {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "implement",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "auto",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 60,
+              },
+            },
+            {
+              name: "downstream-check",
+              type: "command",
+              command: "echo should-not-run",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectDir = createTempProject(summarizationConfig);
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+    let agyCallCount = 0;
+    let downstreamRan = false;
+
+    try {
+      const result = await executeIssue(
+        ["42"],
+        {},
+        {
+          cwd: projectDir,
+          stdoutIsTTY: false,
+          runStore: store,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runAgyProcess: async () => {
+            agyCallCount += 1;
+
+            if (agyCallCount === 1) {
+              return await Promise.resolve({
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  conversation_id: "conv-main-ok",
+                  status: "SUCCESS",
+                  response: "Implemented changes",
+                }),
+                stderr: "",
+              });
+            }
+
+            return await Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-main-ok",
+                status: "SUCCESS",
+                response: "Partial summary before denial",
+                denied_actions: [
+                  { action: "read_file", display_name: "ReadFile" },
+                ],
+              }),
+              stderr: "",
+            });
+          },
+          runCommandProcess: async () => {
+            downstreamRan = true;
+
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              signal: null,
+              stdout: "ran",
+              stderr: "",
+            });
+          },
+          stdout: () => {},
+          stderr: () => {},
+        }
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(agyCallCount).toBe(2);
+      expect(downstreamRan).toBe(false);
+
+      const runs = store.listRuns();
+      expect(runs).toHaveLength(1);
+      const runId = runs[0]?.id ?? "";
+      assertRunsShowJsonMatchesStore(store, runId);
+
+      const saved = store.getRun(runId);
+      expect(saved?.status).toBe("failed");
+      expect(saved?.steps).toHaveLength(1);
+      expect(saved?.steps[0]?.detail.stepType).toBe("prompt");
+
+      if (saved?.steps[0]?.detail.stepType === "prompt") {
+        expect(saved.steps[0].detail.summarization?.status).toBe("failed");
+
+        if (saved.steps[0].detail.summarization?.status === "failed") {
+          expect(saved.steps[0].detail.summarization.failure.kind).toBe(
+            "permission-denied"
+          );
+          expect(
+            saved.steps[0].detail.summarization.failure.deniedActions
+          ).toEqual([{ action: "read_file", display_name: "ReadFile" }]);
+        }
       }
     } finally {
       store.close();

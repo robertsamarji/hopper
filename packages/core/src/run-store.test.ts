@@ -655,6 +655,126 @@ describe("createRunStore", () => {
     }, "invalid-record");
   });
 
+  it("persists permission-denied failures with structured deniedActions and preserves v1 backwards compatibility for legacy rows omitting deniedActions", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+    const run = store.createRun(makeCreateRunInput());
+
+    store.upsertRunStep(
+      run.id,
+      makePromptStepInput({
+        sequence: 1,
+        stepName: "implement",
+        status: "failed",
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet",
+          permissions: "auto",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: null,
+          response: null,
+          stderr: null,
+          durationSeconds: null,
+          numTurns: null,
+          failure: {
+            kind: "permission-denied",
+            message:
+              '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
+            exitCode: 0,
+            status: "SUCCESS",
+            finishedReason: null,
+            agyError: null,
+            deniedActions: [
+              {
+                action: "command",
+                display_name: "Bash",
+                extraField: "preserved",
+              },
+            ],
+            stdout: { text: "{}", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+          },
+          summarization: null,
+        },
+      })
+    );
+
+    store.upsertRunStep(
+      run.id,
+      makePromptStepInput({
+        sequence: 2,
+        stepName: "legacy-step",
+        status: "failed",
+      })
+    );
+    store.close();
+
+    // Simulate a legacy v1 SQLite row whose serialized failure JSON omits `deniedActions`.
+    const rawDb = new Database(dbPath);
+
+    const legacyDetail = {
+      stepType: "prompt",
+      model: "claude-sonnet",
+      permissions: "auto",
+      promptSource: { source: "inline" },
+      includedPreamble: true,
+      conversationId: null,
+      response: null,
+      stderr: null,
+      durationSeconds: null,
+      numTurns: null,
+      failure: {
+        kind: "agy-error",
+        message: "legacy failure without deniedActions key",
+        exitCode: 1,
+        status: "ERROR",
+        finishedReason: null,
+        agyError: null,
+        stdout: { text: "", truncated: false, omittedChars: 0 },
+        stderr: { text: "boom", truncated: false, omittedChars: 0 },
+      },
+      summarization: null,
+    };
+
+    rawDb.run(
+      "UPDATE run_steps SET detail_json = ? WHERE run_id = ? AND sequence = 2",
+      [JSON.stringify(legacyDetail), run.id]
+    );
+
+    const userVersion = rawDb
+      .query<{ user_version: number }, []>("PRAGMA user_version")
+      .get();
+
+    rawDb.close();
+
+    expect(userVersion?.user_version).toBe(1);
+
+    const loaded = store.getRun(run.id);
+    expect(loaded).not.toBeNull();
+
+    const step1 = loaded?.steps[0];
+    const step2 = loaded?.steps[1];
+
+    expect(step1?.detail.stepType).toBe("prompt");
+
+    if (step1?.detail.stepType === "prompt") {
+      expect(step1.detail.failure?.kind).toBe("permission-denied");
+      expect(step1.detail.failure?.deniedActions).toEqual([
+        { action: "command", display_name: "Bash", extraField: "preserved" },
+      ]);
+    }
+
+    expect(step2?.detail.stepType).toBe("prompt");
+
+    if (step2?.detail.stepType === "prompt") {
+      expect(step2.detail.failure?.kind).toBe("agy-error");
+      expect(step2.detail.failure?.deniedActions).toEqual([]);
+    }
+  });
+
   it("reports io-error when parent path is not writable", async () => {
     const dir = await createTempDir();
     const lockedDir = path.join(dir, "locked");

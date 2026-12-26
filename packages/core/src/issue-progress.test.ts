@@ -511,6 +511,7 @@ describe("createIssueProgressRenderer", () => {
             short_error: "MODEL_CAPACITY_EXHAUSTED",
             reason: "RESOURCE_EXHAUSTED",
           },
+          deniedActions: [],
           stdout: "",
           stderr: "verbose debug noise on stderr",
         },

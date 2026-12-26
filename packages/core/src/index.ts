@@ -375,8 +375,10 @@ export type {
 } from "./github-issue-preamble.ts";
 
 export {
+  AgyDeniedActionSchema,
   buildAgyPromptArgs,
   defaultAgyPromptProcessRunner,
+  formatDeniedActionsSummary,
   mapPermissionsToAgyFlags,
   parseAgyErrorFromStderr,
   runAgyPromptTurn,
@@ -384,6 +386,7 @@ export {
 } from "./agy-runner.ts";
 
 export type {
+  AgyDeniedAction,
   AgyPromptProcessOptions,
   AgyPromptProcessResult,
   AgyPromptProcessRunner,
@@ -458,6 +461,7 @@ export {
   createRunStore,
   generateFlowId,
   resolveRunStorePath,
+  RunAgyDeniedActionSchema,
   RunAgyStructuredErrorSchema,
   RunCommandAttemptSchema,
   RunCommandOutcomeSchema,
@@ -485,6 +489,7 @@ export type {
   DeleteRunsResult,
   GetRunHeadersResult,
   ListRunsFilter,
+  RunAgyDeniedAction,
   RunCommandAttempt,
   RunCommandOutcome,
   RunCommandStepDetail,
