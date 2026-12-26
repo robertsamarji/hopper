@@ -122,7 +122,7 @@ afterEach(async () => {
 });
 
 describe("scaffoldStarterConfig", () => {
-  it("auto-selects when agy models returns 1 model and writes all 8 files with resolved summary", async () => {
+  it("auto-selects when agy models returns 1 model and writes all 10 files with resolved summary", async () => {
     const projectRoot = await createTempProjectDir();
     await writeFile(
       path.join(projectRoot, "package.json"),
@@ -192,7 +192,7 @@ describe("scaffoldStarterConfig", () => {
     );
 
     const writtenConfig = HopperConfigSchema.parse(JSON.parse(rawConfig));
-    expect(writtenConfig.defaultPipeline).toBe("implement-and-ship");
+    expect(writtenConfig.defaultPipeline).toBe("implement-and-ship-isolated");
   });
 
   it("prompts for Primary and Summarizer when 2+ models are returned, defaulting Summarizer to chosen Primary", async () => {

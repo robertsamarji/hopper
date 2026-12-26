@@ -8,14 +8,19 @@ import {
   runPromptFilesystemPreflight,
   selectHopperPipeline,
 } from "../hopper-config-preflight.ts";
+import { HopperConfigSchema } from "../hopper-config-schema.ts";
 import type { HopperConfig } from "../hopper-config-schema.ts";
 import { loadHopperConfig } from "../hopper-config.ts";
 import {
   buildStarterConfig,
   getStarterConfigPromptAssets,
+  resolveStarterDefaultPipeline,
   STARTER_CONFIG_DEFAULT_PIPELINE,
   STARTER_CONFIG_FLOW_FILTER,
+  STARTER_CONFIG_ISOLATED_PIPELINE,
+  STARTER_CONFIG_PIPELINE_NAMES,
   STARTER_CONFIG_SCHEMA_URL,
+  STARTER_CONFIG_SHARED_PIPELINE,
 } from "./builder.ts";
 
 const collectConfigFilePromptPaths = (config: HopperConfig): Set<string> => {
@@ -50,8 +55,56 @@ const collectConfigFilePromptPaths = (config: HopperConfig): Set<string> => {
   return paths;
 };
 
+describe("resolveStarterDefaultPipeline", () => {
+  it("exports canonical pipeline names and resolves exact case-sensitive aliases", () => {
+    expect(STARTER_CONFIG_ISOLATED_PIPELINE).toBe(
+      "implement-and-ship-isolated"
+    );
+    expect(STARTER_CONFIG_SHARED_PIPELINE).toBe("implement-and-ship-shared");
+    expect(STARTER_CONFIG_DEFAULT_PIPELINE).toBe("implement-and-ship-isolated");
+    expect(STARTER_CONFIG_PIPELINE_NAMES).toEqual([
+      "implement-and-ship-isolated",
+      "implement-and-ship-shared",
+    ]);
+
+    expect(resolveStarterDefaultPipeline("isolated")).toBe(
+      "implement-and-ship-isolated"
+    );
+    expect(resolveStarterDefaultPipeline("implement-and-ship-isolated")).toBe(
+      "implement-and-ship-isolated"
+    );
+    expect(resolveStarterDefaultPipeline("shared")).toBe(
+      "implement-and-ship-shared"
+    );
+    expect(resolveStarterDefaultPipeline("implement-and-ship-shared")).toBe(
+      "implement-and-ship-shared"
+    );
+  });
+
+  it("rejects whitespace, case mismatches, and unknown pipeline values", () => {
+    const invalidInputs = [
+      "",
+      " ",
+      " isolated",
+      "isolated ",
+      " shared ",
+      "Isolated",
+      "ISOLATED",
+      "Shared",
+      "SHARED",
+      "Implement-and-ship-isolated",
+      "implement-and-ship",
+      "unknown",
+    ];
+
+    for (const input of invalidInputs) {
+      expect(resolveStarterDefaultPipeline(input)).toBeNull();
+    }
+  });
+});
+
 describe("buildStarterConfig", () => {
-  it("bundles all 7 prompts as raw Markdown text starting with '# ' and no rendered HTML", () => {
+  it("bundles all 9 prompts as raw Markdown text starting with '# ' and no rendered HTML", () => {
     const assets = getStarterConfigPromptAssets();
 
     expect(assets.map((asset) => asset.relativePath)).toEqual([
@@ -59,8 +112,10 @@ describe("buildStarterConfig", () => {
       ".hopper/prompts/fix-checks.md",
       ".hopper/prompts/review-standards.md",
       ".hopper/prompts/review-spec.md",
+      ".hopper/prompts/code-review-shared.md",
       ".hopper/prompts/address-review.md",
       ".hopper/prompts/verify.md",
+      ".hopper/prompts/verify-shared.md",
       ".hopper/prompts/ship.md",
     ]);
 
@@ -72,7 +127,7 @@ describe("buildStarterConfig", () => {
     }
   });
 
-  it("builds the exact 10-step HopperConfig, Flow Filter, 2-space JSON, and 1:1 8-file manifest", () => {
+  it("builds both isolated (10-step) and shared (9-step) Pipelines, Flow Filter, 2-space JSON, and 1:1 10-file manifest", () => {
     const built = buildStarterConfig({
       primaryModel: "gemini-4-neon-high",
       summarizerModel: "gemini-helium-low",
@@ -85,7 +140,11 @@ describe("buildStarterConfig", () => {
 
     expect(built.config.$schema).toBe(STARTER_CONFIG_SCHEMA_URL);
     expect(built.config.version).toBe(1);
-    expect(built.config.defaultPipeline).toBe(STARTER_CONFIG_DEFAULT_PIPELINE);
+    expect(built.config.defaultPipeline).toBe(STARTER_CONFIG_ISOLATED_PIPELINE);
+    expect(Object.keys(built.config.pipelines)).toEqual([
+      "implement-and-ship-isolated",
+      "implement-and-ship-shared",
+    ]);
     expect(built.config.flow).toEqual(STARTER_CONFIG_FLOW_FILTER);
     expect(built.config.flow).toEqual({
       includeLabels: { mode: "match-any", labels: ["ready-for-agent"] },
@@ -98,15 +157,20 @@ describe("buildStarterConfig", () => {
       excludeIssueTypes: { mode: "none" },
     });
 
-    const pipeline = built.config.pipelines["implement-and-ship"];
-    expect(pipeline).toBeDefined();
-    expect(pipeline?.conversation).toBe("isolated");
+    const isolatedPipeline =
+      built.config.pipelines["implement-and-ship-isolated"];
 
-    if (pipeline === undefined || pipeline.conversation !== "isolated") {
-      throw new Error("Expected isolated implement-and-ship pipeline");
+    expect(isolatedPipeline).toBeDefined();
+    expect(isolatedPipeline?.conversation).toBe("isolated");
+
+    if (
+      isolatedPipeline === undefined ||
+      isolatedPipeline.conversation !== "isolated"
+    ) {
+      throw new Error("Expected isolated implement-and-ship-isolated pipeline");
     }
 
-    expect(pipeline.steps.map((step) => step.name)).toEqual([
+    expect(isolatedPipeline.steps.map((step) => step.name)).toEqual([
       "implement",
       "check",
       "typecheck",
@@ -136,7 +200,7 @@ describe("buildStarterConfig", () => {
       },
     };
 
-    expect(pipeline.steps).toEqual([
+    expect(isolatedPipeline.steps).toEqual([
       {
         name: "implement",
         type: "prompt",
@@ -253,9 +317,121 @@ describe("buildStarterConfig", () => {
       },
     ]);
 
+    const sharedPipeline = built.config.pipelines["implement-and-ship-shared"];
+    expect(sharedPipeline).toBeDefined();
+    expect(sharedPipeline?.conversation).toBe("shared");
+
+    if (
+      sharedPipeline === undefined ||
+      sharedPipeline.conversation !== "shared"
+    ) {
+      throw new Error("Expected shared implement-and-ship-shared pipeline");
+    }
+
+    expect(sharedPipeline.steps.map((step) => step.name)).toEqual([
+      "implement",
+      "check",
+      "typecheck",
+      "test",
+      "code-review",
+      "address-review",
+      "verify",
+      "final-checks",
+      "ship",
+    ]);
+
+    expect(sharedPipeline.steps).toEqual([
+      {
+        name: "implement",
+        type: "prompt",
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        timeoutSeconds: 1200,
+        prompt: { source: "file", path: ".hopper/prompts/implement.md" },
+      },
+      {
+        name: "check",
+        type: "command",
+        command: "bun run fix && bun run check",
+        timeoutSeconds: 120,
+        addToContext: { mode: "basic" },
+        onSuccess: { action: "continue" },
+        onFail: expectedOnFail,
+      },
+      {
+        name: "typecheck",
+        type: "command",
+        command: "bun run typecheck",
+        timeoutSeconds: 180,
+        addToContext: { mode: "basic" },
+        onSuccess: { action: "continue" },
+        onFail: expectedOnFail,
+      },
+      {
+        name: "test",
+        type: "command",
+        command: "bun run test",
+        timeoutSeconds: 300,
+        addToContext: { mode: "basic" },
+        onSuccess: { action: "continue" },
+        onFail: expectedOnFail,
+      },
+      {
+        name: "code-review",
+        type: "prompt",
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        timeoutSeconds: 600,
+        prompt: {
+          source: "file",
+          path: ".hopper/prompts/code-review-shared.md",
+        },
+      },
+      {
+        name: "address-review",
+        type: "prompt",
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        timeoutSeconds: 600,
+        prompt: { source: "file", path: ".hopper/prompts/address-review.md" },
+      },
+      {
+        name: "verify",
+        type: "prompt",
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        timeoutSeconds: 600,
+        prompt: { source: "file", path: ".hopper/prompts/verify-shared.md" },
+      },
+      {
+        name: "final-checks",
+        type: "command",
+        command:
+          "bun run fix && bun run check && bun run typecheck && bun run test",
+        timeoutSeconds: 480,
+        addToContext: { mode: "basic" },
+        onSuccess: { action: "continue" },
+        onFail: expectedOnFail,
+      },
+      {
+        name: "ship",
+        type: "prompt",
+        model: "gemini-4-neon-high",
+        permissions: "dangerously-skip",
+        timeoutSeconds: 600,
+        prompt: { source: "file", path: ".hopper/prompts/ship.md" },
+      },
+    ]);
+
+    for (const step of sharedPipeline.steps) {
+      if (step.type === "prompt") {
+        expect("addToContext" in step).toBe(false);
+      }
+    }
+
     expect(built.configJson).toBe(`${JSON.stringify(built.config, null, 2)}\n`);
 
-    expect(built.manifest).toHaveLength(8);
+    expect(built.manifest).toHaveLength(10);
     expect(built.manifest.at(-1)).toEqual({
       relativePath: "hopper.json",
       content: built.configJson,
@@ -270,11 +446,32 @@ describe("buildStarterConfig", () => {
 
     const configPromptPaths = collectConfigFilePromptPaths(built.config);
 
-    expect(manifestPromptPaths.size).toBe(7);
+    expect(manifestPromptPaths.size).toBe(9);
     expect(manifestPromptPaths).toEqual(configPromptPaths);
   });
 
-  it("scaffolds cleanly into a temp directory and passes Phases 1-5 validation", async () => {
+  it("allows overriding defaultPipeline to implement-and-ship-shared while still declaring both Pipelines", () => {
+    const built = buildStarterConfig({
+      primaryModel: "gemini-4-neon-high",
+      summarizerModel: "gemini-helium-low",
+      defaultPipeline: STARTER_CONFIG_SHARED_PIPELINE,
+      scripts: {
+        check: "bun run check",
+        typecheck: "bun run typecheck",
+        test: "bun test",
+      },
+    });
+
+    expect(built.config.defaultPipeline).toBe("implement-and-ship-shared");
+    expect(Object.keys(built.config.pipelines)).toEqual([
+      "implement-and-ship-isolated",
+      "implement-and-ship-shared",
+    ]);
+    const parsedConfig = HopperConfigSchema.parse(JSON.parse(built.configJson));
+    expect(parsedConfig.defaultPipeline).toBe("implement-and-ship-shared");
+  });
+
+  it("scaffolds cleanly into a temp directory and passes Phases 1-5 validation for both Pipelines", async () => {
     const tempDir = await mkdtemp(
       path.join(os.tmpdir(), "hopper-starter-builder-")
     );
@@ -310,14 +507,36 @@ describe("buildStarterConfig", () => {
         configPath: loadResult.configPath,
       };
 
-      const selectionResult = selectHopperPipeline(loadResult.config, location);
-      expect(selectionResult.ok).toBe(true);
+      const isolatedSelection = selectHopperPipeline(
+        loadResult.config,
+        location
+      );
 
-      if (!selectionResult.ok) {
-        throw new Error("Expected selectHopperPipeline to succeed");
+      expect(isolatedSelection.ok).toBe(true);
+
+      if (!isolatedSelection.ok) {
+        throw new Error("Expected isolated selectHopperPipeline to succeed");
       }
 
-      expect(selectionResult.selectedPipelineName).toBe("implement-and-ship");
+      expect(isolatedSelection.selectedPipelineName).toBe(
+        "implement-and-ship-isolated"
+      );
+
+      const sharedSelection = selectHopperPipeline(
+        loadResult.config,
+        location,
+        "implement-and-ship-shared"
+      );
+
+      expect(sharedSelection.ok).toBe(true);
+
+      if (!sharedSelection.ok) {
+        throw new Error("Expected shared selectHopperPipeline to succeed");
+      }
+
+      expect(sharedSelection.selectedPipelineName).toBe(
+        "implement-and-ship-shared"
+      );
 
       const fsPreflight = await runPromptFilesystemPreflight(
         loadResult.config,
@@ -330,34 +549,45 @@ describe("buildStarterConfig", () => {
         throw new Error("Expected runPromptFilesystemPreflight to succeed");
       }
 
-      expect(fsPreflight.promptSnapshot.size).toBe(7);
+      expect(fsPreflight.promptSnapshot.size).toBe(9);
 
-      const agyPreflight = await runAgyPreflight(
+      const agyOptions = {
+        detectAgy: async () =>
+          await Promise.resolve({
+            status: "installed" as const,
+            path: "/usr/local/bin/agy",
+          }),
+        checkAuth: async () =>
+          await Promise.resolve({
+            status: "authenticated" as const,
+            detail: "Signed in",
+          }),
+        runProcess: async () =>
+          await Promise.resolve({
+            exitCode: 0,
+            stdout:
+              "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-helium-low\tGemini Helium (Low)\n",
+            stderr: "",
+          }),
+      };
+
+      const isolatedAgyPreflight = await runAgyPreflight(
         loadResult.config,
-        selectionResult.selectedPipelineName,
+        isolatedSelection.selectedPipelineName,
         location,
-        {
-          detectAgy: async () =>
-            await Promise.resolve({
-              status: "installed",
-              path: "/usr/local/bin/agy",
-            }),
-          checkAuth: async () =>
-            await Promise.resolve({
-              status: "authenticated",
-              detail: "Signed in",
-            }),
-          runProcess: async () =>
-            await Promise.resolve({
-              exitCode: 0,
-              stdout:
-                "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-helium-low\tGemini Helium (Low)\n",
-              stderr: "",
-            }),
-        }
+        agyOptions
       );
 
-      expect(agyPreflight).toEqual({ ok: true, skipped: false });
+      expect(isolatedAgyPreflight).toEqual({ ok: true, skipped: false });
+
+      const sharedAgyPreflight = await runAgyPreflight(
+        loadResult.config,
+        sharedSelection.selectedPipelineName,
+        location,
+        agyOptions
+      );
+
+      expect(sharedAgyPreflight).toEqual({ ok: true, skipped: false });
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

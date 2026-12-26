@@ -10,7 +10,7 @@ Triage and resolve the review findings produced by the standards and spec review
 
 ## Workflow
 
-1. Read `<step-context name="review-standards">` and `<step-context name="review-spec">` inside `<hopper-run-context>`.
+1. Read the review findings from `<step-context name="review-standards">` and `<step-context name="review-spec">` inside `<hopper-run-context>` when present (`isolated` mode); otherwise read them from the preceding `code-review` turn (`## Review: Standards` and `## Review: Spec Compliance`) in the current conversation (`shared` mode).
 2. If both reviews report zero findings or `NO CHANGES`, make no edits, state that there were no review findings to address, and finish cleanly.
 3. Triage and fix findings:
    - Fix every valid `[HARD VIOLATION]`, `[SPEC GAP]`, `[DEFECT]`, and `[SCOPE CREEP]` finding.

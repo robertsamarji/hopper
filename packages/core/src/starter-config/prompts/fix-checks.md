@@ -19,7 +19,7 @@ You must fix the real underlying defect. The following workarounds are strictly 
 
 ## Workflow
 
-1. Read `<hopper-trigger-command>` (command, status/exit code, stdout, and stderr) and `<hopper-run-context>` to understand what failed and why.
+1. Read `<hopper-trigger-command>` (command, status/exit code, stdout, and stderr) along with `<hopper-run-context>` (when present) and prior conversation context to understand what failed and why.
 2. Inspect the relevant source and test files to pinpoint the root cause.
 3. Implement a clean, minimal fix that preserves the intent of `<hopper-issue>` and repository coding standards.
 4. Re-run the exact failing command from `<hopper-trigger-command>` and verify that it succeeds with exit code `0`.

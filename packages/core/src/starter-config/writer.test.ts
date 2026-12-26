@@ -59,7 +59,7 @@ afterEach(async () => {
 });
 
 describe("writeStarterConfigFiles", () => {
-  it("writes all 8 managed files into a fresh project directory without leaving temp files", async () => {
+  it("writes all 10 managed files into a fresh project directory without leaving temp files", async () => {
     const projectRoot = await createTempProjectDir();
     const manifest = createTestManifest();
 
@@ -71,7 +71,7 @@ describe("writeStarterConfigFiles", () => {
       return;
     }
 
-    expect(result.written).toHaveLength(8);
+    expect(result.written).toHaveLength(10);
     expect(result.written.every((entry) => entry.action === "create")).toBe(
       true
     );
@@ -345,7 +345,7 @@ describe("writeStarterConfigFiles", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(stagedPaths).toHaveLength(8);
+    expect(stagedPaths).toHaveLength(10);
     expect(
       stagedPaths.every((name) =>
         name.startsWith(`.hopper-init-${process.pid}-id-`)
@@ -435,11 +435,11 @@ describe("writeStarterConfigFiles", () => {
       expect(result.reason).toBe("write-failed");
     }
 
-    expect(renamedTargets).toHaveLength(8);
+    expect(renamedTargets).toHaveLength(10);
     expect(renamedTargets.at(-1)).toBe("hopper.json");
     expect(
       renamedTargets
-        .slice(0, 7)
+        .slice(0, 9)
         .every((rel) => rel.startsWith(`.hopper${path.sep}prompts${path.sep}`))
     ).toBe(true);
 
@@ -471,5 +471,113 @@ describe("writeStarterConfigFiles", () => {
 
     expect(rootEntries.some((name) => name.endsWith(".tmp"))).toBe(false);
     expect(promptEntries.some((name) => name.endsWith(".tmp"))).toBe(false);
+  });
+
+  it("detects conflicts on the shared prompt files without --force and leaves disk untouched", async () => {
+    const projectRoot = await createTempProjectDir();
+    const manifest = createTestManifest();
+
+    await mkdir(path.join(projectRoot, ".hopper", "prompts"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(projectRoot, ".hopper", "prompts", "code-review-shared.md"),
+      "# Existing shared code review\n",
+      "utf-8"
+    );
+    await writeFile(
+      path.join(projectRoot, ".hopper", "prompts", "verify-shared.md"),
+      "# Existing shared verify\n",
+      "utf-8"
+    );
+
+    const result = await writeStarterConfigFiles(projectRoot, manifest, {
+      force: false,
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (result.ok || result.reason !== "conflicts") {
+      throw new Error("Expected conflict failure on shared prompt files");
+    }
+
+    expect(result.conflicts).toEqual([
+      ".hopper/prompts/code-review-shared.md",
+      ".hopper/prompts/verify-shared.md",
+    ]);
+    expect(await pathExists(path.join(projectRoot, "hopper.json"))).toBe(false);
+    expect(
+      await readFile(
+        path.join(projectRoot, ".hopper", "prompts", "code-review-shared.md"),
+        "utf-8"
+      )
+    ).toBe("# Existing shared code review\n");
+    expect(
+      await readFile(
+        path.join(projectRoot, ".hopper", "prompts", "verify-shared.md"),
+        "utf-8"
+      )
+    ).toBe("# Existing shared verify\n");
+  });
+
+  it("rolls back overwritten and created shared prompt files when a mid-write rename fails on verify-shared.md", async () => {
+    const projectRoot = await createTempProjectDir();
+    const manifest = createTestManifest();
+
+    await mkdir(path.join(projectRoot, ".hopper", "prompts"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(projectRoot, ".hopper", "prompts", "code-review-shared.md"),
+      "# Original shared code review\n",
+      "utf-8"
+    );
+
+    const result = await writeStarterConfigFiles(projectRoot, manifest, {
+      force: true,
+      fs: {
+        rename: async (oldPath, newPath) => {
+          const rel = path.relative(projectRoot, newPath);
+
+          if (rel === path.join(".hopper", "prompts", "verify-shared.md")) {
+            throw new Error("Simulated rename failure on verify-shared.md");
+          }
+
+          await rename(oldPath, newPath);
+        },
+      },
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (result.ok) {
+      return;
+    }
+
+    expect(result.reason).toBe("write-failed");
+    expect(result.message).toContain("verify-shared.md");
+    expect(
+      await readFile(
+        path.join(projectRoot, ".hopper", "prompts", "code-review-shared.md"),
+        "utf-8"
+      )
+    ).toBe("# Original shared code review\n");
+    expect(
+      await pathExists(
+        path.join(projectRoot, ".hopper", "prompts", "verify-shared.md")
+      )
+    ).toBe(false);
+    expect(
+      await pathExists(
+        path.join(projectRoot, ".hopper", "prompts", "implement.md")
+      )
+    ).toBe(false);
+    expect(await pathExists(path.join(projectRoot, "hopper.json"))).toBe(false);
+
+    const promptEntries = await readdir(
+      path.join(projectRoot, ".hopper", "prompts")
+    );
+
+    expect(promptEntries).toEqual(["code-review-shared.md"]);
   });
 });
