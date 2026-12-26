@@ -128,33 +128,45 @@ export interface AgyPromptTurnFailure {
 
 export type AgyPromptTurnResult = AgyPromptTurnSuccess | AgyPromptTurnFailure;
 
-const PERMISSIONS_FLAGS: Record<PromptPermissions, readonly string[]> = {
-  plan: ["--mode", "plan"],
-  "accept-edits": ["--mode", "accept-edits"],
-  auto: ["--mode", "auto"],
-  "dangerously-skip": ["--dangerously-skip-permissions"],
+interface PermissionAgyPolicy {
+  readonly flags: readonly string[];
+  readonly disableSlashCommands: boolean;
+}
+
+const PERMISSIONS_POLICY: Record<PromptPermissions, PermissionAgyPolicy> = {
+  plan: { flags: ["--mode", "plan"], disableSlashCommands: false },
+  "accept-edits": {
+    flags: ["--mode", "accept-edits"],
+    disableSlashCommands: true,
+  },
+  auto: { flags: ["--mode", "auto"], disableSlashCommands: true },
+  "dangerously-skip": {
+    flags: ["--dangerously-skip-permissions"],
+    disableSlashCommands: true,
+  },
 };
 
 export const mapPermissionsToAgyFlags = (
   permissions: PromptPermissions
-): string[] => [...PERMISSIONS_FLAGS[permissions]];
+): string[] => [...PERMISSIONS_POLICY[permissions].flags];
 
 export const buildAgyPromptArgs = (
   options: BuildAgyPromptArgsOptions
 ): string[] => {
-  const args = [
-    "agy",
-    "--input-format",
-    "text",
-    "--output-format",
-    "json",
-    "--disable-slash-commands",
+  const policy = PERMISSIONS_POLICY[options.permissions];
+  const args = ["agy", "--input-format", "text", "--output-format", "json"];
+
+  if (policy.disableSlashCommands) {
+    args.push("--disable-slash-commands");
+  }
+
+  args.push(
     "--model",
     options.model,
     "--print-timeout",
     `${options.timeoutSeconds}s`,
-    ...mapPermissionsToAgyFlags(options.permissions),
-  ];
+    ...policy.flags
+  );
 
   if (options.conversationId !== undefined) {
     args.push("--conversation", options.conversationId);
@@ -561,7 +573,7 @@ export const runAgySummarizationTurn = async (
 ): Promise<AgyPromptTurnResult> => {
   const result = await runAgyPromptTurn({
     model: options.model,
-    permissions: "plan",
+    permissions: "auto",
     timeoutSeconds: options.timeoutSeconds,
     conversationId: options.conversationId,
     stdin: HOPPER_STEP_SUMMARIZATION_PROMPT,

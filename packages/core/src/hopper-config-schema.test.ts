@@ -102,6 +102,65 @@ const makeValidConfig = () => ({
   },
 });
 
+type JsonSchemaValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonSchemaValue[]
+  | { [key: string]: JsonSchemaValue };
+
+const JsonSchemaValueSchema: z.ZodType<JsonSchemaValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(JsonSchemaValueSchema),
+    z.record(z.string(), JsonSchemaValueSchema),
+  ])
+);
+
+const JsonSchemaObjectSchema = z.record(z.string(), JsonSchemaValueSchema);
+
+const PermissionsNodeSchema = z.object({
+  enum: z.array(z.string()),
+  description: z.string(),
+});
+
+const collectPermissionsDescriptions = (
+  node: JsonSchemaValue,
+  descriptions: string[] = []
+): string[] => {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectPermissionsDescriptions(item, descriptions);
+    }
+
+    return descriptions;
+  }
+
+  const record = JsonSchemaObjectSchema.safeParse(node);
+
+  if (!record.success) {
+    return descriptions;
+  }
+
+  for (const [key, value] of Object.entries(record.data)) {
+    if (key === "permissions") {
+      const parsed = PermissionsNodeSchema.safeParse(value);
+
+      if (parsed.success) {
+        descriptions.push(parsed.data.description);
+      }
+    }
+
+    collectPermissionsDescriptions(value, descriptions);
+  }
+
+  return descriptions;
+};
+
 describe("HopperConfigSchema", () => {
   it("accepts a complete valid Hopper Config with isolated and shared pipelines and exports Draft 2020-12 JSON Schema", () => {
     const input = makeValidConfig();
@@ -464,6 +523,59 @@ describe("HopperConfigSchema", () => {
           },
         }).success
       ).toBe(false);
+    }
+  });
+
+  it("accepts all four version 1 permissions values", () => {
+    const base = makeValidConfig();
+
+    for (const permissions of [
+      "plan",
+      "accept-edits",
+      "auto",
+      "dangerously-skip",
+    ] as const) {
+      const parsed = HopperConfigSchema.safeParse({
+        ...base,
+        defaultPipeline: "review",
+        pipelines: {
+          review: {
+            conversation: "shared",
+            steps: [
+              {
+                name: "Step",
+                type: "prompt",
+                model: "gemini-4-neon-high",
+                permissions,
+                timeoutSeconds: 60,
+                prompt: { source: "inline", text: "Check #{{issue.number}}" },
+              },
+            ],
+          },
+        },
+      });
+
+      expect(parsed.success).toBe(true);
+    }
+  });
+
+  it("exports inline permissions descriptions in Draft 2020-12 JSON Schema", () => {
+    const parsedSchema = JsonSchemaValueSchema.parse(
+      JSON.parse(serializeHopperConfigJsonSchema())
+    );
+
+    const permissionsDescriptions =
+      collectPermissionsDescriptions(parsedSchema);
+
+    // Isolated prompt step, isolated onSuccess/onFail prompt handlers,
+    // shared prompt step, shared onSuccess/onFail prompt handlers (6 total).
+    expect(permissionsDescriptions).toHaveLength(6);
+
+    for (const description of permissionsDescriptions) {
+      expect(description).toContain("--disable-slash-commands");
+      expect(description).toContain("plan");
+      expect(description).toContain("shell");
+      expect(description).toContain("auto");
     }
   });
 

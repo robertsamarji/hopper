@@ -100,6 +100,67 @@ describe("mapPermissionsToAgyFlags & buildAgyPromptArgs", () => {
       "conv-abc-123",
     ]);
   });
+
+  it("omits --disable-slash-commands only for plan mode and retains it for all other permission modes", () => {
+    const planArgs = buildAgyPromptArgs({
+      model: "gemini-4-neon-high",
+      permissions: "plan",
+      timeoutSeconds: 300,
+    });
+
+    expect(planArgs).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--model",
+      "gemini-4-neon-high",
+      "--print-timeout",
+      "300s",
+      "--mode",
+      "plan",
+    ]);
+    expect(planArgs).not.toContain("--disable-slash-commands");
+
+    const resumedPlanArgs = buildAgyPromptArgs({
+      model: "gemini-4-neon-high",
+      permissions: "plan",
+      timeoutSeconds: 180,
+      conversationId: "conv-plan-1",
+    });
+
+    expect(resumedPlanArgs).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--model",
+      "gemini-4-neon-high",
+      "--print-timeout",
+      "180s",
+      "--mode",
+      "plan",
+      "--conversation",
+      "conv-plan-1",
+    ]);
+    expect(resumedPlanArgs).not.toContain("--disable-slash-commands");
+
+    for (const permissions of [
+      "accept-edits",
+      "auto",
+      "dangerously-skip",
+    ] as const) {
+      const args = buildAgyPromptArgs({
+        model: "gemini-4-neon-high",
+        permissions,
+        timeoutSeconds: 300,
+      });
+
+      expect(args).toContain("--disable-slash-commands");
+    }
+  });
 });
 
 describe("parseAgyErrorFromStderr", () => {
@@ -394,7 +455,7 @@ describe("runAgyPromptTurn", () => {
 });
 
 describe("runAgySummarizationTurn", () => {
-  it("runs a read-only --mode plan follow-up on the step conversation_id with the built-in handoff prompt", async () => {
+  it("runs a --mode auto follow-up with --disable-slash-commands on the step conversation_id with the built-in handoff prompt", async () => {
     let capturedArgs: string[] = [];
     let capturedOptions: AgyPromptProcessOptions | undefined;
 
@@ -422,19 +483,22 @@ describe("runAgySummarizationTurn", () => {
       runProcess,
     });
 
-    expect(capturedArgs).toContain("--conversation");
-    expect(capturedArgs).toContain("conv-step-1");
-    expect(capturedArgs).toContain("--input-format");
-    expect(capturedArgs).toContain("text");
-    expect(capturedArgs).toContain("--output-format");
-    expect(capturedArgs).toContain("json");
-    expect(capturedArgs).toContain("--disable-slash-commands");
-    expect(capturedArgs).toContain("--mode");
-    expect(capturedArgs).toContain("plan");
-    expect(capturedArgs).toContain("--model");
-    expect(capturedArgs).toContain("gemini-helium-low");
-    expect(capturedArgs).toContain("--print-timeout");
-    expect(capturedArgs).toContain("120s");
+    expect(capturedArgs).toEqual([
+      "agy",
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-helium-low",
+      "--print-timeout",
+      "120s",
+      "--mode",
+      "auto",
+      "--conversation",
+      "conv-step-1",
+    ]);
     expect(capturedOptions?.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
 
     expect(result.ok).toBe(true);
