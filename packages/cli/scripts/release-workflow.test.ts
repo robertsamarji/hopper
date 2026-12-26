@@ -95,9 +95,16 @@ const EXPECTED_STARTER_PROMPT_FILES = [
   "fix-checks.md",
   "review-standards.md",
   "review-spec.md",
+  "code-review-shared.md",
   "address-review.md",
   "verify.md",
+  "verify-shared.md",
   "ship.md",
+] as const;
+
+const EXPECTED_STARTER_PIPELINE_NAMES = [
+  "implement-and-ship-isolated",
+  "implement-and-ship-shared",
 ] as const;
 
 describe("GitHub Actions release workflow", () => {
@@ -225,10 +232,21 @@ describe("GitHub Actions release workflow", () => {
       expect(script).toContain("stub-primary-model");
       expect(script).toContain("hopper.json");
       expect(script).toContain("JSON.parse");
+      expect(script).toContain(
+        'parsed.defaultPipeline !== "implement-and-ship-isolated"'
+      );
+      expect(script).toContain("pipelines[pipelineName]");
+      expect(script).toContain(
+        'JSON.stringify(pipeline).includes("stub-primary-model")'
+      );
       expect(script).toContain(".hopper/prompts");
       expect(script).toContain("^# ");
       expect(script).toContain("<h1>");
       expect(script).toContain("<!doctype");
+
+      for (const pipelineName of EXPECTED_STARTER_PIPELINE_NAMES) {
+        expect(script).toContain(pipelineName);
+      }
 
       for (const promptFile of EXPECTED_STARTER_PROMPT_FILES) {
         expect(script).toContain(promptFile);
