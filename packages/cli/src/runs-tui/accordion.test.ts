@@ -624,4 +624,178 @@ describe("detail display lines and scroll-through navigation", () => {
     expect(computeDetailScrollTop(15, 0, 10, 30)).toBe(6);
     expect(computeDetailScrollTop(5, 2, 10, 30)).toBe(2);
   });
+
+  test("appends denied=<formatted actions> to details metadata in failure bodies across prompt Steps, summarization failures, and prompt Outcome Handlers", () => {
+    const run = makeRun([
+      {
+        sequence: 1,
+        stepName: "implement",
+        stepType: "prompt",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:00.000Z",
+        finishedAt: "2026-12-23T10:15:10.000Z",
+        durationMs: 10_000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "plan",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: null,
+          response: null,
+          stderr: null,
+          durationSeconds: null,
+          numTurns: null,
+          failure: {
+            kind: "permission-denied",
+            message: "Denied command",
+            exitCode: 0,
+            status: "SUCCESS",
+            finishedReason: null,
+            agyError: null,
+            deniedActions: [
+              { action: "command", display_name: "Bash" },
+              { action: "command", display_name: "Bash" },
+            ],
+            stdout: makeText('{"status":"SUCCESS"}'),
+            stderr: makeText("permission stderr"),
+          },
+          summarization: null,
+        },
+      },
+      {
+        sequence: 2,
+        stepName: "plan",
+        stepType: "prompt",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:10.000Z",
+        finishedAt: "2026-12-23T10:15:20.000Z",
+        durationMs: 10_000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "auto",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: "conv-2",
+          response: makeText("Main turn preserved"),
+          stderr: null,
+          durationSeconds: 8,
+          numTurns: 2,
+          failure: null,
+          summarization: {
+            status: "failed",
+            model: "gemini-3-flash",
+            startedAt: "2026-12-23T10:15:18.000Z",
+            finishedAt: "2026-12-23T10:15:20.000Z",
+            failure: {
+              kind: "agy-error",
+              message: "Summarizer failed with denied actions",
+              exitCode: 1,
+              status: "ERROR",
+              finishedReason: "ABORTED",
+              agyError: { short_error: "PERMISSION_BLOCKED" },
+              deniedActions: [
+                { action: "read_file", display_name: "ReadFile" },
+              ],
+              stdout: makeText(""),
+              stderr: makeText("summary stderr"),
+            },
+          },
+        },
+      },
+      {
+        sequence: 3,
+        stepName: "test",
+        stepType: "command",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:20.000Z",
+        finishedAt: "2026-12-23T10:15:30.000Z",
+        durationMs: 10_000,
+        detail: {
+          stepType: "command",
+          maxRetries: 0,
+          attempts: [
+            {
+              attempt: 1,
+              maxAttempts: 1,
+              command: "bun test",
+              startedAt: "2026-12-23T10:15:20.000Z",
+              finishedAt: "2026-12-23T10:15:25.000Z",
+              durationMs: 5000,
+              outcome: {
+                status: "failed",
+                exitCode: 1,
+                signal: null,
+                stdout: makeText(""),
+                stderr: makeText("failing test"),
+              },
+              outcomeHandler: {
+                handlerAction: "prompt",
+                branch: "onFail",
+                model: "claude-sonnet-4",
+                permissions: "accept-edits",
+                promptSource: { source: "inline" },
+                includedPreamble: false,
+                conversationId: null,
+                status: "failed",
+                startedAt: "2026-12-23T10:15:25.000Z",
+                finishedAt: "2026-12-23T10:15:30.000Z",
+                durationMs: 5000,
+                response: null,
+                stderr: null,
+                durationSeconds: null,
+                numTurns: null,
+                failure: {
+                  kind: "permission-denied",
+                  message: "Handler denied",
+                  exitCode: 0,
+                  status: "SUCCESS",
+                  finishedReason: null,
+                  agyError: null,
+                  deniedActions: [
+                    { action: "write_file", display_name: "WriteFile" },
+                  ],
+                  stdout: makeText('{"status":"SUCCESS"}'),
+                  stderr: makeText(""),
+                },
+                nextAction: null,
+              },
+            },
+          ],
+          transition: {
+            action: "outcome-handler-failed",
+            branch: "onFail",
+            handlerAction: "prompt",
+          },
+        },
+      },
+    ]);
+
+    const expanded = buildDefaultExpandedNodes(run);
+    const rows = buildAccordionRows(run, expanded);
+
+    const stepFailureRow = rows.find((row) => row.id === "step:1:failure");
+    expect(stepFailureRow?.bodyText).toContain(
+      "details: exit=0 | status=SUCCESS | denied=command (Bash) ×2"
+    );
+    expect(stepFailureRow?.bodyText).toContain("--- stdout ---");
+    expect(stepFailureRow?.bodyText).toContain("--- stderr ---");
+
+    const sumFailureRow = rows.find((row) => row.id === "step:2:summarization");
+    expect(sumFailureRow?.bodyText).toContain(
+      "details: exit=1 | status=ERROR | reason=ABORTED | agy=PERMISSION_BLOCKED | denied=read_file (ReadFile)"
+    );
+
+    const handlerFailureRow = rows.find(
+      (row) => row.id === "step:3:att:1:handler:failure"
+    );
+
+    expect(handlerFailureRow?.bodyText).toContain(
+      "details: exit=0 | status=SUCCESS | denied=write_file (WriteFile)"
+    );
+  });
 });

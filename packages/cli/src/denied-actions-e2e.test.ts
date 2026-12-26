@@ -1,0 +1,514 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  createRunStore,
+  executeIssue,
+  executeRunsShow,
+  HOPPER_CONFIG_FILENAME,
+} from "@hopper/core";
+import type {
+  GitHubIssueContext,
+  HopperConfig,
+  IssueRunOptions,
+} from "@hopper/core";
+
+import {
+  buildAccordionRows,
+  buildDefaultExpandedNodes,
+  buildDetailDisplayLines,
+} from "./runs-tui/accordion.ts";
+
+const tempDirs: string[] = [];
+
+const makeTempProject = (config: HopperConfig): string => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hopper-denied-e2e-"));
+  tempDirs.push(dir);
+
+  writeFileSync(
+    path.join(dir, HOPPER_CONFIG_FILENAME),
+    JSON.stringify(config, null, 2),
+    "utf-8"
+  );
+
+  return dir;
+};
+
+const makeIssueContext = (): GitHubIssueContext => ({
+  issue: {
+    number: 135,
+    url: "https://github.com/acme/hopper/issues/135",
+    title: "Surface denied_actions cleanly",
+    state: "OPEN",
+    issueType: "Feature",
+    subIssuesSummary: { total: 0 },
+    issueDependenciesSummary: { blockedBy: 0 },
+    labels: ["ready-for-agent"],
+    body: "Issue body",
+    comments: [],
+  },
+  parent: null,
+});
+
+const createReadyAgyPreflight = (): NonNullable<IssueRunOptions["agy"]> => ({
+  detectAgy: async () =>
+    await Promise.resolve({
+      status: "installed",
+      path: "/usr/local/bin/agy",
+    }),
+  checkAuth: async () =>
+    await Promise.resolve({
+      status: "authenticated",
+      detail: "signed in",
+    }),
+  runProcess: async () =>
+    await Promise.resolve({
+      exitCode: 0,
+      stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
+      stderr: "",
+    }),
+});
+
+const DEFAULT_FLOW_FILTER: HopperConfig["flow"] = {
+  includeLabels: { mode: "match-all", labels: ["ready-for-agent"] },
+  excludeLabels: { mode: "any", labels: ["blocked"] },
+  skipParentIssues: true,
+  skipBlockedIssues: true,
+  excludeIssueTypes: { mode: "any", types: ["Epic"] },
+};
+
+const makePromptPipelineConfig = (
+  permissions: "plan" | "accept-edits" | "auto" | "dangerously-skip"
+): HopperConfig => ({
+  version: 1,
+  defaultPipeline: "work",
+  flow: DEFAULT_FLOW_FILTER,
+  pipelines: {
+    work: {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "implement",
+          type: "prompt",
+          model: "claude-sonnet-4",
+          permissions,
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+          addToContext: { mode: "none" },
+        },
+      ],
+    },
+  },
+});
+
+const inspectRunShow = (
+  store: ReturnType<typeof createRunStore>,
+  runId: string
+) => {
+  const plainLines: string[] = [];
+
+  const plainResult = executeRunsShow([runId], {
+    runStore: store,
+    stdoutIsTTY: false,
+    stdout: (line) => {
+      plainLines.push(line);
+    },
+    stderr: () => {},
+  });
+
+  expect(plainResult.exitCode).toBe(0);
+
+  const jsonLines: string[] = [];
+
+  const jsonResult = executeRunsShow([runId], {
+    formatExplicit: true,
+    runStore: store,
+    stdoutIsTTY: false,
+    stdout: (line) => {
+      jsonLines.push(line);
+    },
+    stderr: () => {},
+  });
+
+  expect(jsonResult.exitCode).toBe(0);
+
+  return {
+    plainText: plainLines.join("\n"),
+    jsonText: jsonLines.join("\n"),
+  };
+};
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("denied_actions end-to-end surfacing", () => {
+  test("surfaces non-empty stderr soft-deny across live progress, runs show (plain & JSON), and runs TUI accordion", async () => {
+    const projectDir = makeTempProject(makePromptPipelineConfig("plan"));
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+    const liveLines: string[] = [];
+
+    try {
+      const result = await executeIssue(
+        ["135"],
+        {},
+        {
+          cwd: projectDir,
+          stdoutIsTTY: false,
+          runStore: store,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runAgyProcess: async () =>
+            await Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-stderr-deny",
+                status: "SUCCESS",
+                response: "Partial response",
+                denied_actions: [
+                  { action: "command", display_name: "Bash" },
+                  { action: "command", display_name: "Bash" },
+                ],
+              }),
+              stderr: "Bash tool denied by policy",
+            }),
+          stdout: (line) => {
+            liveLines.push(line);
+          },
+          stderr: () => {},
+        }
+      );
+
+      expect(result.exitCode).toBe(1);
+
+      const liveOutput = liveLines.join("\n");
+      expect(liveOutput).toContain(
+        'Failure: Step "implement" failed: `agy` prompt turn denied actions under `permissions: "plan"`: command (Bash) ×2.'
+      );
+      expect(liveOutput).toContain("  | Bash tool denied by policy");
+      expect(liveOutput).not.toContain('"conversation_id"');
+      expect(liveOutput).not.toContain('"denied_actions"');
+
+      const runs = store.listRuns();
+      expect(runs).toHaveLength(1);
+      const runId = runs[0]?.id ?? "";
+
+      const show = inspectRunShow(store, runId);
+      expect(show.plainText).toContain("Failure (permission-denied):");
+      expect(show.plainText).toContain(
+        "    Details: exit=0 | status=SUCCESS | denied=command (Bash) ×2"
+      );
+      expect(show.plainText).toContain("    Stdout:");
+      expect(show.plainText).toContain("    Stderr:");
+      expect(show.plainText).toContain("      Bash tool denied by policy");
+
+      const saved = store.getRun(runId);
+      expect(saved).not.toBeNull();
+      expect(JSON.parse(show.jsonText)).toEqual(saved);
+
+      if (saved !== null) {
+        expect(saved.status).toBe("failed");
+        expect(saved.steps).toHaveLength(1);
+        expect(saved.steps[0]?.detail.stepType).toBe("prompt");
+
+        if (saved.steps[0]?.detail.stepType === "prompt") {
+          expect(saved.steps[0].detail.failure?.kind).toBe("permission-denied");
+          expect(saved.steps[0].detail.failure?.deniedActions).toEqual([
+            { action: "command", display_name: "Bash" },
+            { action: "command", display_name: "Bash" },
+          ]);
+        }
+
+        const expanded = buildDefaultExpandedNodes(saved);
+        const rows = buildAccordionRows(saved, expanded);
+        const failureRow = rows.find((row) => row.id === "step:1:failure");
+
+        expect(failureRow?.expanded).toBe(true);
+        expect(failureRow?.bodyText).toContain(
+          "details: exit=0 | status=SUCCESS | denied=command (Bash) ×2"
+        );
+        expect(failureRow?.bodyText).toContain("--- stdout ---");
+        expect(failureRow?.bodyText).toContain("--- stderr ---");
+
+        const displayLines = buildDetailDisplayLines(rows, 120);
+        expect(
+          displayLines.some((line) =>
+            line.text.includes("denied=command (Bash) ×2")
+          )
+        ).toBe(true);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("surfaces empty-stderr sub-agent soft-denies with partial response cleanly and omits excerpt when response is empty", async () => {
+    // Case A: Empty stderr + non-empty partial response
+    const projectDirA = makeTempProject(makePromptPipelineConfig("auto"));
+
+    const storeA = createRunStore({
+      dbPath: path.join(projectDirA, "runs.db"),
+    });
+
+    const liveLinesA: string[] = [];
+
+    try {
+      const resultA = await executeIssue(
+        ["135"],
+        {},
+        {
+          cwd: projectDirA,
+          stdoutIsTTY: false,
+          runStore: storeA,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runAgyProcess: async () =>
+            await Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-subagent-partial",
+                status: "SUCCESS",
+                response: "Delegating checks to sub-agent\nSub-agent started",
+                denied_actions: [{ action: "command", display_name: "Bash" }],
+              }),
+              stderr: "",
+            }),
+          stdout: (line) => {
+            liveLinesA.push(line);
+          },
+          stderr: () => {},
+        }
+      );
+
+      expect(resultA.exitCode).toBe(1);
+
+      const liveOutputA = liveLinesA.join("\n");
+      expect(liveOutputA).toContain("  | Delegating checks to sub-agent");
+      expect(liveOutputA).toContain("  | Sub-agent started");
+      expect(liveOutputA).not.toContain('"conversation_id"');
+      expect(liveOutputA).not.toContain('"denied_actions"');
+
+      const runIdA = storeA.listRuns()[0]?.id ?? "";
+      const showA = inspectRunShow(storeA, runIdA);
+      expect(showA.plainText).toContain(
+        "    Details: exit=0 | status=SUCCESS | denied=command (Bash)"
+      );
+      expect(showA.plainText).toContain("    Stdout:");
+
+      const savedA = storeA.getRun(runIdA);
+      expect(savedA).not.toBeNull();
+
+      if (savedA !== null) {
+        const rowsA = buildAccordionRows(
+          savedA,
+          buildDefaultExpandedNodes(savedA)
+        );
+
+        const failureRowA = rowsA.find((row) => row.id === "step:1:failure");
+        expect(failureRowA?.bodyText).toContain(
+          "details: exit=0 | status=SUCCESS | denied=command (Bash)"
+        );
+      }
+    } finally {
+      storeA.close();
+    }
+
+    // Case B: Empty stderr + empty response -> excerpt omitted cleanly
+    const projectDirB = makeTempProject(makePromptPipelineConfig("auto"));
+
+    const storeB = createRunStore({
+      dbPath: path.join(projectDirB, "runs.db"),
+    });
+
+    const liveLinesB: string[] = [];
+
+    try {
+      const resultB = await executeIssue(
+        ["135"],
+        {},
+        {
+          cwd: projectDirB,
+          stdoutIsTTY: false,
+          runStore: storeB,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runAgyProcess: async () =>
+            await Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-subagent-empty",
+                status: "SUCCESS",
+                response: "",
+                denied_actions: [
+                  { action: "write_file", display_name: "WriteFile" },
+                ],
+              }),
+              stderr: "",
+            }),
+          stdout: (line) => {
+            liveLinesB.push(line);
+          },
+          stderr: () => {},
+        }
+      );
+
+      expect(resultB.exitCode).toBe(1);
+
+      const liveOutputB = liveLinesB.join("\n");
+      expect(liveOutputB).toContain(
+        'Failure: Step "implement" failed: `agy` prompt turn denied actions under `permissions: "auto"`: write_file (WriteFile).'
+      );
+      expect(liveOutputB).not.toContain("  | ");
+      expect(liveOutputB).not.toContain('"conversation_id"');
+      expect(liveOutputB).not.toContain('"denied_actions"');
+
+      const runIdB = storeB.listRuns()[0]?.id ?? "";
+      const showB = inspectRunShow(storeB, runIdB);
+      expect(showB.plainText).toContain(
+        "    Details: exit=0 | status=SUCCESS | denied=write_file (WriteFile)"
+      );
+    } finally {
+      storeB.close();
+    }
+  });
+
+  test("preserves agy-error and surfaces deniedActions on a failing prompt Outcome Handler across runs show and TUI", async () => {
+    const config: HopperConfig = {
+      version: 1,
+      defaultPipeline: "repair",
+      flow: DEFAULT_FLOW_FILTER,
+      pipelines: {
+        repair: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "test",
+              type: "command",
+              command: "bun test",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: {
+                action: "prompt",
+                model: "claude-sonnet-4",
+                permissions: "accept-edits",
+                timeoutSeconds: 60,
+                prompt: { source: "inline", text: "Fix failing test" },
+                maxOutputChars: 4000,
+                // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                then: { action: "retry", maxRetries: 1 },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectDir = makeTempProject(config);
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    try {
+      const result = await executeIssue(
+        ["135"],
+        {},
+        {
+          cwd: projectDir,
+          stdoutIsTTY: false,
+          runStore: store,
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+          agy: createReadyAgyPreflight(),
+          runCommandProcess: async () =>
+            await Promise.resolve({
+              status: "exited",
+              exitCode: 1,
+              signal: null,
+              stdout: "",
+              stderr: "test failed",
+            }),
+          runAgyProcess: async () =>
+            await Promise.resolve({
+              exitCode: 1,
+              stdout: JSON.stringify({
+                conversation_id: "conv-handler-err",
+                status: "ERROR",
+                error: "Turn failed",
+                denied_actions: [{ action: "command", display_name: "Bash" }],
+              }),
+              stderr: "handler error stderr",
+            }),
+          stdout: () => {},
+          stderr: () => {},
+        }
+      );
+
+      expect(result.exitCode).toBe(1);
+
+      const runId = store.listRuns()[0]?.id ?? "";
+      const show = inspectRunShow(store, runId);
+
+      expect(show.plainText).toContain("Failure (agy-error):");
+      expect(show.plainText).toContain(
+        "        Details: exit=1 | status=ERROR | denied=command (Bash)"
+      );
+      const saved = store.getRun(runId);
+      expect(saved).not.toBeNull();
+      expect(JSON.parse(show.jsonText)).toEqual(saved);
+
+      if (saved !== null) {
+        expect(saved.steps[0]?.detail.stepType).toBe("command");
+
+        if (saved.steps[0]?.detail.stepType === "command") {
+          const handler = saved.steps[0].detail.attempts[0]?.outcomeHandler;
+          expect(handler?.handlerAction).toBe("prompt");
+
+          if (handler?.handlerAction === "prompt") {
+            expect(handler.failure?.kind).toBe("agy-error");
+            expect(handler.failure?.deniedActions).toEqual([
+              { action: "command", display_name: "Bash" },
+            ]);
+          }
+        }
+
+        const rows = buildAccordionRows(
+          saved,
+          buildDefaultExpandedNodes(saved)
+        );
+
+        const handlerFailureRow = rows.find(
+          (row) => row.id === "step:1:att:1:handler:failure"
+        );
+
+        expect(handlerFailureRow?.expanded).toBe(true);
+        expect(handlerFailureRow?.bodyText).toContain(
+          "details: exit=1 | status=ERROR | denied=command (Bash)"
+        );
+      }
+    } finally {
+      store.close();
+    }
+  });
+});
