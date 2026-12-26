@@ -55,6 +55,11 @@ const EXPECTED_STARTER_PROMPT_PATHS = [
   ".hopper/prompts/ship.md",
 ] as const;
 
+const EXPECTED_STARTER_PIPELINE_NAMES = [
+  "implement-and-ship-isolated",
+  "implement-and-ship-shared",
+] as const;
+
 const STUB_AGY_MODEL_SLUG = "stub-primary-model";
 
 const MARKDOWN_HEADING_PATTERN = /^# /mu;
@@ -287,7 +292,7 @@ describe("compileBinaries", () => {
     ]);
   });
 
-  it("compiles a local standalone binary and verifies --version, --help, bare invocation, and hopper init --yes", async () => {
+  it("compiles a local standalone binary and verifies --version, --help, bare invocation, and hopper init --yes (isolated and shared)", async () => {
     const dir = await makeTempDir();
     const outfile = path.join(dir, "hopper");
 
@@ -330,103 +335,134 @@ describe("compileBinaries", () => {
     expect(bareProc.exitCode).toBe(0);
     expect(bareProc.stdout.toString()).toBe(helpRaw);
 
-    const repoDir = path.join(dir, "smoke-repo");
     const stubBinDir = path.join(dir, "stub-bin");
-    await mkdir(repoDir, { recursive: true });
     await mkdir(stubBinDir, { recursive: true });
-
-    const gitInitProc = Bun.spawnSync(["git", "init"], {
-      cwd: repoDir,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-
-    expect(gitInitProc.exitCode).toBe(0);
 
     const stubAgyPath = path.join(stubBinDir, "agy");
     await writeFile(stubAgyPath, createStubAgyScript(), "utf-8");
     await chmod(stubAgyPath, 0o755);
 
-    const initProc = runBinary(["init", "--yes"], {
-      cwd: repoDir,
-      env: {
-        ...process.env,
-        PATH: `${stubBinDir}${path.delimiter}${process.env.PATH ?? ""}`,
-      },
-    });
+    const runInitSmoke = async (
+      repoName: string,
+      initArgs: string[],
+      expectedDefaultPipeline: (typeof EXPECTED_STARTER_PIPELINE_NAMES)[number]
+    ): Promise<void> => {
+      const repoDir = path.join(dir, repoName);
+      await mkdir(repoDir, { recursive: true });
 
-    expect(initProc.exitCode).toBe(0);
+      const gitInitProc = Bun.spawnSync(["git", "init"], {
+        cwd: repoDir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
 
-    const hopperConfigRaw = await readFile(
-      path.join(repoDir, "hopper.json"),
-      "utf-8"
-    );
+      expect(gitInitProc.exitCode).toBe(0);
 
-    expect(hopperConfigRaw).toContain(STUB_AGY_MODEL_SLUG);
-    expect(() => {
-      JSON.parse(hopperConfigRaw);
-    }).not.toThrow();
+      const initProc = runBinary(initArgs, {
+        cwd: repoDir,
+        env: {
+          ...process.env,
+          PATH: `${stubBinDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        },
+      });
 
-    const promptContents = await Promise.all(
-      EXPECTED_STARTER_PROMPT_PATHS.map(
-        async (relativePromptPath) =>
-          await readFile(path.join(repoDir, relativePromptPath), "utf-8")
-      )
-    );
+      expect(initProc.exitCode).toBe(0);
 
-    for (const promptContent of promptContents) {
-      expect(promptContent.trim().length).toBeGreaterThan(0);
-      expect(promptContent).toMatch(MARKDOWN_HEADING_PATTERN);
-      expect(promptContent).not.toMatch(HTML_RENDERED_MARKDOWN_PATTERN);
-    }
-
-    const loaded = await loadHopperConfig({ cwd: repoDir });
-    expect(loaded.ok).toBe(true);
-
-    if (!loaded.ok) {
-      throw new Error(
-        `Expected scaffolded hopper.json to validate: ${JSON.stringify(loaded.issues)}`
+      const hopperConfigRaw = await readFile(
+        path.join(repoDir, "hopper.json"),
+        "utf-8"
       );
-    }
 
-    const location = {
-      projectRoot: loaded.projectRoot,
-      configPath: loaded.configPath,
+      expect(hopperConfigRaw).toContain(STUB_AGY_MODEL_SLUG);
+      expect(() => {
+        JSON.parse(hopperConfigRaw);
+      }).not.toThrow();
+
+      const promptContents = await Promise.all(
+        EXPECTED_STARTER_PROMPT_PATHS.map(
+          async (relativePromptPath) =>
+            await readFile(path.join(repoDir, relativePromptPath), "utf-8")
+        )
+      );
+
+      for (const promptContent of promptContents) {
+        expect(promptContent.trim().length).toBeGreaterThan(0);
+        expect(promptContent).toMatch(MARKDOWN_HEADING_PATTERN);
+        expect(promptContent).not.toMatch(HTML_RENDERED_MARKDOWN_PATTERN);
+      }
+
+      const loaded = await loadHopperConfig({ cwd: repoDir });
+      expect(loaded.ok).toBe(true);
+
+      if (!loaded.ok) {
+        throw new Error(
+          `Expected scaffolded hopper.json to validate: ${JSON.stringify(loaded.issues)}`
+        );
+      }
+
+      expect(loaded.config.defaultPipeline).toBe(expectedDefaultPipeline);
+      expect(Object.keys(loaded.config.pipelines)).toEqual([
+        ...EXPECTED_STARTER_PIPELINE_NAMES,
+      ]);
+
+      for (const pipelineName of EXPECTED_STARTER_PIPELINE_NAMES) {
+        expect(JSON.stringify(loaded.config.pipelines[pipelineName])).toContain(
+          STUB_AGY_MODEL_SLUG
+        );
+      }
+
+      const location = {
+        projectRoot: loaded.projectRoot,
+        configPath: loaded.configPath,
+      };
+
+      const selected = selectHopperPipeline(loaded.config, location);
+      expect(selected.ok).toBe(true);
+
+      if (!selected.ok) {
+        throw new Error(
+          `Expected default pipeline to select: ${JSON.stringify(selected.issues)}`
+        );
+      }
+
+      expect(selected.selectedPipelineName).toBe(expectedDefaultPipeline);
+
+      const preflight = await runPromptFilesystemPreflight(
+        loaded.config,
+        location
+      );
+
+      expect(preflight.ok).toBe(true);
+
+      if (!preflight.ok) {
+        throw new Error(
+          `Expected prompt filesystem preflight to succeed: ${JSON.stringify(preflight.issues)}`
+        );
+      }
+
+      expect(preflight.promptSnapshot.size).toBe(
+        EXPECTED_STARTER_PROMPT_PATHS.length
+      );
+
+      for (const relativePromptPath of EXPECTED_STARTER_PROMPT_PATHS) {
+        const snapshotContent =
+          preflight.promptSnapshot.get(relativePromptPath);
+
+        expect(snapshotContent).toBeDefined();
+        expect(snapshotContent).toMatch(MARKDOWN_HEADING_PATTERN);
+        expect(snapshotContent).not.toMatch(HTML_RENDERED_MARKDOWN_PATTERN);
+      }
     };
 
-    const selected = selectHopperPipeline(loaded.config, location);
-    expect(selected.ok).toBe(true);
-
-    if (!selected.ok) {
-      throw new Error(
-        `Expected default pipeline to select: ${JSON.stringify(selected.issues)}`
-      );
-    }
-
-    expect(selected.selectedPipelineName).toBe("implement-and-ship-isolated");
-
-    const preflight = await runPromptFilesystemPreflight(
-      loaded.config,
-      location
+    await runInitSmoke(
+      "smoke-repo-isolated",
+      ["init", "--yes"],
+      "implement-and-ship-isolated"
     );
-
-    expect(preflight.ok).toBe(true);
-
-    if (!preflight.ok) {
-      throw new Error(
-        `Expected prompt filesystem preflight to succeed: ${JSON.stringify(preflight.issues)}`
-      );
-    }
-
-    expect(preflight.promptSnapshot.size).toBe(
-      EXPECTED_STARTER_PROMPT_PATHS.length
+    await runInitSmoke(
+      "smoke-repo-shared",
+      ["init", "--yes", "--default-pipeline", "shared"],
+      "implement-and-ship-shared"
     );
-
-    for (const relativePromptPath of EXPECTED_STARTER_PROMPT_PATHS) {
-      const snapshotContent = preflight.promptSnapshot.get(relativePromptPath);
-      expect(snapshotContent).toBeDefined();
-      expect(snapshotContent).toMatch(MARKDOWN_HEADING_PATTERN);
-      expect(snapshotContent).not.toMatch(HTML_RENDERED_MARKDOWN_PATTERN);
-    }
   }, 30_000);
 });

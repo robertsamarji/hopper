@@ -259,8 +259,21 @@ jobs:
             if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
               throw new Error("Expected hopper.json to parse as a JSON object");
             }
-            if (parsed.version !== 1 || !JSON.stringify(parsed.pipelines).includes("stub-primary-model")) {
-              throw new Error("Expected hopper.json v1 pipelines to reference stub-primary-model");
+            if (parsed.version !== 1) {
+              throw new Error("Expected hopper.json version 1");
+            }
+            if (parsed.defaultPipeline !== "implement-and-ship-isolated") {
+              throw new Error(`Expected defaultPipeline to be "implement-and-ship-isolated", got ${JSON.stringify(parsed.defaultPipeline)}`);
+            }
+            const pipelines = parsed.pipelines;
+            if (typeof pipelines !== "object" || pipelines === null || Array.isArray(pipelines)) {
+              throw new Error("Expected hopper.json pipelines to be an object");
+            }
+            for (const pipelineName of ["implement-and-ship-isolated", "implement-and-ship-shared"]) {
+              const pipeline = pipelines[pipelineName];
+              if (!pipeline || !JSON.stringify(pipeline).includes("stub-primary-model")) {
+                throw new Error(`Expected hopper.json pipeline "${pipelineName}" to reference stub-primary-model`);
+              }
             }
           ' "${REPO_DIR}/hopper.json"
 
@@ -269,8 +282,10 @@ jobs:
             fix-checks.md \
             review-standards.md \
             review-spec.md \
+            code-review-shared.md \
             address-review.md \
             verify.md \
+            verify-shared.md \
             ship.md; do
             PROMPT_PATH="${REPO_DIR}/.hopper/prompts/${prompt_file}"
             if [ ! -s "$PROMPT_PATH" ]; then
@@ -350,8 +365,21 @@ jobs:
               if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
                 throw new Error("Expected hopper.json to parse as a JSON object");
               }
-              if (parsed.version !== 1 || !JSON.stringify(parsed.pipelines).includes("stub-primary-model")) {
-                throw new Error("Expected hopper.json v1 pipelines to reference stub-primary-model");
+              if (parsed.version !== 1) {
+                throw new Error("Expected hopper.json version 1");
+              }
+              if (parsed.defaultPipeline !== "implement-and-ship-isolated") {
+                throw new Error(`Expected defaultPipeline to be "implement-and-ship-isolated", got ${JSON.stringify(parsed.defaultPipeline)}`);
+              }
+              const pipelines = parsed.pipelines;
+              if (typeof pipelines !== "object" || pipelines === null || Array.isArray(pipelines)) {
+                throw new Error("Expected hopper.json pipelines to be an object");
+              }
+              for (const pipelineName of ["implement-and-ship-isolated", "implement-and-ship-shared"]) {
+                const pipeline = pipelines[pipelineName];
+                if (!pipeline || !JSON.stringify(pipeline).includes("stub-primary-model")) {
+                  throw new Error(`Expected hopper.json pipeline "${pipelineName}" to reference stub-primary-model`);
+                }
               }
             ' "${repo_dir}/hopper.json"
 
@@ -360,8 +388,10 @@ jobs:
               fix-checks.md \
               review-standards.md \
               review-spec.md \
+              code-review-shared.md \
               address-review.md \
               verify.md \
+              verify-shared.md \
               ship.md; do
               local prompt_path="${repo_dir}/.hopper/prompts/${prompt_file}"
               if [ ! -s "$prompt_path" ]; then
