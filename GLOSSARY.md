@@ -16,6 +16,8 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 **Pipeline**: A named ordered sequence of **Steps** that a project declares in its **Hopper Config** for working GitHub issues. _Avoid_: Workflow, script
 
+**Conversation Mode**: A **Pipeline** setting (`isolated` or `shared`) that determines whether each prompt **Step** starts a fresh agent conversation or shares a single conversation across the **Run**. _Avoid_: Session mode, context mode, thread mode
+
 **Step**: A single unit of work within a **Pipeline** — either an agent prompt or a shell command. _Avoid_: Task, job
 
 **Outcome Handler**: A configured control-flow response on a command **Step** that defines what runs next after the command succeeds or fails. _Avoid_: Sub-step, hook, callback
