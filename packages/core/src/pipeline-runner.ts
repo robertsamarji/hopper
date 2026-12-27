@@ -1,10 +1,29 @@
-import { runAgyPromptTurn, runAgySummarizationTurn } from "./agy-runner.ts";
+import { promptAgentQuestions } from "./agent-question-prompt.ts";
+import type {
+  PromptAgentQuestionsOptions,
+  PromptAgentQuestionsResult,
+} from "./agent-question-prompt.ts";
+import { runAgyAcpTurn } from "./agy-acp.ts";
+import type {
+  AgyAcpAgentQuestionDecision,
+  AgyAcpAgentQuestionRequest,
+  AgyAcpProcessSpawner,
+  AgyAcpTurnFailure,
+  AgyAcpTurnResult,
+  AgyAcpTurnSuccess,
+  RunAgyAcpTurnOptions,
+} from "./agy-acp.ts";
+import { runAgySummarizationTurn } from "./agy-runner.ts";
 import type {
   AgyPromptProcessRunner,
   AgyPromptTurnFailure,
   AgyPromptTurnResult,
   AgyPromptTurnSuccess,
 } from "./agy-runner.ts";
+import type {
+  AskQuestionAnswerInput,
+  ParsedAskQuestion,
+} from "./ask-question.ts";
 import { formatTriggerCommandXml, runShellCommand } from "./command-runner.ts";
 import type {
   CommandExecutionResult,
@@ -35,6 +54,7 @@ import type {
   PromptSource,
   SharedPromptStep,
 } from "./hopper-config-schema.ts";
+import type { PauseableTimerClock } from "./pauseable-timer.ts";
 import { isAnySignalAborted } from "./process-group.ts";
 import { createFallbackSecretRedactor } from "./redaction.ts";
 import type { SecretRedactor } from "./redaction.ts";
@@ -44,6 +64,8 @@ import {
   createPromptRunContextEntry,
 } from "./run-context.ts";
 import type { RunContextEntry } from "./run-context.ts";
+import { truncateTail } from "./run-store.ts";
+import type { RunAgentQuestionRound } from "./run-store.ts";
 import {
   assertPositiveIntegerIssueNumber,
   resolvePromptText,
@@ -54,7 +76,37 @@ export type GitHubIssueContextFetcher = (
   options: FetchGitHubIssueContextOptions
 ) => Promise<FetchGitHubIssueContextResult>;
 
+export type AgyAcpTurnRunner = (
+  options: RunAgyAcpTurnOptions
+) => Promise<AgyAcpTurnResult>;
+
+export type AgentQuestionPromptDriver = (
+  options: PromptAgentQuestionsOptions
+) => Promise<PromptAgentQuestionsResult>;
+
+export type UnattendedAgentQuestionContext = "non-tty" | "ci" | "flow";
+
+export type AgentQuestionPolicy =
+  | {
+      mode: "attended";
+      promptQuestions?: AgentQuestionPromptDriver;
+      onRawCtrlC?: () => void;
+    }
+  | {
+      mode: "unattended";
+      context: UnattendedAgentQuestionContext;
+    };
+
 export type OutcomeHandlerBranch = "onSuccess" | "onFail";
+
+export type PipelineAgentQuestionTarget =
+  | { kind: "prompt-step" }
+  | {
+      kind: "outcome-handler";
+      attempt: number;
+      maxAttempts: number;
+      branch: OutcomeHandlerBranch;
+    };
 
 export type PipelinePromptSourceRef =
   | { source: "inline" }
@@ -64,8 +116,8 @@ export interface PipelinePromptMainTurn {
   conversationId: string;
   response: string;
   stderr: string;
-  durationSeconds: number | null;
-  numTurns: number | null;
+  humanWaitMs: number;
+  activeExecutionMs: number;
 }
 
 export type PipelinePromptSummarizationResult =
@@ -142,6 +194,34 @@ export type PipelineEvent =
       type: "shared-conversation-established";
       at: string;
       conversationId: string;
+    }
+  | {
+      type: "prompt-session-established";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      target: PipelineAgentQuestionTarget;
+      conversationId: string;
+    }
+  | {
+      type: "agent-question-asked";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      target: PipelineAgentQuestionTarget;
+      attended: boolean;
+      round: Extract<RunAgentQuestionRound, { outcome: "waiting" }>;
+    }
+  | {
+      type: "agent-question-resolved";
+      at: string;
+      sequence: number;
+      stepName: string;
+      visit: number;
+      target: PipelineAgentQuestionTarget;
+      round: Exclude<RunAgentQuestionRound, { outcome: "waiting" }>;
     }
   | {
       type: "prompt-summarization-started";
@@ -221,6 +301,8 @@ export type PipelineEvent =
       result: AgyPromptTurnResult;
       includedPreamble: boolean;
       durationMs: number;
+      humanWaitMs: number;
+      activeExecutionMs: number;
       nextAction?: OnSuccessThen | OnFailThen;
     }
   | {
@@ -232,6 +314,8 @@ export type PipelineEvent =
       stepType: "prompt";
       status: PipelineStepStatus;
       durationMs: number;
+      humanWaitMs: number;
+      activeExecutionMs: number;
       includedPreamble: boolean;
       mainTurn: PipelinePromptMainTurn | null;
       failure: AgyPromptTurnFailure | null;
@@ -288,8 +372,16 @@ export interface RunPipelineOptions {
   runGhProcess?: GhGraphqlProcessRunner;
   fetchIssueContext?: GitHubIssueContextFetcher;
   runAgyProcess?: AgyPromptProcessRunner;
+  runAgyAcpTurn?: AgyAcpTurnRunner;
+  spawnAcpProcess?: AgyAcpProcessSpawner;
+  clock?: PauseableTimerClock;
+  agentQuestionPolicy?: AgentQuestionPolicy;
   runCommandProcess?: ShellCommandProcessRunner;
   onAgyStderr?: (stderr: string, context: { stepName: string }) => void;
+  onNonAskQuestionDeclined?: (
+    warning: string,
+    context: { stepName: string }
+  ) => void;
   onEvent?: (event: PipelineEvent) => void;
   now?: () => Date;
 }
@@ -450,12 +542,23 @@ interface PipelineExecutionContext {
 }
 
 interface PipelinePromptTurnInput {
+  sequence: number;
   stepName: string;
+  visit: number;
+  target: PipelineAgentQuestionTarget;
   model: string;
   permissions: PromptPermissions;
   timeoutSeconds: number;
   prompt: PromptSource;
   triggerCommandXml?: string;
+}
+
+interface PipelinePromptTurnExecutionResult {
+  result: AgyPromptTurnResult;
+  includedPreamble: boolean;
+  resolvedRounds: RunAgentQuestionRound[];
+  humanWaitMs: number;
+  activeExecutionMs: number;
 }
 
 type CommandStepVisitResolution =
@@ -495,14 +598,140 @@ const toPromptSourceRef = (prompt: PromptSource): PipelinePromptSourceRef =>
     : { source: "inline" };
 
 const toPromptMainTurn = (
-  result: AgyPromptTurnSuccess
+  result: AgyPromptTurnSuccess,
+  humanWaitMs: number,
+  activeExecutionMs: number
 ): PipelinePromptMainTurn => ({
   conversationId: result.conversationId,
   response: result.response,
   stderr: result.stderr,
-  durationSeconds: result.durationSeconds ?? null,
-  numTurns: result.numTurns ?? null,
+  humanWaitMs,
+  activeExecutionMs,
 });
+
+const mapAcpFailureToPromptTurnFailure = (
+  failure: AgyAcpTurnFailure
+): AgyPromptTurnFailure => ({
+  ok: false,
+  kind: failure.kind,
+  message: failure.message,
+  exitCode: failure.exitCode,
+  status: failure.status,
+  finishedReason: failure.finishedReason,
+  agyError: failure.agyError,
+  deniedActions: failure.deniedActions,
+  stdout: failure.stdout ?? "",
+  stderr: failure.stderr ?? "",
+});
+
+const mapAcpSuccessToPromptTurnSuccess = (
+  success: AgyAcpTurnSuccess
+): AgyPromptTurnSuccess => ({
+  ok: true,
+  conversationId: success.conversationId,
+  response: success.response,
+  stderr: success.stderr,
+});
+
+const buildRedactedQuestionBase = (
+  question: ParsedAskQuestion,
+  redactor: SecretRedactor
+) => ({
+  prompt: redactor.redact(question.prompt),
+  selectionMode: question.selectionMode,
+  options: question.options.map((option) => redactor.redact(option.title)),
+  allowOther: question.otherKey !== null,
+});
+
+const buildRedactedUnansweredQuestionItems = (
+  questions: readonly ParsedAskQuestion[],
+  redactor: SecretRedactor
+) =>
+  questions.map((question) => ({
+    ...buildRedactedQuestionBase(question, redactor),
+    answer: { status: "unanswered" as const },
+  }));
+
+const buildRedactedSkippedQuestionItems = (
+  questions: readonly ParsedAskQuestion[],
+  redactor: SecretRedactor
+) =>
+  questions.map((question) => ({
+    ...buildRedactedQuestionBase(question, redactor),
+    answer: { status: "skipped" as const },
+  }));
+
+const buildRedactedResolvedQuestionItems = (
+  questions: readonly ParsedAskQuestion[],
+  answers: readonly AskQuestionAnswerInput[],
+  redactor: SecretRedactor
+) => {
+  const answerByIndex = new Map<number, AskQuestionAnswerInput>();
+
+  for (const answer of answers) {
+    answerByIndex.set(answer.question.index, answer);
+  }
+
+  return questions.map((question) => {
+    const base = buildRedactedQuestionBase(question, redactor);
+    const recorded = answerByIndex.get(question.index);
+
+    if (recorded === undefined || recorded.status === "skipped") {
+      return {
+        ...base,
+        answer: { status: "skipped" as const },
+      };
+    }
+
+    const titleByConst = new Map(
+      question.options.map((option) => [option.constValue, option.title])
+    );
+
+    const selectedOptions = recorded.selectedConstValues.map((constValue) =>
+      redactor.redact(titleByConst.get(constValue) ?? constValue)
+    );
+
+    const otherText =
+      recorded.otherText === null ? null : redactor.redact(recorded.otherText);
+
+    return {
+      ...base,
+      answer: {
+        status: "answered" as const,
+        selectedOptions,
+        otherText,
+      },
+    };
+  });
+};
+
+const formatUnattendedAgentQuestionMessage = (params: {
+  context: UnattendedAgentQuestionContext;
+  issueNumber: number;
+  questions: readonly ParsedAskQuestion[];
+  redactor: SecretRedactor;
+}): string => {
+  const questionSummary = params.questions
+    .map(
+      (question, index) =>
+        `Q${index + 1}: ${params.redactor.redact(question.prompt)}`
+    )
+    .join(" | ");
+
+  let remediation: string;
+
+  if (params.context === "flow") {
+    remediation = `\`hopper flow\` runs unattended by default. Run \`hopper issue ${params.issueNumber}\` in an interactive terminal to answer this Agent Question.`;
+  } else if (params.context === "ci") {
+    remediation = `\`hopper issue\` is running in a CI environment (unattended). Re-run \`hopper issue ${params.issueNumber}\` in an interactive terminal to answer this Agent Question.`;
+  } else {
+    remediation = `\`hopper issue\` is running in a non-interactive terminal (non-TTY). Re-run \`hopper issue ${params.issueNumber}\` in an interactive terminal to answer this Agent Question.`;
+  }
+
+  return params.redactor.redact(
+    `Agent asked a question during an unattended Run (${questionSummary}). ${remediation}`
+  );
+};
 
 const isCancelled = (ctx: PipelineExecutionContext): boolean =>
   isAnySignalAborted(ctx.options.signal, ctx.options.forceKillSignal);
@@ -701,10 +930,183 @@ const runPipelineShellCommand = async (
     runProcess: ctx.options.runCommandProcess,
   });
 
+const emitPromptSessionEstablished = (
+  ctx: PipelineExecutionContext,
+  input: PipelinePromptTurnInput,
+  isShared: boolean,
+  establishedSessionId: string
+): void => {
+  if (isShared && ctx.sharedConversationId === null) {
+    ctx.sharedConversationId = establishedSessionId;
+    emitEvent(ctx, {
+      type: "shared-conversation-established",
+      at: ctx.now().toISOString(),
+      conversationId: establishedSessionId,
+    });
+  }
+
+  emitEvent(ctx, {
+    type: "prompt-session-established",
+    at: ctx.now().toISOString(),
+    sequence: input.sequence,
+    stepName: input.stepName,
+    visit: input.visit,
+    target: input.target,
+    conversationId: establishedSessionId,
+  });
+};
+
+const createAskQuestionHandler = (params: {
+  ctx: PipelineExecutionContext;
+  input: PipelinePromptTurnInput;
+  policy: AgentQuestionPolicy;
+  resolvedRounds: RunAgentQuestionRound[];
+}) => {
+  const { ctx, input, policy, resolvedRounds } = params;
+
+  const emitResolvedRound = (
+    resolvedAt: string,
+    round: Exclude<RunAgentQuestionRound, { outcome: "waiting" }>
+  ): void => {
+    emitEvent(ctx, {
+      type: "agent-question-resolved",
+      at: resolvedAt,
+      sequence: input.sequence,
+      stepName: input.stepName,
+      visit: input.visit,
+      target: input.target,
+      round,
+    });
+  };
+
+  return async (
+    request: AgyAcpAgentQuestionRequest
+  ): Promise<AgyAcpAgentQuestionDecision> => {
+    const askedAtDate = ctx.now();
+    const askedAt = askedAtDate.toISOString();
+    const askedAtMs = askedAtDate.getTime();
+    const redactedContext = ctx.redactor.redact(request.precedingContext);
+
+    const precedingContext =
+      redactedContext.length > 0 ? truncateTail(redactedContext) : null;
+
+    const unansweredQuestions = buildRedactedUnansweredQuestionItems(
+      request.questions,
+      ctx.redactor
+    );
+
+    emitEvent(ctx, {
+      type: "agent-question-asked",
+      at: askedAt,
+      sequence: input.sequence,
+      stepName: input.stepName,
+      visit: input.visit,
+      target: input.target,
+      attended: policy.mode === "attended",
+      round: {
+        round: request.round,
+        askedAt,
+        precedingContext,
+        outcome: "waiting",
+        questions: unansweredQuestions,
+      },
+    });
+
+    if (policy.mode === "unattended") {
+      const resolvedAt = ctx.now().toISOString();
+
+      emitResolvedRound(resolvedAt, {
+        round: request.round,
+        askedAt,
+        resolvedAt,
+        precedingContext,
+        outcome: "unattended-rejected",
+        questions: unansweredQuestions,
+      });
+
+      return {
+        kind: "unattended-reject",
+        message: formatUnattendedAgentQuestionMessage({
+          context: policy.context,
+          issueNumber: ctx.options.issueNumber,
+          questions: request.questions,
+          redactor: ctx.redactor,
+        }),
+      };
+    }
+
+    const promptDriver = policy.promptQuestions ?? promptAgentQuestions;
+
+    const promptOutcome = await promptDriver({
+      questions: request.questions,
+      signal: ctx.options.signal,
+      redactor: ctx.redactor,
+    });
+
+    const resolvedDate = ctx.now();
+    const resolvedAt = resolvedDate.toISOString();
+    const waitMs = Math.max(0, resolvedDate.getTime() - askedAtMs);
+
+    if (promptOutcome.status === "cancelled") {
+      if (promptOutcome.reason === "ctrl-c") {
+        policy.onRawCtrlC?.();
+      }
+
+      emitResolvedRound(resolvedAt, {
+        round: request.round,
+        askedAt,
+        resolvedAt,
+        waitMs,
+        precedingContext,
+        outcome: "interrupted",
+        questions: unansweredQuestions,
+      });
+
+      return { kind: "cancel" };
+    }
+
+    const resolvedRound: Exclude<
+      RunAgentQuestionRound,
+      { outcome: "waiting" }
+    > =
+      promptOutcome.wireResponse.action === "decline"
+        ? {
+            round: request.round,
+            askedAt,
+            resolvedAt,
+            waitMs,
+            precedingContext,
+            outcome: "declined",
+            questions: buildRedactedSkippedQuestionItems(
+              request.questions,
+              ctx.redactor
+            ),
+          }
+        : {
+            round: request.round,
+            askedAt,
+            resolvedAt,
+            waitMs,
+            precedingContext,
+            outcome: "answered",
+            questions: buildRedactedResolvedQuestionItems(
+              request.questions,
+              promptOutcome.answers,
+              ctx.redactor
+            ),
+          };
+
+    resolvedRounds.push(resolvedRound);
+    emitResolvedRound(resolvedAt, resolvedRound);
+
+    return { kind: "respond", response: promptOutcome.wireResponse };
+  };
+};
+
 const runPipelinePromptTurn = async (
   ctx: PipelineExecutionContext,
   input: PipelinePromptTurnInput
-): Promise<{ result: AgyPromptTurnResult; includedPreamble: boolean }> => {
+): Promise<PipelinePromptTurnExecutionResult> => {
   const promptText = resolvePromptText(
     input.prompt,
     ctx.options.promptSnapshot,
@@ -719,36 +1121,94 @@ const runPipelinePromptTurn = async (
       ? ctx.sharedConversationId
       : undefined;
 
-  const stdin = assemblePromptStdinPayload({
+  const assembledPrompt = assemblePromptStdinPayload({
     issuePreamble: includePreamble ? ctx.issuePreamble : undefined,
     runContextEntries: selectRunContextEntriesForPromptTurn(ctx),
     triggerCommandXml: input.triggerCommandXml,
     promptText,
   });
 
-  const result = await runAgyPromptTurn({
+  const acpTurnRunner = ctx.options.runAgyAcpTurn ?? runAgyAcpTurn;
+
+  const policy: AgentQuestionPolicy = ctx.options.agentQuestionPolicy ?? {
+    mode: "unattended",
+    context: "non-tty",
+  };
+
+  const resolvedRounds: RunAgentQuestionRound[] = [];
+  let sessionEstablishedEmitted = false;
+
+  const acpResult = await acpTurnRunner({
     model: input.model,
     permissions: input.permissions,
     timeoutSeconds: input.timeoutSeconds,
+    promptText: assembledPrompt,
     conversationId,
-    stdin,
-    ...buildAgyExecutionOptions(ctx, input.stepName),
+    cwd: ctx.options.projectRoot,
+    auth: ctx.options.auth,
+    env: ctx.options.env,
+    signal: ctx.options.signal,
+    forceKillSignal: ctx.options.forceKillSignal,
+    cancelGracePeriodMs: ctx.options.cancelGracePeriodMs,
+    clock: ctx.options.clock,
+    redactor: ctx.redactor,
+    spawnAcpProcess: ctx.options.spawnAcpProcess,
+    onSessionEstablished: (establishedSessionId) => {
+      sessionEstablishedEmitted = true;
+      emitPromptSessionEstablished(ctx, input, isShared, establishedSessionId);
+    },
+    onAskQuestion: createAskQuestionHandler({
+      ctx,
+      input,
+      policy,
+      resolvedRounds,
+    }),
+    onNonAskQuestionDeclined:
+      ctx.options.onNonAskQuestionDeclined === undefined
+        ? undefined
+        : (warning: string) => {
+            ctx.options.onNonAskQuestionDeclined?.(warning, {
+              stepName: input.stepName,
+            });
+          },
+    onStderr:
+      ctx.options.onAgyStderr === undefined
+        ? undefined
+        : (stderr: string) => {
+            ctx.options.onAgyStderr?.(stderr, { stepName: input.stepName });
+          },
   });
 
-  if (result.ok && isShared) {
-    if (ctx.sharedConversationId === null) {
-      ctx.sharedConversationId = result.conversationId;
-      emitEvent(ctx, {
-        type: "shared-conversation-established",
-        at: ctx.now().toISOString(),
-        conversationId: result.conversationId,
-      });
+  if (acpResult.ok) {
+    if (!sessionEstablishedEmitted) {
+      emitPromptSessionEstablished(
+        ctx,
+        input,
+        isShared,
+        acpResult.conversationId
+      );
     }
 
-    ctx.sharedDeliveredCursor = ctx.runContext.length;
+    if (isShared) {
+      ctx.sharedDeliveredCursor = ctx.runContext.length;
+    }
+
+    return {
+      result: mapAcpSuccessToPromptTurnSuccess(acpResult),
+      includedPreamble: includePreamble,
+      resolvedRounds,
+      humanWaitMs: acpResult.humanWaitMs,
+      activeExecutionMs: acpResult.activeExecutionMs,
+    };
   }
 
-  return { result, includedPreamble: includePreamble };
+  return {
+    result: mapAcpFailureToPromptTurnFailure(acpResult),
+    includedPreamble: includePreamble,
+    resolvedRounds,
+    humanWaitMs: acpResult.humanWaitMs,
+    activeExecutionMs: acpResult.activeExecutionMs,
+  };
 };
 
 const emitPromptStepFinished = (
@@ -758,6 +1218,8 @@ const emitPromptStepFinished = (
     stepName: string;
     visit: number;
     startedAtMs: number;
+    humanWaitMs: number;
+    activeExecutionMs: number;
     status: PipelineStepStatus;
     includedPreamble: boolean;
     mainTurn: PipelinePromptMainTurn | null;
@@ -774,6 +1236,8 @@ const emitPromptStepFinished = (
     stepType: "prompt",
     status: details.status,
     durationMs: elapsedMsSince(ctx, details.startedAtMs),
+    humanWaitMs: details.humanWaitMs,
+    activeExecutionMs: details.activeExecutionMs,
     includedPreamble: details.includedPreamble,
     mainTurn: details.mainTurn,
     failure: details.failure,
@@ -802,16 +1266,22 @@ const executePromptStep = async (
     promptSource: toPromptSourceRef(step.prompt),
   });
 
-  const { result: turnResult, includedPreamble } = await runPipelinePromptTurn(
-    ctx,
-    {
-      stepName: step.name,
-      model: step.model,
-      permissions: step.permissions,
-      timeoutSeconds: step.timeoutSeconds,
-      prompt: step.prompt,
-    }
-  );
+  const {
+    result: turnResult,
+    includedPreamble,
+    resolvedRounds,
+    humanWaitMs,
+    activeExecutionMs,
+  } = await runPipelinePromptTurn(ctx, {
+    sequence,
+    stepName: step.name,
+    visit,
+    target: { kind: "prompt-step" },
+    model: step.model,
+    permissions: step.permissions,
+    timeoutSeconds: step.timeoutSeconds,
+    prompt: step.prompt,
+  });
 
   if (!turnResult.ok) {
     const status: PipelineStepStatus =
@@ -824,6 +1294,8 @@ const executePromptStep = async (
       stepName: step.name,
       visit,
       startedAtMs,
+      humanWaitMs,
+      activeExecutionMs,
       status,
       includedPreamble,
       mainTurn: null,
@@ -850,7 +1322,7 @@ const executePromptStep = async (
     };
   }
 
-  const mainTurn = toPromptMainTurn(turnResult);
+  const mainTurn = toPromptMainTurn(turnResult, humanWaitMs, activeExecutionMs);
   let summary: string | undefined;
   let summarizationResult: PipelinePromptSummarizationResult | null = null;
 
@@ -861,6 +1333,8 @@ const executePromptStep = async (
         stepName: step.name,
         visit,
         startedAtMs,
+        humanWaitMs,
+        activeExecutionMs,
         status: "interrupted",
         includedPreamble,
         mainTurn,
@@ -905,6 +1379,8 @@ const executePromptStep = async (
         stepName: step.name,
         visit,
         startedAtMs,
+        humanWaitMs,
+        activeExecutionMs,
         status,
         includedPreamble,
         mainTurn,
@@ -948,6 +1424,7 @@ const executePromptStep = async (
         stepName: step.name,
         visit,
         summary,
+        agentQuestions: resolvedRounds,
         redactor: ctx.redactor,
       })
     );
@@ -973,6 +1450,8 @@ const executePromptStep = async (
     stepName: step.name,
     visit,
     startedAtMs,
+    humanWaitMs,
+    activeExecutionMs,
     status: "succeeded",
     includedPreamble,
     mainTurn,
@@ -989,6 +1468,7 @@ const resolveOutcomeHandler = async (
   sequence: number,
   visit: number,
   attempt: number,
+  maxAttempts: number,
   branch: OutcomeHandlerBranch,
   handler: OnSuccessHandler | OnFailHandler,
   commandResult: CommandExecutionResult
@@ -1114,15 +1594,27 @@ const resolveOutcomeHandler = async (
       promptSource: toPromptSourceRef(handler.prompt),
     });
 
-    const { result: turnResult, includedPreamble } =
-      await runPipelinePromptTurn(ctx, {
-        stepName: step.name,
-        model: handler.model,
-        permissions: handler.permissions,
-        timeoutSeconds: handler.timeoutSeconds,
-        prompt: handler.prompt,
-        triggerCommandXml,
-      });
+    const {
+      result: turnResult,
+      includedPreamble,
+      humanWaitMs,
+      activeExecutionMs,
+    } = await runPipelinePromptTurn(ctx, {
+      sequence,
+      stepName: step.name,
+      visit,
+      target: {
+        kind: "outcome-handler",
+        attempt,
+        maxAttempts,
+        branch,
+      },
+      model: handler.model,
+      permissions: handler.permissions,
+      timeoutSeconds: handler.timeoutSeconds,
+      prompt: handler.prompt,
+      triggerCommandXml,
+    });
 
     const durationMs = elapsedMsSince(ctx, handlerStartedAtMs);
 
@@ -1141,6 +1633,8 @@ const resolveOutcomeHandler = async (
         result: turnResult,
         includedPreamble,
         durationMs,
+        humanWaitMs,
+        activeExecutionMs,
       });
 
       if (interrupted) {
@@ -1186,6 +1680,8 @@ const resolveOutcomeHandler = async (
       result: turnResult,
       includedPreamble,
       durationMs,
+      humanWaitMs,
+      activeExecutionMs,
       nextAction: handler.then,
     });
 
@@ -1377,6 +1873,7 @@ const executeCommandStepVisit = async (
       sequence,
       visit,
       attempts,
+      maxAttempts,
       branch,
       handler,
       commandResult

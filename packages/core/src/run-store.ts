@@ -26,6 +26,8 @@ const SqliteErrorCodeSchema = z.object({
   code: z.string(),
 });
 
+export const RUN_CAPTURE_MAX_CHARS = 65_536;
+
 export const CapturedTextSchema = z.strictObject({
   text: z.string(),
   truncated: z.boolean(),
@@ -33,6 +35,44 @@ export const CapturedTextSchema = z.strictObject({
 });
 
 export type CapturedText = z.infer<typeof CapturedTextSchema>;
+
+export const truncateHead = (
+  text: string,
+  maxChars: number = RUN_CAPTURE_MAX_CHARS
+): CapturedText => {
+  if (text.length <= maxChars) {
+    return {
+      text,
+      truncated: false,
+      omittedChars: 0,
+    };
+  }
+
+  return {
+    text: text.slice(0, maxChars),
+    truncated: true,
+    omittedChars: text.length - maxChars,
+  };
+};
+
+export const truncateTail = (
+  text: string,
+  maxChars: number = RUN_CAPTURE_MAX_CHARS
+): CapturedText => {
+  if (text.length <= maxChars) {
+    return {
+      text,
+      truncated: false,
+      omittedChars: 0,
+    };
+  }
+
+  return {
+    text: text.slice(text.length - maxChars),
+    truncated: true,
+    omittedChars: text.length - maxChars,
+  };
+};
 
 export const RunStatusSchema = z.enum([
   "running",

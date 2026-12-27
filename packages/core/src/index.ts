@@ -114,12 +114,14 @@ export type {
 export { setupCommand } from "./commands/setup.ts";
 
 export {
+  CI_ENV_VARS,
   consumeInterruptedExitCode,
   createTwoStageSignalController,
   EXIT_CANCELLED,
   EXIT_TERMINATED,
   HOPPER_GITHUB_REPO,
   HOPPER_RELEASES_BASE_URL,
+  isCIEnv,
   isStandaloneBinary,
   recordInterruptedExitCode,
   resetInterruptedExitCode,
@@ -492,17 +494,23 @@ export type {
   CreatePromptRunContextEntryInput,
   FullCommandRunContextEntry,
   PromptRunContextEntry,
+  PromptRunContextExchange,
+  PromptRunContextQuestion,
   RunContextEntry,
 } from "./run-context.ts";
 
 export { runPipeline } from "./pipeline-runner.ts";
 
 export type {
+  AgentQuestionPolicy,
+  AgentQuestionPromptDriver,
+  AgyAcpTurnRunner,
   CompletedCommandStepResult,
   CompletedPromptStepResult,
   CompletedStepResult,
   GitHubIssueContextFetcher,
   OutcomeHandlerBranch,
+  PipelineAgentQuestionTarget,
   PipelineCommandStepTransition,
   PipelineEvent,
   PipelinePromptMainTurn,
@@ -513,6 +521,7 @@ export type {
   RunPipelineOptions,
   RunPipelineResult,
   RunPipelineSuccess,
+  UnattendedAgentQuestionContext,
 } from "./pipeline-runner.ts";
 
 export {

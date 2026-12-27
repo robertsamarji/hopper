@@ -335,6 +335,64 @@ const commandOutcomeSummary = (result: CommandExecutionResult): string => {
   return "error";
 };
 
+const formatAgentQuestionHeader = (
+  event: Extract<PipelineEvent, { type: "agent-question-asked" }>
+): string => {
+  const questionCount = event.round.questions.length;
+
+  const questionNoun =
+    questionCount === 1
+      ? "Agent has a question"
+      : `Agent has ${questionCount} questions`;
+
+  if (event.target.kind === "prompt-step") {
+    const qualifiers: string[] = [];
+
+    if (event.visit > 1) {
+      qualifiers.push(`visit #${event.visit}`);
+    }
+
+    if (event.round.round > 1) {
+      qualifiers.push(`round ${event.round.round}`);
+    }
+
+    const suffix = qualifiers.length > 0 ? ` (${qualifiers.join(", ")})` : "";
+
+    return `? ${event.stepName}${suffix}: ${questionNoun}`;
+  }
+
+  const stepLabel = formatStepLabel(event.stepName, event.visit);
+  const handlerQualifiers: string[] = [];
+
+  if (event.target.maxAttempts > 1) {
+    handlerQualifiers.push(
+      `attempt ${event.target.attempt}/${event.target.maxAttempts}`
+    );
+  }
+
+  if (event.round.round > 1) {
+    handlerQualifiers.push(`round ${event.round.round}`);
+  }
+
+  const handlerSuffix =
+    handlerQualifiers.length > 0 ? ` (${handlerQualifiers.join(", ")})` : "";
+
+  return `? ${stepLabel} › ${event.target.branch}${handlerSuffix}: ${questionNoun}`;
+};
+
+const formatDurationWithWait = (
+  durationMs: number,
+  humanWaitMs: number
+): string => {
+  const wall = formatDurationMs(durationMs);
+
+  if (humanWaitMs > 0) {
+    return `${wall}, ${formatDurationMs(humanWaitMs)} wait`;
+  }
+
+  return wall;
+};
+
 const formatStepLabel = (stepName: string, visit: number): string =>
   visit > 1 ? `${stepName} (visit #${visit})` : stepName;
 
@@ -481,19 +539,27 @@ export const createIssueProgressRenderer = (
   const stepsBySequence = new Map<number, ActiveStepMeta>();
 
   let activeSpinner: IssueSpinner | null = null;
+  let activeSpinnerText: string | null = null;
 
   const redact = (text: string): string =>
     redactor === undefined ? text : redactor.redact(text);
 
-  const stopActiveSpinner = (): void => {
+  const stopActiveSpinner = (clearWithEmptyString = false): void => {
     if (activeSpinner !== null) {
-      activeSpinner.stop();
+      if (clearWithEmptyString) {
+        activeSpinner.stop("");
+      } else {
+        activeSpinner.stop();
+      }
+
       activeSpinner = null;
     }
   };
 
   const showActiveStatus = (text: string): void => {
     if (isTTY && spinnerFactory !== undefined) {
+      activeSpinnerText = text;
+
       if (activeSpinner === null) {
         activeSpinner = spinnerFactory(text);
         activeSpinner.start(text);
@@ -665,13 +731,52 @@ export const createIssueProgressRenderer = (
 
     const glyph = statusGlyph(handlerStatus);
 
-    stdout(`  ${glyph} ${handlerDesc} (${formatDurationMs(event.durationMs)})`);
+    const durationText =
+      event.handlerAction === "prompt"
+        ? formatDurationWithWait(event.durationMs, event.humanWaitMs)
+        : formatDurationMs(event.durationMs);
+
+    stdout(`  ${glyph} ${handlerDesc} (${durationText})`);
+  };
+
+  const handleAgentQuestionAsked = (
+    event: Extract<PipelineEvent, { type: "agent-question-asked" }>
+  ): void => {
+    if (!event.attended) {
+      return;
+    }
+
+    stopActiveSpinner(true);
+
+    if (
+      event.round.precedingContext !== null &&
+      event.round.precedingContext.text.trim().length > 0
+    ) {
+      stdout(redact(event.round.precedingContext.text.trim()));
+    }
+
+    stdout(formatAgentQuestionHeader(event));
+  };
+
+  const handleAgentQuestionResolved = (
+    event: Extract<PipelineEvent, { type: "agent-question-resolved" }>
+  ): void => {
+    if (
+      (event.round.outcome === "answered" ||
+        event.round.outcome === "declined") &&
+      activeSpinnerText !== null &&
+      isTTY &&
+      spinnerFactory !== undefined
+    ) {
+      showActiveStatus(activeSpinnerText);
+    }
   };
 
   const handleStepFinished = (
     event: Extract<PipelineEvent, { type: "step-finished" }>
   ): void => {
     stopActiveSpinner();
+    activeSpinnerText = null;
 
     const meta = stepsBySequence.get(event.sequence);
     const stepLabel = formatStepLabel(event.stepName, event.visit);
@@ -687,9 +792,12 @@ export const createIssueProgressRenderer = (
 
     const glyph = statusGlyph(event.status);
 
-    stdout(
-      `${glyph} ${stepLabel} (${kindLabel}, ${formatDurationMs(event.durationMs)})`
-    );
+    const durationText =
+      event.stepType === "prompt"
+        ? formatDurationWithWait(event.durationMs, event.humanWaitMs)
+        : formatDurationMs(event.durationMs);
+
+    stdout(`${glyph} ${stepLabel} (${kindLabel}, ${durationText})`);
 
     if (event.stepType === "command" && event.transition.action === "jump") {
       stdout(`  ↳ jump -> ${event.transition.target}`);
@@ -734,12 +842,25 @@ export const createIssueProgressRenderer = (
         return;
       }
 
+      case "agent-question-asked": {
+        handleAgentQuestionAsked(event);
+
+        return;
+      }
+
+      case "agent-question-resolved": {
+        handleAgentQuestionResolved(event);
+
+        return;
+      }
+
       case "step-finished": {
         handleStepFinished(event);
         break;
       }
 
-      case "shared-conversation-established": {
+      case "shared-conversation-established":
+      case "prompt-session-established": {
         break;
       }
 

@@ -194,13 +194,13 @@ const emitCommandRetryWithPromptHandler = (
     handlerAction: "prompt",
     includedPreamble: false,
     durationMs: 1000,
+    humanWaitMs: 0,
+    activeExecutionMs: 1000,
     result: {
       ok: true,
       conversationId: "conv-shared-1",
       response: "Fixed the test",
       stderr: "",
-      durationSeconds: 1,
-      numTurns: 1,
     },
     nextAction: { action: "retry", maxRetries: 1 },
   });
@@ -313,8 +313,8 @@ describe("createRunRecorder", () => {
         conversationId: "conv-shared-1",
         response: "Full plan response",
         stderr: "agy info",
-        durationSeconds: 1.5,
-        numTurns: 2,
+        humanWaitMs: 0,
+        activeExecutionMs: 1500,
       },
     });
 
@@ -336,13 +336,15 @@ describe("createRunRecorder", () => {
       stepType: "prompt",
       status: "succeeded",
       durationMs: 3000,
+      humanWaitMs: 0,
+      activeExecutionMs: 3000,
       includedPreamble: true,
       mainTurn: {
         conversationId: "conv-shared-1",
         response: "Full plan response",
         stderr: "agy info",
-        durationSeconds: 1.5,
-        numTurns: 2,
+        humanWaitMs: 0,
+        activeExecutionMs: 1500,
       },
       failure: null,
       summarization: {
@@ -449,8 +451,8 @@ describe("createRunRecorder", () => {
         conversationId: "conv-main-1",
         response: bigResponse,
         stderr: bigStderr,
-        durationSeconds: 3,
-        numTurns: 2,
+        humanWaitMs: 0,
+        activeExecutionMs: 2000,
       },
     });
 
@@ -463,13 +465,15 @@ describe("createRunRecorder", () => {
       stepType: "prompt",
       status: "failed",
       durationMs: 2000,
+      humanWaitMs: 0,
+      activeExecutionMs: 2000,
       includedPreamble: true,
       mainTurn: {
         conversationId: "conv-main-1",
         response: bigResponse,
         stderr: bigStderr,
-        durationSeconds: 3,
-        numTurns: 2,
+        humanWaitMs: 0,
+        activeExecutionMs: 2000,
       },
       failure: null,
       summarization: {
@@ -499,8 +503,8 @@ describe("createRunRecorder", () => {
         conversationId: "conv-main-1",
         response: bigResponse,
         stderr: bigStderr,
-        durationSeconds: 3,
-        numTurns: 2,
+        humanWaitMs: 0,
+        activeExecutionMs: 2000,
       },
       message: "Summarization failed",
       failure: {
@@ -763,18 +767,18 @@ describe("createRunRecorder", () => {
       promptSnapshot: new Map(),
       issueContext,
       onEvent: recorder.onEvent,
-      runAgyProcess: async () =>
-        await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "conv-jump",
-            status: "SUCCESS",
-            response: "Draft done",
-            duration_seconds: 1,
-            num_turns: 1,
-          }),
+      runAgyAcpTurn: async (options) => {
+        await options.onSessionEstablished?.("conv-jump");
+
+        return {
+          ok: true,
+          conversationId: "conv-jump",
+          response: "Draft done",
           stderr: "",
-        }),
+          activeExecutionMs: 1000,
+          humanWaitMs: 0,
+        };
+      },
       runCommandProcess: async (command) => {
         if (command === "echo cleanup") {
           return await Promise.resolve({

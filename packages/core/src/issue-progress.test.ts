@@ -196,8 +196,8 @@ describe("createIssueProgressRenderer", () => {
           conversationId: "conv-1",
           response: "Planned work",
           stderr: "non-fatal agy debug noise",
-          durationSeconds: 2,
-          numTurns: 1,
+          humanWaitMs: 0,
+          activeExecutionMs: 2000,
         },
       },
       {
@@ -209,13 +209,15 @@ describe("createIssueProgressRenderer", () => {
         stepType: "prompt",
         status: "succeeded",
         durationMs: 3000,
+        humanWaitMs: 0,
+        activeExecutionMs: 3000,
         includedPreamble: true,
         mainTurn: {
           conversationId: "conv-1",
           response: "Planned work",
           stderr: "non-fatal agy debug noise",
-          durationSeconds: 2,
-          numTurns: 1,
+          humanWaitMs: 0,
+          activeExecutionMs: 2000,
         },
         failure: null,
         summarization: {
@@ -287,6 +289,8 @@ describe("createIssueProgressRenderer", () => {
         branch: "onFail",
         handlerAction: "prompt",
         durationMs: 1000,
+        humanWaitMs: 0,
+        activeExecutionMs: 1000,
         includedPreamble: false,
         result: {
           ok: true,

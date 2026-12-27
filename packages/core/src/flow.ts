@@ -1,5 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
+import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
 import type { AgyPromptProcessRunner } from "./agy-runner.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import { evaluateFlowFilter } from "./flow-filter.ts";
@@ -50,6 +51,8 @@ import type {
   IssueProgressMode,
   IssueSpinnerFactory,
 } from "./issue-progress.ts";
+import type { PauseableTimerClock } from "./pauseable-timer.ts";
+import type { AgyAcpTurnRunner } from "./pipeline-runner.ts";
 import {
   createRunExecutionSession,
   isPromptCancelledError,
@@ -129,6 +132,9 @@ export interface FlowRunOptions {
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
   runAgyProcess?: AgyPromptProcessRunner;
+  runAgyAcpTurn?: AgyAcpTurnRunner;
+  spawnAcpProcess?: AgyAcpProcessSpawner;
+  clock?: PauseableTimerClock;
   runCommandProcess?: ShellCommandProcessRunner;
 }
 
@@ -839,6 +845,10 @@ const executeAuthenticatedFlow = async (params: {
     fetch: options.fetch,
     runGhProcess: options.runGhProcess,
     runAgyProcess: options.runAgyProcess,
+    runAgyAcpTurn: options.runAgyAcpTurn,
+    spawnAcpProcess: options.spawnAcpProcess,
+    clock: options.clock,
+    agentQuestionPolicy: { mode: "unattended", context: "flow" },
     runCommandProcess: options.runCommandProcess,
   });
 

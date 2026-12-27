@@ -14,6 +14,12 @@ describe("run-context", () => {
   it("exports a non-empty built-in handoff summarization prompt with structured-handoff preservation", () => {
     expect(HOPPER_STEP_SUMMARIZATION_PROMPT.trim().length).toBeGreaterThan(0);
     expect(HOPPER_STEP_SUMMARIZATION_PROMPT).toContain(
+      "Do not modify files, execute tools, or ask follow-up questions; summarize only what was observed and done in this conversation."
+    );
+    expect(HOPPER_STEP_SUMMARIZATION_PROMPT).toContain(
+      "- User decisions, answers (and relevant skips) from mid-step Agent Questions and how they shaped the work"
+    );
+    expect(HOPPER_STEP_SUMMARIZATION_PROMPT).toContain(
       "- Structured review findings, verification verdicts, and per-criterion checklists verbatim when produced by this step"
     );
   });
@@ -339,5 +345,110 @@ describe("run-context", () => {
       stdout: "out [REDACTED]",
       stderr: "err [REDACTED]",
     });
+  });
+
+  it("appends deterministic redacted and XML-escaped <agent-questions> inside prompt <step-context>", () => {
+    const secret = "sk-live-secret-999";
+    const redactor = createSecretRedactor({ literals: [secret] });
+
+    const entry = createPromptRunContextEntry({
+      stepName: "plan",
+      visit: 1,
+      summary: "Planned auth implementation.",
+      redactor,
+      agentQuestions: [
+        {
+          round: 1,
+          askedAt: "2026-12-27T00:00:00.000Z",
+          resolvedAt: "2026-12-27T00:00:05.000Z",
+          waitMs: 5000,
+          precedingContext: null,
+          outcome: "answered",
+          questions: [
+            {
+              prompt: `Which "auth" & <token> strategy for ${secret}?`,
+              selectionMode: "single",
+              options: ["JWT", "Session"],
+              allowOther: true,
+              answer: {
+                status: "answered",
+                selectedOptions: [],
+                otherText: `JWT <refresh> & ${secret}`,
+              },
+            },
+            {
+              prompt: "Include rate limiting?",
+              selectionMode: "single",
+              options: ["Yes", "No"],
+              allowOther: false,
+              answer: { status: "skipped" },
+            },
+          ],
+        },
+        {
+          round: 2,
+          askedAt: "2026-12-27T00:00:10.000Z",
+          resolvedAt: "2026-12-27T00:00:12.000Z",
+          waitMs: 2000,
+          precedingContext: null,
+          outcome: "answered",
+          questions: [
+            {
+              prompt: "Which targets?",
+              selectionMode: "multi",
+              options: ["API", "CLI"],
+              allowOther: true,
+              answer: {
+                status: "answered",
+                selectedOptions: ["API", "CLI"],
+                otherText: "Worker > 1",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const xml = formatRunContextXml([entry]);
+
+    expect(xml).toBe(
+      [
+        "<hopper-run-context>",
+        '<step-context name="plan" type="prompt" visit="1">',
+        "Planned auth implementation.",
+        "<agent-questions>",
+        '<exchange round="1">',
+        '<question prompt="Which &quot;auth&quot; &amp; &lt;token&gt; strategy for [REDACTED]?">JWT &lt;refresh&gt; &amp; [REDACTED]</question>',
+        '<question prompt="Include rate limiting?" skipped="true" />',
+        "</exchange>",
+        '<exchange round="2">',
+        '<question prompt="Which targets?">API, CLI, Worker &gt; 1</question>',
+        "</exchange>",
+        "</agent-questions>",
+        "</step-context>",
+        "</hopper-run-context>",
+      ].join("\n")
+    );
+  });
+
+  it("omits <agent-questions> when agentQuestions is empty", () => {
+    const entry = createPromptRunContextEntry({
+      stepName: "plan",
+      visit: 1,
+      summary: "Planned without questions.",
+      agentQuestions: [],
+    });
+
+    const xml = formatRunContextXml([entry]);
+
+    expect(xml).toBe(
+      [
+        "<hopper-run-context>",
+        '<step-context name="plan" type="prompt" visit="1">',
+        "Planned without questions.",
+        "</step-context>",
+        "</hopper-run-context>",
+      ].join("\n")
+    );
   });
 });
