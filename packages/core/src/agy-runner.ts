@@ -415,7 +415,7 @@ const buildPermissionRemediationHint = (
   return "Check explicit `permissions.deny` rules in `agy` settings.";
 };
 
-const buildPermissionDeniedMessage = (
+export const buildPermissionDeniedMessage = (
   permissions: PromptPermissions,
   deniedActions: readonly AgyDeniedAction[],
   redactor: SecretRedactor

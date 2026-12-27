@@ -14,7 +14,7 @@ const AGY_INSTALL_COMMAND =
   "curl -fsSL https://antigravity.google/cli/install.sh | bash";
 
 const AGY_PATH_HINT = 'export PATH="$HOME/.local/bin:$PATH"';
-const AGY_UPGRADE_HINT = `agy >= 1.5.28 is required. Upgrade with: ${AGY_INSTALL_COMMAND}`;
+const AGY_UPGRADE_HINT = `agy >= 1.6.4 is required. Upgrade with: ${AGY_INSTALL_COMMAND}`;
 
 const OUTDATED_AGY_PATTERN =
   /unknown (?:command|flag|option)|unrecognized (?:command|flag|option|argument)|unexpected argument|invalid (?:flag|option)/iu;
