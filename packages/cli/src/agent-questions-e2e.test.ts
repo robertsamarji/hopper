@@ -30,8 +30,10 @@ import {
   buildDefaultExpandedNodes,
   buildDetailDisplayLines,
 } from "./runs-tui/accordion.ts";
-import { formatDetailHeaderMetaLine } from "./runs-tui/layout.ts";
-import { formatPreviewMetadataLine } from "./runs-tui/state.ts";
+import {
+  formatDetailHeaderMetaLine,
+  formatPreviewMetadataLine,
+} from "./runs-tui/layout.ts";
 import {
   DEFAULT_E2E_FLOW_FILTER,
   getInboundWireMessages,
