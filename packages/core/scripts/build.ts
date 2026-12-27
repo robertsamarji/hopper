@@ -13,7 +13,7 @@ await Bun.build({
   target: "bun",
   format: "esm",
   minify: false,
-  external: ["@bunli/core", "@hopper/utils", "zod"],
+  external: ["@bunli/core", "zod"],
 });
 
 console.log("✅ @hopper/core built successfully");

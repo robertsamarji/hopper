@@ -21,7 +21,6 @@
     "@bunli/runtime": "^0.3.2",
     "@bunli/tui": "^0.6.0",
     "@hopper/core": "workspace:^",
-    "@hopper/utils": "workspace:^",
     "@opentui/core": "0.1.97",
     "@opentui/react": "0.1.97",
     "react": "^19.3.1"

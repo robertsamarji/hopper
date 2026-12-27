@@ -195,8 +195,7 @@ This is a monorepo managed with Bun workspaces and Turborepo.
 .
 ├── packages/
 │   ├── cli/          # Main CLI package
-│   ├── core/         # Core functionality
-│   └── utils/        # Shared utilities
+│   └── core/         # Core functionality
 ├── package.json      # Root package.json
 └── turbo.json        # Turborepo configuration
 ```

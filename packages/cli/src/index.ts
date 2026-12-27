@@ -14,7 +14,6 @@ import {
   uninstallCommand,
 } from "@hopper/core";
 import type { RunExitCodeHandoff } from "@hopper/core";
-import { logger } from "@hopper/utils";
 
 import pkg from "../package.json" with { type: "json" };
 import { interactiveRunsCommand } from "./commands/runs.tsx";
@@ -90,7 +89,8 @@ const runMain = async (): Promise<void> => {
       await cli.run();
     });
   } catch (error) {
-    logger.error("CLI failed:", error);
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`CLI failed: ${message}\n`);
     process.exit(1);
   }
 
