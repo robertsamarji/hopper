@@ -1,0 +1,1736 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { PassThrough } from "node:stream";
+
+import { z } from "zod";
+
+import {
+  createAgyTurnTransport,
+  formatDeniedActionsSummary,
+} from "./agy-turn-transport.ts";
+import type {
+  AgyAcpProcessHandle,
+  AgyTurnClock,
+} from "./agy-turn-transport.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
+import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import type { FakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
+
+const JsonValueSchema = z.json();
+const WireMessageSchema = z.record(z.string(), JsonValueSchema);
+
+type WireMessage = z.infer<typeof WireMessageSchema>;
+
+const TOKEN_AUTH = {
+  kind: "token",
+  source: "credentials-store",
+  token: "ghp_transport_secret_token_1234567890",
+} satisfies ResolvedGitHubAuth;
+
+const activeHarnesses: FakeAgyHarness[] = [];
+
+const useHarness = (
+  ...args: Parameters<typeof createFakeAgyHarness>
+): FakeAgyHarness => {
+  const harness = createFakeAgyHarness(...args);
+  activeHarnesses.push(harness);
+
+  return harness;
+};
+
+afterEach(() => {
+  while (activeHarnesses.length > 0) {
+    activeHarnesses.pop()?.cleanup();
+  }
+});
+
+describe("createAgyTurnTransport.promptTurn (ACP subprocess)", () => {
+  it("runs a fresh ACP prompt turn via session/new, reports session established, and returns response", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-fresh-1",
+          prePromptChunks: ["Thinking... "],
+          finalChunks: ["Done."],
+          stderr: "informational warning\n",
+        },
+      ],
+    });
+
+    const establishedSessions: string[] = [];
+    const stderrChunks: string[] = [];
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Implement the feature.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onSessionEstablished: (sessionId) => {
+        establishedSessions.push(sessionId);
+      },
+      onStderr: (stderr) => {
+        stderrChunks.push(stderr);
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-fresh-1");
+      expect(result.response).toBe("Thinking... Done.");
+      expect(result.stderr).toContain("informational warning");
+      expect(result.activeExecutionMs).toBeGreaterThanOrEqual(0);
+      expect(result.humanWaitMs).toBe(0);
+    }
+
+    expect(establishedSessions).toEqual(["sess-fresh-1"]);
+    expect(stderrChunks).toEqual(["informational warning\n"]);
+
+    const transcript = harness.readTranscript();
+
+    const invocation = transcript.find(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    expect(invocation?.kind === "invocation" ? invocation.args : []).toEqual([
+      "acp",
+    ]);
+
+    const inboundMethods = transcript
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+    expect(inboundMethods).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_model",
+      "session/set_mode",
+      "session/prompt",
+    ]);
+  });
+
+  it("resumes an existing shared conversation via session/resume and re-applies model and mode", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-shared-1",
+          resumeResetsModeToDefault: true,
+          finalChunks: ["Continued turn."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "claude-sonnet-4",
+      permissions: "plan",
+      timeoutSeconds: 30,
+      promptText: "Review the plan.",
+      conversationId: "sess-shared-1",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-shared-1");
+      expect(result.response).toBe("Continued turn.");
+    }
+
+    const inboundMessages = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message : null));
+
+    expect(inboundMessages.map((msg) => msg?.method)).toEqual([
+      "initialize",
+      "session/resume",
+      "session/set_model",
+      "session/set_mode",
+      "session/prompt",
+    ]);
+
+    const setModeMessage = inboundMessages.find(
+      (msg) => msg?.method === "session/set_mode"
+    );
+
+    expect(setModeMessage?.params).toEqual({
+      sessionId: "sess-shared-1",
+      modeId: "plan",
+    });
+  });
+
+  it("passes --dangerously-skip-permissions and omits session/set_mode for dangerously-skip", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-skip-1",
+          finalChunks: ["Unrestricted."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "dangerously-skip",
+      timeoutSeconds: 30,
+      promptText: "Run tests.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(true);
+
+    const transcript = harness.readTranscript();
+
+    const invocation = transcript.find(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    expect(invocation?.kind === "invocation" ? invocation.args : []).toEqual([
+      "acp",
+      "--dangerously-skip-permissions",
+    ]);
+
+    const inboundMethods = transcript
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+    expect(inboundMethods).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_model",
+      "session/prompt",
+    ]);
+  });
+
+  it("falls back to session/set_config_option when session/set_model returns -32601", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-fallback-1",
+          unsupportedSetModel: true,
+          finalChunks: ["Fallback worked."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "accept-edits",
+      timeoutSeconds: 30,
+      promptText: "Apply edits.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(true);
+
+    const inboundMessages = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message : null));
+
+    expect(inboundMessages.map((msg) => msg?.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_model",
+      "session/set_config_option",
+      "session/set_mode",
+      "session/prompt",
+    ]);
+
+    const configOptionMsg = inboundMessages.find(
+      (msg) => msg?.method === "session/set_config_option"
+    );
+
+    expect(configOptionMsg?.params).toEqual({
+      sessionId: "sess-fallback-1",
+      configId: "model",
+      value: "gemini-4-hydrogen-low",
+    });
+  });
+
+  it("wraps prompts starting with / (ignoring leading whitespace) in <hopper-prompt> across all permissions modes", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        { sessionId: "sess-slash-plan", finalChunks: ["ok"] },
+        { sessionId: "sess-slash-auto", finalChunks: ["ok"] },
+        { sessionId: "sess-normal", finalChunks: ["ok"] },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "plan",
+      timeoutSeconds: 30,
+      promptText: "  /review the diff",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "/plan something",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Regular prompt with / in the middle",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    const promptMessages = harness
+      .readTranscript()
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          entry.message.method === "session/prompt"
+      )
+      .map((entry) => (entry.kind === "wire" ? entry.message.params : null));
+
+    expect(promptMessages).toEqual([
+      {
+        sessionId: "sess-slash-plan",
+        prompt: [
+          {
+            type: "text",
+            text: "<hopper-prompt>\n  /review the diff\n</hopper-prompt>",
+          },
+        ],
+      },
+      {
+        sessionId: "sess-slash-auto",
+        prompt: [
+          {
+            type: "text",
+            text: "<hopper-prompt>\n/plan something\n</hopper-prompt>",
+          },
+        ],
+      },
+      {
+        sessionId: "sess-normal",
+        prompt: [
+          {
+            type: "text",
+            text: "Regular prompt with / in the middle",
+          },
+        ],
+      },
+    ]);
+  });
+});
+
+describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions, excerpts, redaction, teardown)", () => {
+  it("auto-rejects session/request_permission with reject_once, redacts deniedActions, and computes excerpt", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-denied-1",
+          permissionRequests: [
+            {
+              id: "perm-1",
+              name: "run_shell_command",
+              title: `Run curl -H ${TOKEN_AUTH.token}`,
+              options: [
+                { optionId: "allow-once", kind: "allow_once" },
+                { optionId: "deny-once", kind: "reject_once" },
+              ],
+            },
+            {
+              id: "perm-2",
+              name: "run_shell_command",
+              title: `Run curl -H ${TOKEN_AUTH.token}`,
+              options: [{ optionId: "deny-once", kind: "reject_once" }],
+            },
+          ],
+          finalChunks: [`Could not run command with ${TOKEN_AUTH.token}`],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "plan",
+      timeoutSeconds: 30,
+      promptText: "Inspect workspace.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.deniedActions).toHaveLength(2);
+      expect(result.deniedActions[0]).toEqual({
+        action: "run_shell_command",
+        display_name: "Run curl -H [REDACTED]",
+      });
+      expect(result.message).toContain('permissions: "plan"');
+      expect(result.message).toContain("×2");
+      expect(result.message).not.toContain(TOKEN_AUTH.token);
+      expect(result.stdout).toBe("Could not run command with [REDACTED]");
+      expect(result.stderr).toBe("");
+      expect(result.excerpt).toBe("Could not run command with [REDACTED]");
+    }
+
+    const permissionReplies = harness
+      .readTranscript()
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          (entry.message.id === "perm-1" || entry.message.id === "perm-2")
+      )
+      .map((entry) => (entry.kind === "wire" ? entry.message.result : null));
+
+    expect(permissionReplies).toEqual([
+      { outcome: { outcome: "selected", optionId: "deny-once" } },
+      { outcome: { outcome: "selected", optionId: "deny-once" } },
+    ]);
+  });
+
+  it("prefers non-empty stderr over extracted response for permission-denied excerpt", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-denied-stderr",
+          permissionRequests: [
+            {
+              id: "perm-1",
+              name: "write_file",
+              title: "Write file",
+            },
+          ],
+          finalChunks: ["Agent text reply"],
+          stderr: "Permission denied detail on stderr\n",
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Edit file.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.excerpt).toBe("Permission denied detail on stderr\n");
+    }
+  });
+
+  it("handles multi-round semantic Agent Questions (single, multi, Other, all-skipped decline) and hides ACP wire keys", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-aq-1",
+          elicitations: [
+            {
+              id: "elicit-1",
+              toolCallId: "tc-1",
+              toolCallName: "ask_question",
+              mode: "form",
+              message: `Clarify approach for ${TOKEN_AUTH.token}`,
+              chunksBefore: [`Context before round 1 (${TOKEN_AUTH.token})`],
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q2: {
+                    type: "array",
+                    title: "Which targets?",
+                    items: {
+                      anyOf: [
+                        { const: "unit", title: "Unit tests" },
+                        { const: "e2e", title: "E2E tests" },
+                      ],
+                    },
+                  },
+                  q2_other: { type: "string" },
+                  q1: {
+                    type: "string",
+                    title: `Pick style for ${TOKEN_AUTH.token}`,
+                    oneOf: [
+                      { const: "minimal", title: "Minimal" },
+                      {
+                        const: "thorough",
+                        title: `Thorough ${TOKEN_AUTH.token}`,
+                      },
+                    ],
+                  },
+                },
+              },
+              chunksAfter: ["Round 1 accepted. "],
+            },
+            {
+              id: "elicit-2",
+              toolCallId: "tc-2",
+              toolCallName: "ask_question",
+              mode: "form",
+              message: "Optional follow-up",
+              chunksBefore: ["Before round 2"],
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Any extra notes?",
+                    oneOf: [{ const: "yes", title: "Yes" }],
+                  },
+                },
+              },
+              chunksAfter: ["Round 2 declined gracefully."],
+            },
+          ],
+          finalChunks: [" All done."],
+        },
+      ],
+    });
+
+    const receivedRequests: {
+      round: number;
+      message: string;
+      precedingContext: string;
+      questions: unknown;
+      keys: string[];
+    }[] = [];
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Work on issue.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onAgentQuestion: async (request) => {
+        receivedRequests.push({
+          round: request.round,
+          message: request.message,
+          precedingContext: request.precedingContext,
+          questions: request.questions,
+          keys: Object.keys(request).toSorted(),
+        });
+
+        if (request.round === 1) {
+          return await Promise.resolve({
+            kind: "answer",
+            answers: [
+              {
+                status: "answered",
+                questionIndex: 1,
+                selectedValues: ["thorough"],
+                otherText: null,
+              },
+              {
+                status: "answered",
+                questionIndex: 2,
+                selectedValues: ["unit", "e2e"],
+                otherText: "snapshot",
+              },
+            ],
+          });
+        }
+
+        return await Promise.resolve({
+          kind: "answer",
+          answers: [{ status: "skipped", questionIndex: 1 }],
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.response).toContain("Round 1 accepted.");
+      expect(result.response).toContain("Round 2 declined gracefully.");
+      expect(result.response).not.toContain(TOKEN_AUTH.token);
+    }
+
+    expect(receivedRequests).toHaveLength(2);
+    expect(receivedRequests[0]).toEqual({
+      round: 1,
+      message: "Clarify approach for [REDACTED]",
+      precedingContext: "Context before round 1 ([REDACTED])",
+      keys: ["message", "precedingContext", "questions", "round"],
+      questions: [
+        {
+          index: 1,
+          prompt: "Pick style for [REDACTED]",
+          selectionMode: "single",
+          options: [
+            { value: "minimal", title: "Minimal" },
+            { value: "thorough", title: "Thorough [REDACTED]" },
+          ],
+          allowOther: false,
+        },
+        {
+          index: 2,
+          prompt: "Which targets?",
+          selectionMode: "multi",
+          options: [
+            { value: "unit", title: "Unit tests" },
+            { value: "e2e", title: "E2E tests" },
+          ],
+          allowOther: true,
+        },
+      ],
+    });
+
+    expect(receivedRequests[1]?.round).toBe(2);
+    expect(receivedRequests[1]?.precedingContext).toBe(
+      "Round 1 accepted. Before round 2"
+    );
+
+    const wireReplies = harness
+      .readTranscript()
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          (entry.message.id === "elicit-1" || entry.message.id === "elicit-2")
+      )
+      .map((entry) =>
+        entry.kind === "wire"
+          ? { id: entry.message.id, result: entry.message.result }
+          : null
+      );
+
+    expect(wireReplies).toEqual([
+      {
+        id: "elicit-1",
+        result: {
+          action: "accept",
+          content: {
+            q1: "thorough",
+            q2: ["unit", "e2e"],
+            q2_other: "snapshot",
+          },
+        },
+      },
+      {
+        id: "elicit-2",
+        result: {
+          action: "decline",
+        },
+      },
+    ]);
+  });
+
+  it("auto-declines non-ask_question elicitations with a redacted warning callback", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-non-aq",
+          elicitations: [
+            {
+              id: "elicit-mcp-1",
+              toolCallId: "tc-mcp-1",
+              toolCallName: "github_oauth",
+              mode: "url",
+              message: `Authorize ${TOKEN_AUTH.token}`,
+            },
+          ],
+          finalChunks: ["Continued after decline."],
+        },
+      ],
+    });
+
+    const warnings: string[] = [];
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Proceed.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onNonAskQuestionDeclined: (warning) => {
+        warnings.push(warning);
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(warnings).toEqual([
+      "Auto-declined non-ask_question elicitation: Authorize [REDACTED]",
+    ]);
+
+    const declineReply = harness
+      .readTranscript()
+      .find(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          entry.message.id === "elicit-mcp-1"
+      );
+
+    expect(
+      declineReply?.kind === "wire" ? declineReply.message.result : null
+    ).toEqual({
+      action: "decline",
+    });
+  });
+
+  it("fails with unattended-agent-question when onAgentQuestion is omitted or returns unattended-reject, and interrupted on cancel", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-unattended-1",
+          elicitations: [
+            {
+              id: "elicit-u1",
+              toolCallId: "tc-u1",
+              toolCallName: "ask_question",
+              mode: "form",
+              message: "Need input",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Choose?",
+                    oneOf: [{ const: "a", title: "A" }],
+                  },
+                },
+              },
+            },
+          ],
+        },
+        {
+          sessionId: "sess-unattended-2",
+          elicitations: [
+            {
+              id: "elicit-u2",
+              toolCallId: "tc-u2",
+              toolCallName: "ask_question",
+              mode: "form",
+              message: "Need input 2",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Choose?",
+                    oneOf: [{ const: "a", title: "A" }],
+                  },
+                },
+              },
+            },
+          ],
+        },
+        {
+          sessionId: "sess-cancel-aq",
+          elicitations: [
+            {
+              id: "elicit-c1",
+              toolCallId: "tc-c1",
+              toolCallName: "ask_question",
+              mode: "form",
+              message: "Cancel me",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Choose?",
+                    oneOf: [{ const: "a", title: "A" }],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const omittedResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Run unattended.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      cancelGracePeriodMs: 100,
+    });
+
+    expect(omittedResult.ok).toBe(false);
+
+    if (!omittedResult.ok) {
+      expect(omittedResult.kind).toBe("unattended-agent-question");
+      expect(omittedResult.message).toContain("unattended");
+    }
+
+    const rejectedResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Run unattended with callback.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      cancelGracePeriodMs: 100,
+      onAgentQuestion: async () =>
+        await Promise.resolve({
+          kind: "unattended-reject",
+          message: `Cannot prompt in CI with ${TOKEN_AUTH.token}`,
+        }),
+    });
+
+    expect(rejectedResult.ok).toBe(false);
+
+    if (!rejectedResult.ok) {
+      expect(rejectedResult.kind).toBe("unattended-agent-question");
+      expect(rejectedResult.message).toBe(
+        "Cannot prompt in CI with [REDACTED]"
+      );
+    }
+
+    const cancelledResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Cancel during question.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      cancelGracePeriodMs: 100,
+      onAgentQuestion: async () => await Promise.resolve({ kind: "cancel" }),
+    });
+
+    expect(cancelledResult.ok).toBe(false);
+
+    if (!cancelledResult.ok) {
+      expect(cancelledResult.kind).toBe("interrupted");
+    }
+  });
+
+  it("parses AGY_ERROR from stderr and prioritizes short_error/reason for excerpt", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-agy-err",
+          exitCode: 1,
+          stderr: `noise\nAGY_ERROR: ${JSON.stringify({
+            status: "RESOURCE_EXHAUSTED",
+            reason: "QUOTA_EXCEEDED",
+            short_error: `Quota hit for ${TOKEN_AUTH.token}`,
+          })}\n`,
+          rpcErrorOnPrompt: {
+            code: -32_000,
+            message: "Internal error",
+          },
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Run.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.agyError?.short_error).toBe("Quota hit for [REDACTED]");
+      expect(result.excerpt).toBe("Quota hit for [REDACTED]");
+      expect(result.message).toContain("AGY_ERROR");
+      expect(result.message).not.toContain(TOKEN_AUTH.token);
+    }
+  });
+
+  it("sends session/cancel and tears down stubborn process groups (including grandchildren) on cancellation", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-cancel-1",
+          hangOnPrompt: true,
+          ignoreCancelAndSignals: true,
+          spawnGrandchild: true,
+        },
+      ],
+    });
+
+    const controller = new AbortController();
+    const transport = createAgyTurnTransport();
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Hang forever.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      signal: controller.signal,
+      cancelGracePeriodMs: 80,
+      onSessionEstablished: () => {
+        setTimeout(() => {
+          controller.abort();
+        }, 40);
+      },
+    });
+
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+    }
+
+    const transcript = harness.readTranscript();
+
+    const cancelMsg = transcript.find(
+      (entry) =>
+        entry.kind === "wire" &&
+        entry.direction === "in" &&
+        entry.message.method === "session/cancel"
+    );
+
+    expect(cancelMsg).toBeDefined();
+
+    const invocation = transcript.find(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    if (
+      invocation?.kind === "invocation" &&
+      invocation.mode === "acp" &&
+      invocation.grandchildPid !== null
+    ) {
+      let alive = false;
+
+      try {
+        process.kill(invocation.grandchildPid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+
+      expect(alive).toBe(false);
+    }
+  });
+
+  it("classifies direct-signal quirk as interrupted even when agy replies end_turn", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-quirk-1",
+          hangOnPrompt: true,
+          directSignalQuirk: true,
+        },
+      ],
+    });
+
+    const controller = new AbortController();
+    const transport = createAgyTurnTransport();
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Wait.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      signal: controller.signal,
+      cancelGracePeriodMs: 100,
+      onSessionEstablished: () => {
+        setTimeout(() => {
+          controller.abort();
+        }, 40);
+      },
+    });
+
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+    }
+  });
+});
+
+const createFakeClock = () => {
+  let currentTime = 0;
+  let nextTimerId = 1;
+  const timers = new Map<number, { runAt: number; callback: () => void }>();
+
+  const clock: AgyTurnClock = {
+    now: () => currentTime,
+    scheduleTimeout: (callback, delayMs) => {
+      const id = nextTimerId;
+      nextTimerId += 1;
+      timers.set(id, { runAt: currentTime + delayMs, callback });
+
+      return () => {
+        timers.delete(id);
+      };
+    },
+  };
+
+  const advanceBy = (ms: number): void => {
+    const target = currentTime + ms;
+
+    while (true) {
+      let nextEntry: {
+        id: number;
+        runAt: number;
+        callback: () => void;
+      } | null = null;
+
+      for (const [id, entry] of timers) {
+        if (
+          entry.runAt <= target &&
+          (nextEntry === null || entry.runAt < nextEntry.runAt)
+        ) {
+          nextEntry = { id, ...entry };
+        }
+      }
+
+      if (nextEntry === null) {
+        break;
+      }
+
+      timers.delete(nextEntry.id);
+      currentTime = nextEntry.runAt;
+      nextEntry.callback();
+    }
+
+    currentTime = target;
+  };
+
+  return { clock, advanceBy };
+};
+
+const createMockAcpProcess = () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const errorListeners: ((error: Error) => void)[] = [];
+
+  const closeListeners: ((
+    code: number | null,
+    signal: NodeJS.Signals | null
+  ) => void)[] = [];
+
+  const sentMessages: WireMessage[] = [];
+  const receivedSignals: NodeJS.Signals[] = [];
+
+  let lineBuffer = "";
+  stdin.setEncoding("utf-8");
+  stdin.on("data", (chunk: string) => {
+    lineBuffer += chunk;
+    const lines = lineBuffer.split("\n");
+    lineBuffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (line.trim().length > 0) {
+        sentMessages.push(WireMessageSchema.parse(JSON.parse(line)));
+      }
+    }
+  });
+
+  const handle: AgyAcpProcessHandle = {
+    pid: 42_424,
+    stdin,
+    stdout,
+    stderr,
+    onError: (listener) => {
+      errorListeners.push(listener);
+    },
+    onClose: (listener) => {
+      closeListeners.push(listener);
+    },
+    killGroup: (signal) => {
+      receivedSignals.push(signal);
+    },
+    isGroupAlive: () => false,
+  };
+
+  const emitMessage = (payload: WireMessage): void => {
+    stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}\n`);
+  };
+
+  const emitClose = (code: number | null = 0): void => {
+    for (const listener of closeListeners) {
+      listener(code, null);
+    }
+  };
+
+  const emitError = (error: Error): void => {
+    for (const listener of errorListeners) {
+      listener(error);
+    }
+  };
+
+  return {
+    handle,
+    sentMessages,
+    receivedSignals,
+    emitMessage,
+    emitClose,
+    emitError,
+  };
+};
+
+describe("createAgyTurnTransport.promptTurn (private factory seams: fake clock & spawn errors)", () => {
+  it("pauses active-execution timeout across multi-minute human wait and expires at exact remaining budget", async () => {
+    const fakeClock = createFakeClock();
+    const mockProc = createMockAcpProcess();
+    const questionGate = Promise.withResolvers<undefined>();
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-clock-1" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        // Active work for 4s, then raise an Agent Question
+        fakeClock.advanceBy(4000);
+        mockProc.emitMessage({
+          id: "elicit-clock-1",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Hold for human",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Continue?",
+                  oneOf: [{ const: "yes", title: "Yes" }],
+                },
+              },
+            },
+          },
+        });
+      } else if (latest.id === "elicit-clock-1") {
+        // After answer, advance 5_999ms (still under 10s active budget), then +1ms to hit exact timeout
+        fakeClock.advanceBy(5999);
+        fakeClock.advanceBy(1);
+      } else if (latest.method === "session/cancel") {
+        mockProc.emitClose(0);
+      }
+    });
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+      clock: fakeClock.clock,
+    });
+
+    let questionStarted = false;
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Timed prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      onAgentQuestion: async () => {
+        questionStarted = true;
+        // Simulate 5 minutes of human thinking time while paused!
+        fakeClock.advanceBy(300_000);
+        await questionGate.promise;
+
+        return {
+          kind: "answer",
+          answers: [
+            {
+              status: "answered",
+              questionIndex: 1,
+              selectedValues: ["yes"],
+              otherText: null,
+            },
+          ],
+        };
+      },
+    });
+
+    await Bun.sleep(10);
+    expect(questionStarted).toBe(true);
+    // Must NOT have timed out during 300s of human wait!
+    expect(
+      mockProc.sentMessages.some((msg) => msg.method === "session/cancel")
+    ).toBe(false);
+
+    questionGate.resolve(undefined);
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("timeout");
+      expect(result.message).toContain("10s");
+      expect(result.activeExecutionMs).toBe(10_000);
+      expect(result.humanWaitMs).toBe(300_000);
+    }
+  });
+
+  it("returns redacted spawn-error when spawnAcpProcess throws synchronously or emits error", async () => {
+    const syncTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => {
+        throw new Error(`ENOENT for ${TOKEN_AUTH.token}`);
+      },
+    });
+
+    const syncResult = await syncTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Run",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(syncResult.ok).toBe(false);
+
+    if (!syncResult.ok) {
+      expect(syncResult.kind).toBe("spawn-error");
+      expect(syncResult.message).toContain("[REDACTED]");
+      expect(syncResult.message).not.toContain(TOKEN_AUTH.token);
+      expect(syncResult.excerpt).toBeNull();
+    }
+
+    const mockProc = createMockAcpProcess();
+
+    const asyncTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => {
+        queueMicrotask(() => {
+          mockProc.emitError(new Error(`EACCES ${TOKEN_AUTH.token}`));
+        });
+
+        return mockProc.handle;
+      },
+    });
+
+    const asyncResult = await asyncTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Run",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(asyncResult.ok).toBe(false);
+
+    if (!asyncResult.ok) {
+      expect(asyncResult.kind).toBe("spawn-error");
+      expect(asyncResult.message).toContain("[REDACTED]");
+      expect(asyncResult.message).not.toContain(TOKEN_AUTH.token);
+    }
+  });
+});
+
+describe("createAgyTurnTransport.summarizeTurn (isolated print-mode subprocess)", () => {
+  it("runs isolated --mode auto --disable-slash-commands summarization with built-in handoff prompt and redacts secrets", async () => {
+    const harness = useHarness({
+      printTurns: [
+        {
+          conversationId: "conv-iso-1",
+          status: "SUCCESS",
+          response: `  Summary with ${TOKEN_AUTH.token}  \n`,
+          stderr: `stderr note ${TOKEN_AUTH.token}\n`,
+        },
+      ],
+    });
+
+    const stderrChunks: string[] = [];
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.summarizeTurn({
+      conversationId: "conv-iso-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 120,
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onStderr: (stderr) => {
+        stderrChunks.push(stderr);
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("conv-iso-1");
+      expect(result.summary).toBe("Summary with [REDACTED]");
+      expect(result.stderr).toBe("stderr note [REDACTED]\n");
+      expect(result.durationSeconds).toBeNull();
+      expect(result.numTurns).toBeNull();
+    }
+
+    expect(stderrChunks).toEqual(["stderr note [REDACTED]\n"]);
+
+    const invocation = harness
+      .readTranscript()
+      .find((entry) => entry.kind === "invocation" && entry.mode === "print");
+
+    expect(invocation?.kind === "invocation" ? invocation.args : []).toEqual([
+      "--input-format",
+      "text",
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--model",
+      "gemini-4-hydrogen-low",
+      "--print-timeout",
+      "120s",
+      "--mode",
+      "auto",
+      "--conversation",
+      "conv-iso-1",
+    ]);
+
+    expect(
+      invocation?.kind === "invocation" && invocation.mode === "print"
+        ? invocation.stdin
+        : ""
+    ).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
+  });
+
+  it("classifies denied_actions as permission-denied and uses parsed response (not raw JSON) for excerpt", async () => {
+    const harness = useHarness({
+      printTurns: [
+        {
+          conversationId: "conv-denied-1",
+          status: "SUCCESS",
+          response: `Blocked while summarizing ${TOKEN_AUTH.token}`,
+          deniedActions: [
+            {
+              action: "run_shell_command",
+              display_name: `git status ${TOKEN_AUTH.token}`,
+            },
+          ],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.summarizeTurn({
+      conversationId: "conv-denied-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.message).toContain('permissions: "auto"');
+      expect(result.deniedActions).toEqual([
+        {
+          action: "run_shell_command",
+          display_name: "git status [REDACTED]",
+        },
+      ]);
+      expect(result.excerpt).toBe("Blocked while summarizing [REDACTED]");
+      expect(result.stdout).toContain('"conversation_id":"conv-denied-1"');
+      expect(result.activeExecutionMs).toBe(0);
+      expect(result.humanWaitMs).toBe(0);
+    }
+  });
+
+  it("classifies blank summarization response as empty-response", async () => {
+    const harness = useHarness({
+      printTurns: [
+        {
+          conversationId: "conv-empty-1",
+          status: "SUCCESS",
+          response: "   \n\t  ",
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.summarizeTurn({
+      conversationId: "conv-empty-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("empty-response");
+      expect(result.message).toContain("empty response");
+      expect(result.activeExecutionMs).toBe(0);
+      expect(result.humanWaitMs).toBe(0);
+    }
+  });
+
+  it("parses AGY_ERROR stderr during failed summarization and sets excerpt from short_error", async () => {
+    const harness = useHarness({
+      printTurns: [
+        {
+          exitCode: 1,
+          conversationId: "conv-err-1",
+          status: "ERROR",
+          stderr: `AGY_ERROR: ${JSON.stringify({
+            status: "INTERNAL",
+            reason: "BACKEND_ERROR",
+            short_error: `Model failed for ${TOKEN_AUTH.token}`,
+          })}\n`,
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.summarizeTurn({
+      conversationId: "conv-err-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.agyError?.short_error).toBe("Model failed for [REDACTED]");
+      expect(result.excerpt).toBe("Model failed for [REDACTED]");
+      expect(result.activeExecutionMs).toBe(0);
+      expect(result.humanWaitMs).toBe(0);
+    }
+  });
+});
+
+describe("createAgyTurnTransport.summarizeTurn (private factory seam: runPrintProcess)", () => {
+  it("returns durationSeconds and numTurns when present and null when omitted by agy -p JSON", async () => {
+    const withMetricsTransport = createAgyTurnTransport({
+      runPrintProcess: async () =>
+        await Promise.resolve({
+          interrupted: false,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "conv-metrics",
+            status: "SUCCESS",
+            response: "Detailed handoff.",
+            duration_seconds: 4.5,
+            num_turns: 2,
+          }),
+          stderr: "",
+        }),
+    });
+
+    const withMetricsResult = await withMetricsTransport.summarizeTurn({
+      conversationId: "conv-metrics",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(withMetricsResult).toEqual({
+      ok: true,
+      conversationId: "conv-metrics",
+      summary: "Detailed handoff.",
+      stderr: "",
+      durationSeconds: 4.5,
+      numTurns: 2,
+    });
+
+    const transport = createAgyTurnTransport({
+      runPrintProcess: async () =>
+        await Promise.resolve({
+          interrupted: false,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "conv-minimal",
+            status: "SUCCESS",
+            response: "Concise handoff.",
+          }),
+          stderr: "",
+        }),
+    });
+
+    const result = await transport.summarizeTurn({
+      conversationId: "conv-minimal",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      conversationId: "conv-minimal",
+      summary: "Concise handoff.",
+      stderr: "",
+      durationSeconds: null,
+      numTurns: null,
+    });
+  });
+
+  it("preserves parsed agyError on empty-response and falls back from blank short_error to reason", async () => {
+    const transport = createAgyTurnTransport({
+      runPrintProcess: async () =>
+        await Promise.resolve({
+          interrupted: false,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            conversation_id: "conv-empty-err",
+            status: "SUCCESS",
+            response: "   ",
+          }),
+          stderr: `AGY_ERROR: ${JSON.stringify({
+            short_error: "   ",
+            reason: "EMPTY_MODEL_OUTPUT",
+          })}\n`,
+        }),
+    });
+
+    const result = await transport.summarizeTurn({
+      conversationId: "conv-empty-err",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("empty-response");
+      expect(result.agyError?.reason).toBe("EMPTY_MODEL_OUTPUT");
+      expect(result.excerpt).toBe("EMPTY_MODEL_OUTPUT");
+    }
+  });
+
+  it("classifies spawn errors, malformed JSON, and interrupted print runs", async () => {
+    const spawnTransport = createAgyTurnTransport({
+      runPrintProcess: async () =>
+        await Promise.reject(new Error(`spawn ENOENT ${TOKEN_AUTH.token}`)),
+    });
+
+    const spawnResult = await spawnTransport.summarizeTurn({
+      conversationId: "conv-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(spawnResult.ok).toBe(false);
+
+    if (!spawnResult.ok) {
+      expect(spawnResult.kind).toBe("spawn-error");
+      expect(spawnResult.message).toContain("[REDACTED]");
+      expect(spawnResult.excerpt).toBeNull();
+    }
+
+    const malformedTransport = createAgyTurnTransport({
+      runPrintProcess: async () =>
+        await Promise.resolve({
+          interrupted: false,
+          exitCode: 0,
+          stdout: "not json at all",
+          stderr: "",
+        }),
+    });
+
+    const malformedResult = await malformedTransport.summarizeTurn({
+      conversationId: "conv-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(malformedResult.ok).toBe(false);
+
+    if (!malformedResult.ok) {
+      expect(malformedResult.kind).toBe("malformed-json");
+      expect(malformedResult.excerpt).toBe("not json at all");
+    }
+
+    const interruptedTransport = createAgyTurnTransport({
+      runPrintProcess: async () =>
+        await Promise.resolve({
+          interrupted: true,
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+        }),
+    });
+
+    const interruptedResult = await interruptedTransport.summarizeTurn({
+      conversationId: "conv-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 60,
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(interruptedResult.ok).toBe(false);
+
+    if (!interruptedResult.ok) {
+      expect(interruptedResult.kind).toBe("interrupted");
+      expect(interruptedResult.activeExecutionMs).toBe(0);
+      expect(interruptedResult.humanWaitMs).toBe(0);
+    }
+  });
+});
+
+describe("formatDeniedActionsSummary", () => {
+  it("formats and deduplicates denied actions consistently", () => {
+    expect(formatDeniedActionsSummary([])).toBe("");
+    expect(
+      formatDeniedActionsSummary([
+        { action: "run_shell_command", display_name: "git status" },
+        { action: "run_shell_command", display_name: "git status" },
+        { action: "write_file" },
+        { display_name: "Delete temp" },
+      ])
+    ).toBe("run_shell_command (git status) ×2, write_file, Delete temp");
+  });
+});
+
+describe("createFakeAgyTurnTransport", () => {
+  it("delegates stubbed methods, records calls, and throws loudly on unstubbed methods", async () => {
+    const fake = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-fake-1",
+          response: "stubbed reply",
+          stderr: "",
+          activeExecutionMs: 25,
+          humanWaitMs: 0,
+        }),
+    });
+
+    const promptResult = await fake.transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Hello",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(promptResult.ok).toBe(true);
+    expect(fake.promptCalls).toHaveLength(1);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]?.method).toBe("promptTurn");
+
+    let summarizeError: string | null = null;
+
+    try {
+      await fake.transport.summarizeTurn({
+        conversationId: "conv-fake-1",
+        model: "gemini-4-hydrogen-low",
+        timeoutSeconds: 30,
+        cwd: "/workspace/repo",
+        auth: TOKEN_AUTH,
+      });
+    } catch (error) {
+      summarizeError = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(summarizeError).toContain("summarizeTurn was called without a stub");
+
+    const emptyFake = createFakeAgyTurnTransport();
+    let promptError: string | null = null;
+
+    try {
+      await emptyFake.transport.promptTurn({
+        model: "gemini-4-hydrogen-low",
+        permissions: "auto",
+        timeoutSeconds: 30,
+        promptText: "Hello",
+        cwd: "/workspace/repo",
+        auth: TOKEN_AUTH,
+      });
+    } catch (error) {
+      promptError = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(promptError).toContain("promptTurn was called without a stub");
+  });
+});
