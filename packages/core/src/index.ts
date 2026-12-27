@@ -850,3 +850,53 @@ export type {
   StarterConfigScaffoldPrompt,
   StarterConfigSelectOption,
 } from "./starter-config/scaffold.ts";
+
+export { createRunProgressView } from "./run-progress-view.ts";
+
+export type {
+  CreateRunProgressViewOptions,
+  RenderAgentQuestionAskedInput,
+  RenderAgentQuestionTarget,
+  RenderCommandAttemptFinishedInput,
+  RenderCommandAttemptStartedInput,
+  RenderOutcomeHandlerFinishedInput,
+  RenderOutcomeHandlerStartedInput,
+  RenderPromptSummarizationStartedInput,
+  RenderPromptSummarizationSummary,
+  RenderStepFinishedInput,
+  RenderStepStartedInput,
+  RunCompletionFooterMeta,
+  RunProgressMode,
+  RunProgressSpinner,
+  RunProgressSpinnerFactory,
+  RunProgressView,
+  RunStartHeader,
+} from "./run-progress-view.ts";
+
+export {
+  createNoopRunLifecycleObserver,
+  createRunLifecycleSession,
+} from "./run-lifecycle.ts";
+
+export type {
+  AskAgentQuestionInput,
+  BeginRunLifecycleInput,
+  CompleteRunLifecycleResult,
+  CreateRunLifecycleSessionOptions,
+  FinishCommandAttemptInput,
+  FinishCommandStepInput,
+  FinishOutcomeHandlerInput,
+  FinishPromptStepInput,
+  ResolveAgentQuestionInput,
+  RunAgentQuestionResolvedItem,
+  RunAgentQuestionSkippedItem,
+  RunAgentQuestionUnansweredItem,
+  RunLifecycle,
+  RunLifecycleObserver,
+  RunLifecycleSession,
+  StartCommandAttemptInput,
+  StartCommandStepInput,
+  StartOutcomeHandlerInput,
+  StartPromptStepInput,
+  StartPromptSummarizationInput,
+} from "./run-lifecycle.ts";
