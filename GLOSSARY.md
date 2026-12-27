@@ -22,6 +22,8 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 **Outcome Handler**: A configured control-flow response on a command **Step** that defines what runs next after the command succeeds or fails. _Avoid_: Sub-step, hook, callback
 
+**Agent Question**: A structured interactive question raised mid-turn by an agent during a prompt **Step** or prompt **Outcome Handler**, pausing the turn until it is answered, skipped, or cancelled. _Avoid_: Elicitation, clarification, interactive prompt, interrupt
+
 **Run**: A single execution of a **Pipeline** against a GitHub issue, including its ordered **Step** executions and **Outcome Handlers**. _Avoid_: Execution, session, trace
 
 **Flow**: A single execution of `hopper flow` that orchestrates sequential **Runs** across eligible open GitHub issues matched by the **Flow Filter**. _Avoid_: Batch, queue run, flow run
