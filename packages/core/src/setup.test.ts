@@ -11,16 +11,18 @@ import {
 import os from "node:os";
 import path from "node:path";
 
+import { createAgyReadiness, parseAgyModelsOutput } from "./agy-readiness.ts";
+import type { AgyAuthStatus, AgyReadiness } from "./agy-readiness.ts";
 import {
   readCredentialsStore,
   saveGitHubToken,
   writeCredentialsStore,
 } from "./credentials-store.ts";
-import type { AgyProcessRunner } from "./external-cli.ts";
 import type { GhProcessRunner, GitHubFetch } from "./github-validation.ts";
 import { HopperConfigSchema } from "./hopper-config-schema.ts";
 import { executeSetup, parseSetupMode } from "./setup.ts";
 import type { SetupPrompt } from "./setup.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 
 const tempDirs: string[] = [];
 
@@ -43,47 +45,52 @@ const AGY_MODELS_TWO_ENTRIES = [
   "gemini-3-flash\tGemini 3 Flash",
 ].join("\n");
 
-const createAgySetupRunner = (options?: {
-  authExitCode?: number;
-  authStdout?: string;
-  authStderr?: string;
-  modelsExitCode?: number;
-  modelsStdout?: string;
-  modelsStderr?: string;
-}) => {
-  const calls: string[][] = [];
+const parseFixtureModels = (stdout: string) => {
+  const parsed = parseAgyModelsOutput(stdout);
 
-  const runner: AgyProcessRunner = async (args) => {
-    calls.push([...args]);
+  if (!parsed.ok) {
+    throw new Error(`Invalid test models fixture: ${parsed.reason}`);
+  }
 
-    if (args[1] === "models") {
-      return await Promise.resolve({
-        exitCode: options?.modelsExitCode ?? 0,
-        stdout: options?.modelsStdout ?? AGY_MODELS_TWO_ENTRIES,
-        stderr: options?.modelsStderr ?? "",
-      });
-    }
-
-    return await Promise.resolve({
-      exitCode: options?.authExitCode ?? 0,
-      stdout:
-        options?.authStdout ??
-        "Signed in as grace@example.com (Google OAuth).\n",
-      stderr: options?.authStderr ?? "",
-    });
+  return {
+    ok: true as const,
+    models: parsed.models,
+    slugs: parsed.slugs,
   };
-
-  return { runner, calls };
 };
+
+const createReadyAgyReadiness = (options?: {
+  auth?: AgyAuthStatus;
+  modelsStdout?: string;
+  modelsFailureMessage?: string;
+}) =>
+  createFakeAgyReadiness({
+    detectCli: { status: "installed", path: "/usr/local/bin/agy" },
+    checkAuth: options?.auth ?? {
+      status: "authenticated",
+      detail: "Signed in as grace@example.com (Google OAuth).",
+    },
+    fetchModels:
+      options?.modelsFailureMessage === undefined
+        ? parseFixtureModels(options?.modelsStdout ?? AGY_MODELS_TWO_ENTRIES)
+        : {
+            ok: false,
+            interrupted: false,
+            failure: {
+              kind: "models-error",
+              message: options.modelsFailureMessage,
+            },
+          },
+  });
 
 const runInteractiveStep4Setup = async (options: {
   cwd: string;
   credentialsFilePath: string;
   prompt: SetupPrompt;
-  runAgyProcess?: AgyProcessRunner;
+  agyReadiness?: AgyReadiness;
 }) => {
   const out = createOutputCapture();
-  const agy = createAgySetupRunner();
+  const agy = createReadyAgyReadiness();
 
   const result = await executeSetup(
     {},
@@ -94,14 +101,14 @@ const runInteractiveStep4Setup = async (options: {
       stdinIsTTY: true,
       which: (cmd) => `/usr/local/bin/${cmd}`,
       runGhProcess: createGhAuthRunner("grace", true),
-      runAgyProcess: options.runAgyProcess ?? agy.runner,
+      agyReadiness: options.agyReadiness ?? agy.readiness,
       prompt: options.prompt,
       stdout: out.stdout,
       stderr: out.stderr,
     }
   );
 
-  return { result, out, agyCalls: agy.calls };
+  return { result, out, agy };
 };
 
 const fileExists = async (filePath: string): Promise<boolean> => {
@@ -149,10 +156,11 @@ const createValidGitHubFetch =
     return await Promise.resolve(new Response("Not Found", { status: 404 }));
   };
 
-const createAgyAuthRunner =
-  (exitCode: number, stdout = "", stderr = ""): AgyProcessRunner =>
-  async () =>
-    await Promise.resolve({ exitCode, stdout, stderr });
+const createAgyAuthReadiness = (auth: AgyAuthStatus): AgyReadiness =>
+  createFakeAgyReadiness({
+    detectCli: { status: "installed", path: "/usr/local/bin/agy" },
+    checkAuth: auth,
+  }).readiness;
 
 const createGhAuthRunner =
   (login: string | null, authenticated = true): GhProcessRunner =>
@@ -322,6 +330,7 @@ describe("hopper setup --reset", () => {
 
     const out = createOutputCapture();
     let invokedProcess = false;
+    const fakeAgy = createFakeAgyReadiness();
 
     const result = await executeSetup(
       { reset: true },
@@ -334,16 +343,13 @@ describe("hopper setup --reset", () => {
 
           return await Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
         },
-        runAgyProcess: async () => {
-          invokedProcess = true;
-
-          return await Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
-        },
+        agyReadiness: fakeAgy.readiness,
       }
     );
 
     expect(result.exitCode).toBe(0);
     expect(invokedProcess).toBe(false);
+    expect(fakeAgy.calls).toEqual([]);
     expect(out.stdoutLines.join("\n")).toContain("Cleared stored GitHub token");
     expect(await fileExists(credsPath)).toBe(false);
   });
@@ -558,10 +564,10 @@ describe("hopper setup --status", () => {
         credentialsFilePath: credsPath,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         fetch: createValidGitHubFetch("grace", "public_repo"),
-        runAgyProcess: createAgyAuthRunner(
-          0,
-          "Signed in as grace@example.com (Google OAuth).\n"
-        ),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com (Google OAuth).",
+        }),
         stdout: out.stdout,
         stderr: out.stderr,
       }
@@ -598,7 +604,10 @@ describe("hopper setup --status", () => {
         credentialsFilePath: credsPath,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         fetch: createValidGitHubFetch("ci-bot", "repo"),
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as bot@example.com\n"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as bot@example.com",
+        }),
         stdout: out.stdout,
         stderr: out.stderr,
       }
@@ -626,10 +635,13 @@ describe("hopper setup --status", () => {
         platform: "darwin",
         credentialsFilePath: credsPath,
         which: (cmd) => (cmd === "gh" ? "/opt/homebrew/bin/gh" : null),
-        fileExists: async (candidate) =>
-          await Promise.resolve(
-            candidate === path.join("/Users/grace", ".local", "bin", "agy")
-          ),
+        agyReadiness: createAgyReadiness({
+          which: () => null,
+          fileExists: async (candidate) =>
+            await Promise.resolve(
+              candidate === path.join("/Users/grace", ".local", "bin", "agy")
+            ),
+        }),
         runGhProcess: createGhAuthRunner("grace", true),
         stdout: out.stdout,
         stderr: out.stderr,
@@ -657,7 +669,10 @@ describe("hopper setup --status", () => {
         env: {},
         credentialsFilePath: credsPath,
         which: (cmd) => `/usr/local/bin/${cmd}`,
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         stdout: out.stdout,
         stderr: out.stderr,
       }
@@ -705,10 +720,10 @@ describe("hopper setup (interactive)", () => {
         stdinIsTTY: true,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         runGhProcess: createGhAuthRunner("grace", true),
-        runAgyProcess: createAgyAuthRunner(
-          0,
-          "Signed in as grace@example.com (Google OAuth).\n"
-        ),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com (Google OAuth).",
+        }),
         prompt,
         stdout: out.stdout,
         stderr: out.stderr,
@@ -746,7 +761,10 @@ describe("hopper setup (interactive)", () => {
         which: (cmd) => `/usr/local/bin/${cmd}`,
         fetch: createValidGitHubFetch("grace", "repo"),
         runGhProcess: createGhAuthRunner("gh-grace", true),
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         prompt,
         stdout: out.stdout,
         stderr: out.stderr,
@@ -810,7 +828,10 @@ describe("hopper setup (interactive)", () => {
         which: (cmd) => `/usr/local/bin/${cmd}`,
         fetch: fetchMock,
         runGhProcess: createGhAuthRunner(null, false),
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         prompt,
         stdout: out.stdout,
         stderr: out.stderr,
@@ -843,6 +864,10 @@ describe("hopper setup (interactive)", () => {
         credentialsFilePath: credsPath,
         stdinIsTTY: true,
         which: (cmd) => `/usr/local/bin/${cmd}`,
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         prompt: declinePrompt.prompt,
         stdout: declineOut.stdout,
         stderr: declineOut.stderr,
@@ -869,7 +894,10 @@ describe("hopper setup (interactive)", () => {
         stdinIsTTY: true,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         runGhProcess: createGhAuthRunner("grace", true),
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         prompt: confirmPrompt.prompt,
         stdout: confirmOut.stdout,
         stderr: confirmOut.stderr,
@@ -912,7 +940,10 @@ describe("hopper setup (interactive)", () => {
 
           return await Promise.resolve(0);
         },
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         prompt,
         stdout: out.stdout,
         stderr: out.stderr,
@@ -954,20 +985,19 @@ describe("hopper setup (interactive)", () => {
         stdinIsTTY: true,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         runGhProcess: createGhAuthRunner("grace", true),
-        runAgyProcess: async () =>
-          await Promise.resolve(
+        agyReadiness: createFakeAgyReadiness({
+          detectCli: { status: "installed", path: "/usr/local/bin/agy" },
+          checkAuth: () =>
             agySignedIn
               ? {
-                  exitCode: 0,
-                  stdout: "Signed in as grace@example.com (Google OAuth).\n",
-                  stderr: "",
+                  status: "authenticated",
+                  detail: "Signed in as grace@example.com (Google OAuth).",
                 }
               : {
-                  exitCode: 1,
-                  stdout: "",
-                  stderr: "Error: not signed in\n",
-                }
-          ),
+                  status: "unauthenticated",
+                  detail: "Error: not signed in",
+                },
+        }).readiness,
         runInteractiveProcess: async (args) => {
           spawnedArgs.push(args);
           agySignedIn = true;
@@ -1005,10 +1035,13 @@ describe("hopper setup (interactive)", () => {
         credentialsFilePath: credsPath,
         stdinIsTTY: true,
         which: () => null,
-        fileExists: async (candidate) =>
-          await Promise.resolve(
-            candidate === path.join("/Users/grace", ".local", "bin", "agy")
-          ),
+        agyReadiness: createAgyReadiness({
+          which: () => null,
+          fileExists: async (candidate) =>
+            await Promise.resolve(
+              candidate === path.join("/Users/grace", ".local", "bin", "agy")
+            ),
+        }),
         fetch: createValidGitHubFetch("grace", "repo"),
         prompt,
         stdout: out.stdout,
@@ -1061,7 +1094,10 @@ describe("hopper setup (interactive)", () => {
         which: (cmd) => `/usr/local/bin/${cmd}`,
         fetch: createValidGitHubFetch("grace", "repo"),
         runGhProcess: createGhAuthRunner(null, false),
-        runAgyProcess: createAgyAuthRunner(1, "", "Error: not signed in"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "unauthenticated",
+          detail: "Error: not signed in",
+        }),
         prompt,
         stdout: out.stdout,
         stderr: out.stderr,
@@ -1103,7 +1139,10 @@ describe("hopper setup (interactive)", () => {
             )
           ),
         runGhProcess: createGhAuthRunner("grace", true),
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         prompt,
         spinner: () => ({
           start: () => {
@@ -1161,7 +1200,10 @@ describe("hopper setup (interactive)", () => {
         stdinIsTTY: true,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         runGhProcess: createGhAuthRunner("grace", true),
-        runAgyProcess: createAgyAuthRunner(1, "", "Error: not signed in"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "unauthenticated",
+          detail: "Error: not signed in",
+        }),
         runInteractiveProcess: async () => await Promise.resolve(130),
         prompt,
         stdout: out.stdout,
@@ -1199,7 +1241,7 @@ describe("hopper setup (interactive)", () => {
       confirm: [true],
     });
 
-    const { result, out, agyCalls } = await runInteractiveStep4Setup({
+    const { result, out, agy } = await runInteractiveStep4Setup({
       cwd: repoDir,
       credentialsFilePath: credsPath,
       prompt,
@@ -1214,9 +1256,10 @@ describe("hopper setup (interactive)", () => {
       "Select Primary model",
       "Select Summarizer model (used by implement-and-ship-isolated)",
     ]);
-    expect(agyCalls).toEqual([
-      ["agy", "login", "--status"],
-      ["agy", "models"],
+    expect(agy.calls.map((call) => call.method)).toEqual([
+      "detectCli",
+      "checkAuth",
+      "fetchModels",
     ]);
 
     const configPath = path.join(repoDir, "hopper.json");
@@ -1282,7 +1325,7 @@ describe("hopper setup (interactive)", () => {
       confirm: [false],
     });
 
-    const { result, out, agyCalls } = await runInteractiveStep4Setup({
+    const { result, out, agy } = await runInteractiveStep4Setup({
       cwd: repoDir,
       credentialsFilePath: credsPath,
       prompt,
@@ -1290,7 +1333,10 @@ describe("hopper setup (interactive)", () => {
 
     expect(result.exitCode).toBe(0);
     expect(confirmCalls).toHaveLength(1);
-    expect(agyCalls).toEqual([["agy", "login", "--status"]]);
+    expect(agy.calls.map((call) => call.method)).toEqual([
+      "detectCli",
+      "checkAuth",
+    ]);
     expect(await fileExists(path.join(repoDir, "hopper.json"))).toBe(false);
     expect(out.stdoutLines.join("\n")).toContain("Starter Config: skipped");
   });
@@ -1356,7 +1402,10 @@ describe("hopper setup (interactive)", () => {
       cwd: repoDir,
       credentialsFilePath: credsPath,
       prompt,
-      runAgyProcess: createAgyAuthRunner(1, "", "Error: not signed in"),
+      agyReadiness: createAgyAuthReadiness({
+        status: "unauthenticated",
+        detail: "Error: not signed in",
+      }),
     });
 
     expect(result.exitCode).toBe(1);
@@ -1440,9 +1489,9 @@ describe("hopper setup (interactive)", () => {
     const repoDir = await makeTempGitRepo();
     const credsPath = path.join(repoDir, "credentials.json");
 
-    const agy = createAgySetupRunner({
-      modelsExitCode: 1,
-      modelsStderr: "agy models failed",
+    const agy = createReadyAgyReadiness({
+      modelsFailureMessage:
+        "`agy models` failed with exit code 1: agy models failed",
     });
 
     const { prompt } = createMockPrompt({
@@ -1454,12 +1503,56 @@ describe("hopper setup (interactive)", () => {
       cwd: repoDir,
       credentialsFilePath: credsPath,
       prompt,
-      runAgyProcess: agy.runner,
+      agyReadiness: agy.readiness,
     });
 
     expect(result.exitCode).toBe(1);
     expect(out.stderrLines.join("\n")).toContain("agy models");
     expect(out.stdoutLines.join("\n")).toContain("Starter Config: failed");
+  });
+
+  it("forwards cancellation signal into agyReadiness.checkAuth and aborts cleanly with exit 130", async () => {
+    const dir = await makeTempDir();
+    const credsPath = path.join(dir, "credentials.json");
+    const out = createOutputCapture();
+    const controller = new AbortController();
+
+    const { prompt } = createMockPrompt({
+      select: ["use-gh"],
+    });
+
+    const agy = createFakeAgyReadiness({
+      detectCli: { status: "installed", path: "/usr/local/bin/agy" },
+      checkAuth: (options) => {
+        expect(options.signal).toBe(controller.signal);
+        controller.abort();
+
+        return { status: "interrupted" };
+      },
+    });
+
+    const result = await executeSetup(
+      {},
+      {
+        cwd: dir,
+        env: {},
+        credentialsFilePath: credsPath,
+        stdinIsTTY: true,
+        which: (cmd) => `/usr/local/bin/${cmd}`,
+        runGhProcess: createGhAuthRunner("grace", true),
+        agyReadiness: agy.readiness,
+        signal: controller.signal,
+        prompt,
+        stdout: out.stdout,
+        stderr: out.stderr,
+      }
+    );
+
+    expect(result.exitCode).toBe(130);
+    expect(agy.checkAuthCalls).toHaveLength(1);
+    expect(agy.checkAuthCalls[0]?.signal).toBe(controller.signal);
+    expect(out.stdoutLines.join("\n")).toContain("Setup cancelled.");
+    expect(out.stdoutLines.join("\n")).not.toContain("Setup summary:");
   });
 
   it("prints Setup cancelled. and exits 130 on Ctrl+C during Step 4 confirmation or model selection", async () => {
@@ -1529,7 +1622,10 @@ describe("hopper setup (interactive)", () => {
         credentialsFilePath: credsPath,
         which: (cmd) => `/usr/local/bin/${cmd}`,
         runGhProcess: createGhAuthRunner("grace", true),
-        runAgyProcess: createAgyAuthRunner(0, "Signed in as grace@example.com"),
+        agyReadiness: createAgyAuthReadiness({
+          status: "authenticated",
+          detail: "Signed in as grace@example.com",
+        }),
         findGitRoot: trackedFindGitRoot,
         stdout: statusOut.stdout,
         stderr: statusOut.stderr,

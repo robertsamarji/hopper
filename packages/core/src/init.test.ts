@@ -3,16 +3,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { parseAgyModelsOutput } from "./agy-readiness.ts";
 import { initCommand } from "./commands/init.ts";
-import type {
-  AgyAuthStatus,
-  AgyCliStatus,
-  AgyProcessResult,
-  AgyProcessRunner,
-} from "./external-cli.ts";
 import { HopperConfigSchema } from "./hopper-config-schema.ts";
 import { executeInit } from "./init.ts";
 import type { InitPrompt } from "./init.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 
 const tempDirs: string[] = [];
 
@@ -53,24 +49,25 @@ const TWO_MODELS_OUTPUT = [
   "gemini-helium-low\tGemini Helium (Low)",
 ].join("\n");
 
-const createReadyAgySeams = (modelsStdout: string = TWO_MODELS_OUTPUT) => ({
-  detectAgy: async (): Promise<AgyCliStatus> =>
-    await Promise.resolve({
-      status: "installed",
-      path: "/usr/local/bin/agy",
-    }),
-  checkAuth: async (): Promise<AgyAuthStatus> =>
-    await Promise.resolve({
-      status: "authenticated",
-      detail: "Signed in",
-    }),
-  runAgyProcess: (async (): Promise<AgyProcessResult> =>
-    await Promise.resolve({
-      exitCode: 0,
-      stdout: modelsStdout,
-      stderr: "",
-    })) satisfies AgyProcessRunner,
-});
+const createReadyAgyReadiness = (modelsStdout: string = TWO_MODELS_OUTPUT) => {
+  const parsed = parseAgyModelsOutput(modelsStdout);
+
+  if (!parsed.ok) {
+    throw new Error(`Invalid test models fixture: ${parsed.reason}`);
+  }
+
+  const fake = createFakeAgyReadiness({
+    discoverModels: {
+      ok: true,
+      models: parsed.models,
+      slugs: parsed.slugs,
+    },
+  });
+
+  return {
+    agyReadiness: fake.readiness,
+  };
+};
 
 const createCancelledPromptError = (): Error => {
   const error = new Error("Prompt cancelled");
@@ -91,7 +88,7 @@ afterEach(async () => {
 describe("executeInit positional arguments and non-TTY contracts", () => {
   it("rejects unexpected positional arguments fast with exit 1 and a clear usage message", async () => {
     const output = createOutputCapture();
-    let detectAgyCalled = false;
+    const fakeAgy = createFakeAgyReadiness();
 
     const result = await executeInit(
       ["./some-dir"],
@@ -100,19 +97,12 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
         stdinIsTTY: false,
         stdout: output.stdout,
         stderr: output.stderr,
-        detectAgy: async () => {
-          detectAgyCalled = true;
-
-          return await Promise.resolve({
-            status: "installed",
-            path: "/usr/local/bin/agy",
-          });
-        },
+        agyReadiness: fakeAgy.readiness,
       }
     );
 
     expect(result.exitCode).toBe(1);
-    expect(detectAgyCalled).toBe(false);
+    expect(fakeAgy.calls).toEqual([]);
     expect(output.stderrText()).toContain("./some-dir");
     expect(output.stderrText()).toContain("hopper init");
     expect(output.stderrText()).toContain("[--default-pipeline <name>]");
@@ -130,7 +120,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
         stdinIsTTY: false,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -151,7 +141,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
         stdinIsTTY: false,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -184,7 +174,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
         },
         stdout: ttyYesOutput.stdout,
         stderr: ttyYesOutput.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -299,7 +289,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
         stdinIsTTY: false,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -347,7 +337,7 @@ describe("executeInit outside-git warning and confirmation", () => {
         prompt,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -391,7 +381,7 @@ describe("executeInit outside-git warning and confirmation", () => {
         prompt,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -442,7 +432,7 @@ describe("executeInit outside-git warning and confirmation", () => {
         prompt,
         stdout: dryRunOutput.stdout,
         stderr: dryRunOutput.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -468,7 +458,7 @@ describe("executeInit outside-git warning and confirmation", () => {
         prompt,
         stdout: yesOutput.stdout,
         stderr: yesOutput.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -501,7 +491,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         stdinIsTTY: false,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -523,7 +513,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         stdinIsTTY: false,
         stdout: forceOutput.stdout,
         stderr: forceOutput.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -570,7 +560,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         prompt,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -595,7 +585,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         prompt,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -613,7 +603,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         signal: abortController.signal,
         stdout: output.stdout,
         stderr: output.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -663,7 +653,7 @@ describe("executeInit flag pass-through and cancellation", () => {
             stdinIsTTY: false,
             stdout: output.stdout,
             stderr: output.stderr,
-            ...createReadyAgySeams(),
+            ...createReadyAgyReadiness(),
           }
         );
 
@@ -683,7 +673,7 @@ describe("executeInit flag pass-through and cancellation", () => {
     await writeFile(path.join(nonGitDir, "hopper.json"), '{"old":true}\n');
     const output = createOutputCapture();
     let findGitRootCalled = false;
-    let detectAgyCalled = false;
+    const fakeAgy = createFakeAgyReadiness();
 
     const result = await executeInit(
       [],
@@ -698,20 +688,13 @@ describe("executeInit flag pass-through and cancellation", () => {
 
           return await Promise.resolve(null);
         },
-        detectAgy: async () => {
-          detectAgyCalled = true;
-
-          return await Promise.resolve({
-            status: "installed",
-            path: "/usr/local/bin/agy",
-          });
-        },
+        agyReadiness: fakeAgy.readiness,
       }
     );
 
     expect(result.exitCode).toBe(1);
     expect(findGitRootCalled).toBe(false);
-    expect(detectAgyCalled).toBe(false);
+    expect(fakeAgy.calls).toEqual([]);
     expect(output.stdoutLines).toEqual([]);
     expect(output.stderrText()).toContain("invalid");
     expect(output.stderrText()).toContain("isolated");
@@ -741,7 +724,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         },
         stdout: partialOutput.stdout,
         stderr: partialOutput.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
@@ -781,7 +764,7 @@ describe("executeInit flag pass-through and cancellation", () => {
         },
         stdout: fullOutput.stdout,
         stderr: fullOutput.stderr,
-        ...createReadyAgySeams(),
+        ...createReadyAgyReadiness(),
       }
     );
 
