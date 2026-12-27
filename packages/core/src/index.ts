@@ -881,3 +881,34 @@ export type {
   StartPromptStepInput,
   StartPromptSummarizationInput,
 } from "./run-lifecycle.ts";
+
+export { createRunHost } from "./run-host.ts";
+
+export type {
+  RunConfirmPrompt,
+  RunHost,
+  RunHostAgy,
+  RunHostClock,
+  RunHostGitHub,
+  RunHostOverrides,
+  RunHostShell,
+  RunHostSignals,
+  RunHostStore,
+  RunHostTty,
+  RunHostTtyOverrides,
+} from "./run-host.ts";
+
+export {
+  createRunExitCodeHandoff,
+  createRunSignalScope,
+  runInteractiveConfirmationGate,
+} from "./run-orchestration.ts";
+
+export type {
+  CreateRunExitCodeHandoffOptions,
+  RunExitCodeHandoff,
+  RunInteractiveConfirmationGateOptions,
+  RunInteractiveConfirmationGateOutcome,
+  RunSignalScope,
+  RunSignalScopeOptions,
+} from "./run-orchestration.ts";

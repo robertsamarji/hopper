@@ -7,10 +7,13 @@ import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
 import {
   createRunExecutionSession,
+  createRunExitCodeHandoff,
+  createRunSignalScope,
   isPromptCancelledError,
   normalizeSpinnerFactory,
   resolveInterruptedExitCode,
   runAgyReadinessCheck,
+  runInteractiveConfirmationGate,
   runProjectPreflight,
   withTtySpinner,
 } from "./run-orchestration.ts";
@@ -20,7 +23,14 @@ import type {
 } from "./run-progress-view.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
+import {
+  EXIT_CANCELLED,
+  EXIT_FAILURE,
+  EXIT_OK,
+  EXIT_TERMINATED,
+} from "./runtime.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
+import { createFakeSignalTarget } from "./testing/fake-run-host.ts";
 
 const tempDirs: string[] = [];
 
@@ -766,5 +776,510 @@ describe("createRunExecutionSession", () => {
     expect(durationLine).toBe(
       `Duration: ${(outcome.durationMs / 1000).toFixed(1)}s`
     );
+  });
+});
+
+describe("createRunSignalScope", () => {
+  it("aborts signal on first SIGINT, escalates forceKillSignal on second SIGINT, and maps to 130", () => {
+    const emitter = createFakeSignalTarget();
+    using scope = createRunSignalScope({ target: emitter });
+
+    expect(scope.terminationSignal).toBeNull();
+    expect(scope.isAborted).toBe(false);
+    expect(scope.signal.aborted).toBe(false);
+    expect(scope.forceKillSignal.aborted).toBe(false);
+
+    emitter.emit("SIGINT");
+
+    expect(scope.terminationSignal).toBe("SIGINT");
+    expect(scope.isAborted).toBe(true);
+    expect(scope.signal.aborted).toBe(true);
+    expect(scope.forceKillSignal.aborted).toBe(false);
+    expect(scope.interruptedExitCode()).toBe(EXIT_CANCELLED);
+
+    emitter.emit("SIGINT");
+
+    expect(scope.terminationSignal).toBe("SIGINT");
+    expect(scope.forceKillSignal.aborted).toBe(true);
+    expect(scope.interruptedExitCode()).toBe(EXIT_CANCELLED);
+  });
+
+  it("maps SIGTERM to 143 and does not abort forceKillSignal on repeated SIGTERM", () => {
+    const emitter = createFakeSignalTarget();
+    using scope = createRunSignalScope({ target: emitter });
+
+    emitter.emit("SIGTERM");
+
+    expect(scope.terminationSignal).toBe("SIGTERM");
+    expect(scope.isAborted).toBe(true);
+    expect(scope.forceKillSignal.aborted).toBe(false);
+    expect(scope.interruptedExitCode()).toBe(EXIT_TERMINATED);
+
+    emitter.emit("SIGTERM");
+
+    expect(scope.terminationSignal).toBe("SIGTERM");
+    expect(scope.forceKillSignal.aborted).toBe(false);
+  });
+
+  it("absorbs a single echoed OS SIGINT within the raw Ctrl-C window after triggerSigint and still escalates on a genuine second SIGINT", () => {
+    const emitter = createFakeSignalTarget();
+
+    using scope = createRunSignalScope({
+      target: emitter,
+      rawCtrlCEchoWindowMs: 100,
+    });
+
+    scope.triggerSigint();
+    expect(scope.isAborted).toBe(true);
+    expect(scope.forceKillSignal.aborted).toBe(false);
+    expect(scope.interruptedExitCode()).toBe(EXIT_CANCELLED);
+
+    // Immediate OS echo from the same Ctrl+C keypress is absorbed once.
+    emitter.emit("SIGINT");
+    expect(scope.forceKillSignal.aborted).toBe(false);
+
+    // A genuine second Ctrl+C still escalates to forceKillSignal.
+    emitter.emit("SIGINT");
+    expect(scope.forceKillSignal.aborted).toBe(true);
+  });
+
+  it("combines an external AbortSignal via AbortSignal.any and resolves external abort to 130", () => {
+    const emitter = createFakeSignalTarget();
+    const externalController = new AbortController();
+
+    using scope = createRunSignalScope({
+      target: emitter,
+      externalSignal: externalController.signal,
+    });
+
+    expect(scope.isAborted).toBe(false);
+
+    externalController.abort("external");
+
+    expect(scope.isAborted).toBe(true);
+    expect(scope.signal.aborted).toBe(true);
+    expect(scope.terminationSignal).toBeNull();
+    expect(scope.interruptedExitCode()).toBe(EXIT_CANCELLED);
+  });
+
+  it("removes SIGINT and SIGTERM listeners cleanly on using disposal and repeated dispose()", () => {
+    const emitter = createFakeSignalTarget();
+
+    {
+      using scope = createRunSignalScope({ target: emitter });
+      expect(emitter.listenerCount("SIGINT")).toBe(1);
+      expect(emitter.listenerCount("SIGTERM")).toBe(1);
+      expect(scope.isAborted).toBe(false);
+    }
+
+    expect(emitter.listenerCount("SIGINT")).toBe(0);
+    expect(emitter.listenerCount("SIGTERM")).toBe(0);
+
+    const manualScope = createRunSignalScope({ target: emitter });
+    expect(emitter.listenerCount("SIGINT")).toBe(1);
+    manualScope.dispose();
+    manualScope.dispose();
+    expect(emitter.listenerCount("SIGINT")).toBe(0);
+    expect(emitter.listenerCount("SIGTERM")).toBe(0);
+  });
+});
+
+describe("runInteractiveConfirmationGate", () => {
+  it("bypasses confirmation on --yes without printing a warning when yesWarningLine is omitted", async () => {
+    const emitter = createFakeSignalTarget();
+    using signals = createRunSignalScope({ target: emitter });
+    const stdoutLines: string[] = [];
+    const stderrLines: string[] = [];
+    let confirmCalls = 0;
+
+    const outcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: (line) => {
+          stderrLines.push(line);
+        },
+        prompt: {
+          confirm: async () => {
+            confirmCalls += 1;
+
+            return await Promise.resolve(false);
+          },
+        },
+      },
+      signals,
+      yes: true,
+      previewLines: ["Preview line"],
+      promptMessage: "Start Flow?",
+      nonInteractiveMessage: "Cannot prompt.",
+    });
+
+    expect(outcome).toEqual({ status: "proceed" });
+    expect(confirmCalls).toBe(0);
+    expect(stdoutLines).toEqual([]);
+    expect(stderrLines).toEqual([]);
+  });
+
+  it("prints yesWarningLine to stderr and proceeds on --yes", async () => {
+    const emitter = createFakeSignalTarget();
+    using signals = createRunSignalScope({ target: emitter });
+    const stdoutLines: string[] = [];
+    const stderrLines: string[] = [];
+
+    const outcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: false,
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: (line) => {
+          stderrLines.push(line);
+        },
+      },
+      signals,
+      yes: true,
+      previewLines: ["Preview line"],
+      promptMessage: "Proceed anyway?",
+      nonInteractiveMessage: "Cannot prompt.",
+      yesWarningLine: "Warning: Proceeding anyway (--yes) for Issue #42",
+    });
+
+    expect(outcome).toEqual({ status: "proceed" });
+    expect(stdoutLines).toEqual([]);
+    expect(stderrLines).toEqual([
+      "Warning: Proceeding anyway (--yes) for Issue #42",
+    ]);
+  });
+
+  it("prints previewLines and nonInteractiveMessage to stderr and returns EXIT_FAILURE when non-TTY or missing prompt", async () => {
+    const emitter = createFakeSignalTarget();
+    using signals = createRunSignalScope({ target: emitter });
+    const stderrNonTty: string[] = [];
+
+    const nonTtyOutcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: false,
+        stdout: () => {},
+        stderr: (line) => {
+          stderrNonTty.push(line);
+        },
+        prompt: {
+          confirm: async () => await Promise.resolve(true),
+        },
+      },
+      signals,
+      yes: false,
+      previewLines: ["Line 1", "Line 2"],
+      promptMessage: "Proceed anyway?",
+      nonInteractiveMessage: "Cannot prompt in non-interactive mode.",
+    });
+
+    expect(nonTtyOutcome).toEqual({ status: "exit", exitCode: EXIT_FAILURE });
+    expect(stderrNonTty).toEqual([
+      "Line 1",
+      "Line 2",
+      "Cannot prompt in non-interactive mode.",
+    ]);
+
+    const stderrMissingPrompt: string[] = [];
+
+    const missingPromptOutcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: () => {},
+        stderr: (line) => {
+          stderrMissingPrompt.push(line);
+        },
+      },
+      signals,
+      yes: false,
+      previewLines: ["Line A"],
+      promptMessage: "Start Flow?",
+      nonInteractiveMessage: "No prompt driver.",
+    });
+
+    expect(missingPromptOutcome).toEqual({
+      status: "exit",
+      exitCode: EXIT_FAILURE,
+    });
+    expect(stderrMissingPrompt).toEqual(["Line A", "No prompt driver."]);
+  });
+
+  it("prompts with default: false and returns proceed when confirmed", async () => {
+    const emitter = createFakeSignalTarget();
+    using signals = createRunSignalScope({ target: emitter });
+    const stderrLines: string[] = [];
+    const calls: { message: string; options?: { default?: boolean } }[] = [];
+
+    const outcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: () => {},
+        stderr: (line) => {
+          stderrLines.push(line);
+        },
+        prompt: {
+          confirm: async (message, options) => {
+            calls.push({ message, options });
+
+            return await Promise.resolve(true);
+          },
+        },
+      },
+      signals,
+      yes: false,
+      previewLines: ["Issue #9: Closed issue [CLOSED]"],
+      promptMessage: "Proceed anyway?",
+      nonInteractiveMessage: "Cannot prompt.",
+    });
+
+    expect(outcome).toEqual({ status: "proceed" });
+    expect(stderrLines).toEqual(["Issue #9: Closed issue [CLOSED]"]);
+    expect(calls).toEqual([
+      { message: "Proceed anyway?", options: { default: false } },
+    ]);
+  });
+
+  it("exits with 0 on decline, writing optional declinedMessage to stdout only when provided", async () => {
+    const emitter = createFakeSignalTarget();
+    using signals = createRunSignalScope({ target: emitter });
+
+    const stdoutWithoutMsg: string[] = [];
+
+    const outcomeWithoutMsg = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: (line) => {
+          stdoutWithoutMsg.push(line);
+        },
+        stderr: () => {},
+        prompt: {
+          confirm: async () => await Promise.resolve(false),
+        },
+      },
+      signals,
+      yes: false,
+      previewLines: ["Warning preview"],
+      promptMessage: "Proceed anyway?",
+      nonInteractiveMessage: "Cannot prompt.",
+    });
+
+    expect(outcomeWithoutMsg).toEqual({ status: "exit", exitCode: EXIT_OK });
+    expect(stdoutWithoutMsg).toEqual([]);
+
+    const stdoutWithMsg: string[] = [];
+
+    const outcomeWithMsg = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: (line) => {
+          stdoutWithMsg.push(line);
+        },
+        stderr: () => {},
+        prompt: {
+          confirm: async () => await Promise.resolve(false),
+        },
+      },
+      signals,
+      yes: false,
+      previewLines: ["Flow preview"],
+      promptMessage: "Start Flow?",
+      nonInteractiveMessage: "Cannot prompt.",
+      declinedMessage: "Flow cancelled.",
+    });
+
+    expect(outcomeWithMsg).toEqual({ status: "exit", exitCode: EXIT_OK });
+    expect(stdoutWithMsg).toEqual(["Flow cancelled."]);
+  });
+
+  it("maps PromptCancelledError and active signal aborts to the interrupted exit code", async () => {
+    // 1. PromptCancelledError -> 130
+    const emitter1 = createFakeSignalTarget();
+    using signals1 = createRunSignalScope({ target: emitter1 });
+
+    const cancelledOutcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: () => {},
+        stderr: () => {},
+        prompt: {
+          confirm: async () => {
+            const error = new Error("User cancelled");
+            error.name = "PromptCancelledError";
+
+            return await Promise.reject(error);
+          },
+        },
+      },
+      signals: signals1,
+      yes: false,
+      previewLines: [],
+      promptMessage: "Start Flow?",
+      nonInteractiveMessage: "Cannot prompt.",
+    });
+
+    expect(cancelledOutcome).toEqual({
+      status: "exit",
+      exitCode: EXIT_CANCELLED,
+    });
+
+    // 2. SIGTERM during prompt resolution -> 143
+    const emitter2 = createFakeSignalTarget();
+    using signals2 = createRunSignalScope({ target: emitter2 });
+
+    const sigtermOutcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: () => {},
+        stderr: () => {},
+        prompt: {
+          confirm: async () => {
+            emitter2.emit("SIGTERM");
+
+            return await Promise.resolve(false);
+          },
+        },
+      },
+      signals: signals2,
+      yes: false,
+      previewLines: [],
+      promptMessage: "Start Flow?",
+      nonInteractiveMessage: "Cannot prompt.",
+      declinedMessage: "Flow cancelled.",
+    });
+
+    expect(sigtermOutcome).toEqual({
+      status: "exit",
+      exitCode: EXIT_TERMINATED,
+    });
+
+    // 3. Pre-aborted signal returns immediately without invoking prompt
+    const emitter3 = createFakeSignalTarget();
+    using signals3 = createRunSignalScope({ target: emitter3 });
+    emitter3.emit("SIGTERM");
+    let promptCalled = false;
+
+    const preAbortedOutcome = await runInteractiveConfirmationGate({
+      tty: {
+        stdinIsTTY: true,
+        stdout: () => {},
+        stderr: () => {},
+        prompt: {
+          confirm: async () => {
+            promptCalled = true;
+
+            return await Promise.resolve(true);
+          },
+        },
+      },
+      signals: signals3,
+      yes: false,
+      previewLines: ["Preview"],
+      promptMessage: "Start Flow?",
+      nonInteractiveMessage: "Cannot prompt.",
+    });
+
+    expect(preAbortedOutcome).toEqual({
+      status: "exit",
+      exitCode: EXIT_TERMINATED,
+    });
+    expect(promptCalled).toBe(false);
+  });
+
+  it("rethrows unexpected prompt errors when the signal is not aborted", async () => {
+    const emitter = createFakeSignalTarget();
+    using signals = createRunSignalScope({ target: emitter });
+
+    let caughtError: unknown;
+
+    try {
+      await runInteractiveConfirmationGate({
+        tty: {
+          stdinIsTTY: true,
+          stdout: () => {},
+          stderr: () => {},
+          prompt: {
+            confirm: async () =>
+              await Promise.reject(new Error("Unexpected terminal failure")),
+          },
+        },
+        signals,
+        yes: false,
+        previewLines: [],
+        promptMessage: "Start Flow?",
+        nonInteractiveMessage: "Cannot prompt.",
+      });
+    } catch (error) {
+      caughtError = error;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    expect(caughtError instanceof Error ? caughtError.message : "").toBe(
+      "Unexpected terminal failure"
+    );
+  });
+});
+
+describe("createRunExitCodeHandoff", () => {
+  it("isolates latched interrupted exit codes per instance and supports record, consume, and reset", () => {
+    const first = createRunExitCodeHandoff();
+    const second = createRunExitCodeHandoff();
+
+    expect(first.consume()).toBeNull();
+
+    first.record(EXIT_OK);
+    expect(first.consume()).toBeNull();
+
+    first.record(EXIT_FAILURE);
+    expect(first.consume()).toBeNull();
+
+    first.record(EXIT_CANCELLED);
+    expect(second.consume()).toBeNull();
+    expect(first.consume()).toBe(EXIT_CANCELLED);
+    expect(first.consume()).toBeNull();
+
+    first.record(EXIT_TERMINATED);
+    first.reset();
+    expect(first.consume()).toBeNull();
+  });
+
+  it("applies command exit codes via injectable exit and setExitCode handlers", () => {
+    const exitCalls: number[] = [];
+    const setExitCodeCalls: number[] = [];
+
+    const handoff = createRunExitCodeHandoff({
+      exit: (code) => {
+        exitCalls.push(code);
+      },
+      setExitCode: (code) => {
+        setExitCodeCalls.push(code);
+      },
+    });
+
+    // Exit 0 is a no-op.
+    handoff.applyCommandExitCode(EXIT_OK);
+    expect(exitCalls).toEqual([]);
+    expect(setExitCodeCalls).toEqual([]);
+    expect(handoff.consume()).toBeNull();
+
+    // Exit 1 sets exitCode without latching interrupted code.
+    handoff.applyCommandExitCode(EXIT_FAILURE);
+    expect(exitCalls).toEqual([]);
+    expect(setExitCodeCalls).toEqual([EXIT_FAILURE]);
+    expect(handoff.consume()).toBeNull();
+
+    // Exit 130 latches and sets exitCode.
+    handoff.applyCommandExitCode(EXIT_CANCELLED);
+    expect(exitCalls).toEqual([]);
+    expect(setExitCodeCalls).toEqual([EXIT_FAILURE, EXIT_CANCELLED]);
+    expect(handoff.consume()).toBe(EXIT_CANCELLED);
+
+    // Exit 143 latches and invokes exit(143).
+    handoff.applyCommandExitCode(EXIT_TERMINATED);
+    expect(exitCalls).toEqual([EXIT_TERMINATED]);
+    expect(setExitCodeCalls).toEqual([EXIT_FAILURE, EXIT_CANCELLED]);
+    expect(handoff.consume()).toBe(EXIT_TERMINATED);
   });
 });
