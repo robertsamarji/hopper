@@ -6,7 +6,6 @@ import { PassThrough } from "node:stream";
 
 import {
   createRunStore,
-  encodeAskQuestionWireResponse,
   executeFlow,
   executeIssue,
   executeRunsShow,
@@ -14,8 +13,8 @@ import {
   promptAgentQuestions,
 } from "@hopper/core";
 import type {
+  AgentQuestionAnswer,
   AgentQuestionPromptDriver,
-  AskQuestionAnswerInput,
   GitHubIssueContext,
   HopperConfig,
   IssueRunOptions,
@@ -341,35 +340,34 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           throw new Error("Expected 4 questions in round 1");
         }
 
-        const answers: AskQuestionAnswerInput[] = [
+        const answers: AgentQuestionAnswer[] = [
           {
             status: "answered",
-            question: q1,
-            selectedConstValues: ["jwt"],
+            questionIndex: q1.index,
+            selectedValues: ["jwt"],
             otherText: null,
           },
           {
             status: "answered",
-            question: q2,
-            selectedConstValues: ["web", "cli"],
+            questionIndex: q2.index,
+            selectedValues: ["web", "cli"],
             otherText: "mobile",
           },
           {
             status: "answered",
-            question: q3,
-            selectedConstValues: [],
+            questionIndex: q3.index,
+            selectedValues: [],
             otherText: "api-v2",
           },
           {
             status: "skipped",
-            question: q4,
+            questionIndex: q4.index,
           },
         ];
 
         return {
           status: "completed",
           answers,
-          wireResponse: encodeAskQuestionWireResponse(answers),
           scrollbackLines: [
             "  Q1: Which auth strategy? -> JWT",
             "  Q2: Which targets to enable? -> Web, CLI, mobile",
@@ -389,15 +387,14 @@ describe("Agent Questions cross-layer in-process E2E", () => {
 
       await Bun.sleep(25);
 
-      const answers: AskQuestionAnswerInput[] = questions.map((question) => ({
+      const answers: AgentQuestionAnswer[] = questions.map((question) => ({
         status: "skipped",
-        question,
+        questionIndex: question.index,
       }));
 
       return {
         status: "completed",
         answers,
-        wireResponse: encodeAskQuestionWireResponse(answers),
         scrollbackLines: ["  Q1: Add extra banner? -> (skipped)"],
       };
     };
@@ -564,11 +561,11 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           throw new Error("Expected question in round 1");
         }
 
-        const answers: AskQuestionAnswerInput[] = [
+        const answers: AgentQuestionAnswer[] = [
           {
             status: "answered",
-            question: q1,
-            selectedConstValues: ["no"],
+            questionIndex: q1.index,
+            selectedValues: ["no"],
             otherText: null,
           },
         ];
@@ -576,7 +573,6 @@ describe("Agent Questions cross-layer in-process E2E", () => {
         return {
           status: "completed",
           answers,
-          wireResponse: encodeAskQuestionWireResponse(answers),
           scrollbackLines: ["  Q1: Keep legacy path? -> No"],
         };
       }
@@ -839,11 +835,11 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               throw new Error("Expected question");
             }
 
-            const answers: AskQuestionAnswerInput[] = [
+            const answers: AgentQuestionAnswer[] = [
               {
                 status: "answered",
-                question: q1,
-                selectedConstValues: ["fast"],
+                questionIndex: q1.index,
+                selectedValues: ["fast"],
                 otherText: null,
               },
             ];
@@ -851,7 +847,6 @@ describe("Agent Questions cross-layer in-process E2E", () => {
             return {
               status: "completed",
               answers,
-              wireResponse: encodeAskQuestionWireResponse(answers),
               scrollbackLines: ["  Q1: Pick mode? -> Fast"],
             };
           },
@@ -919,11 +914,11 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               throw new Error("Expected question");
             }
 
-            const answers: AskQuestionAnswerInput[] = [
+            const answers: AgentQuestionAnswer[] = [
               {
                 status: "answered",
-                question: q1,
-                selectedConstValues: ["slow"],
+                questionIndex: q1.index,
+                selectedValues: ["slow"],
                 otherText: null,
               },
             ];
@@ -931,7 +926,6 @@ describe("Agent Questions cross-layer in-process E2E", () => {
             return {
               status: "completed",
               answers,
-              wireResponse: encodeAskQuestionWireResponse(answers),
               scrollbackLines: ["  Q1: Pick mode? -> Slow"],
             };
           },
@@ -1049,11 +1043,11 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               throw new Error("Expected question");
             }
 
-            const answers: AskQuestionAnswerInput[] = [
+            const answers: AgentQuestionAnswer[] = [
               {
                 status: "answered",
-                question: q1,
-                selectedConstValues: ["strict"],
+                questionIndex: q1.index,
+                selectedValues: ["strict"],
                 otherText: null,
               },
             ];
@@ -1061,7 +1055,6 @@ describe("Agent Questions cross-layer in-process E2E", () => {
             return await Promise.resolve({
               status: "completed",
               answers,
-              wireResponse: encodeAskQuestionWireResponse(answers),
               scrollbackLines: ["  Q1: Use strict schema? -> Strict"],
             });
           },
@@ -1187,11 +1180,11 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               throw new Error("Expected question");
             }
 
-            const answers: AskQuestionAnswerInput[] = [
+            const answers: AgentQuestionAnswer[] = [
               {
                 status: "answered",
-                question: q1,
-                selectedConstValues: ["alpha"],
+                questionIndex: q1.index,
+                selectedValues: ["alpha"],
                 otherText: null,
               },
             ];
@@ -1199,7 +1192,6 @@ describe("Agent Questions cross-layer in-process E2E", () => {
             return await Promise.resolve({
               status: "completed",
               answers,
-              wireResponse: encodeAskQuestionWireResponse(answers),
               scrollbackLines: ["  Q1: Shared choice? -> Alpha"],
             });
           },
@@ -1357,13 +1349,13 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               throw new Error("Expected question");
             }
 
-            const firstOpt = q1.options[0]?.constValue ?? "yes";
+            const firstOpt = q1.options[0]?.value ?? "yes";
 
-            const answers: AskQuestionAnswerInput[] = [
+            const answers: AgentQuestionAnswer[] = [
               {
                 status: "answered",
-                question: q1,
-                selectedConstValues: [firstOpt],
+                questionIndex: q1.index,
+                selectedValues: [firstOpt],
                 otherText: null,
               },
             ];
@@ -1371,7 +1363,6 @@ describe("Agent Questions cross-layer in-process E2E", () => {
             return {
               status: "completed",
               answers,
-              wireResponse: encodeAskQuestionWireResponse(answers),
               scrollbackLines: [`  Q1: ${q1.prompt} -> ${firstOpt}`],
             };
           },

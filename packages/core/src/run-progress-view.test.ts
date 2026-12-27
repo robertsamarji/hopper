@@ -460,7 +460,7 @@ describe("createRunProgressView", () => {
     ]);
   });
 
-  it("renders issue and flow completion footers with redacted failure excerpts including agy JSON stdout extraction", () => {
+  it("renders issue and flow completion footers with redacted failure excerpts from AgyTurnFailure.excerpt", () => {
     const issueLines: string[] = [];
     const redactor = createSecretRedactor({ literals: ["secret_key_99"] });
 
@@ -487,10 +487,11 @@ describe("createRunProgressView", () => {
           finishedReason: null,
           agyError: null,
           deniedActions: [{ action: "bash", display_name: "Run command" }],
-          stdout: JSON.stringify({
-            response: "Blocked secret_key_99 command",
-          }),
+          stdout: "",
           stderr: "",
+          excerpt: "Blocked secret_key_99 command",
+          activeExecutionMs: 1200,
+          humanWaitMs: 0,
         },
         issueContext: TEST_ISSUE_CONTEXT,
         completedSteps: [],
@@ -536,7 +537,7 @@ describe("createRunProgressView", () => {
     expect(flowLines).toEqual(["", "✓ Run succeeded (950ms) [run_ok1]"]);
   });
 
-  it("renders flow interrupted/failed footers and command or agyError failure excerpts", () => {
+  it("renders flow interrupted/failed footers and command or prompt failure excerpts", () => {
     const flowLines: string[] = [];
 
     const flowView = createRunProgressView({
@@ -633,6 +634,9 @@ describe("createRunProgressView", () => {
           deniedActions: [],
           stdout: "",
           stderr: "raw stderr",
+          excerpt: "quota exceeded",
+          activeExecutionMs: 2000,
+          humanWaitMs: 0,
         },
         issueContext: TEST_ISSUE_CONTEXT,
         completedSteps: [],

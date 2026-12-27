@@ -668,8 +668,8 @@ describe("RunLifecycle — progressive persistence, timing parity, context cappi
           conversationId: "conv_handler_1",
           response: "Fixed",
           stderr: "",
-          durationSeconds: 0.5,
-          numTurns: 1,
+          activeExecutionMs: 500,
+          humanWaitMs: 1800,
         },
         nextAction: { action: "retry", maxRetries: 1 },
       });
@@ -931,6 +931,9 @@ describe("RunLifecycle — progressive persistence, timing parity, context cappi
           deniedActions: [],
           stdout: "",
           stderr: "",
+          excerpt: null,
+          activeExecutionMs: 100,
+          humanWaitMs: 0,
         },
       });
 
@@ -1161,6 +1164,8 @@ describe("RunLifecycle — fail-fast transition invariants and no-op observer", 
             conversationId: "c1",
             response: "ok",
             stderr: "",
+            activeExecutionMs: 0,
+            humanWaitMs: 0,
           },
         });
       }).toThrow(/command/iu);

@@ -1,6 +1,3 @@
-import { z } from "zod";
-
-import type { AgyPromptTurnFailure } from "./agy-runner.ts";
 import type { CommandExecutionResult } from "./command-runner.ts";
 import type {
   OutcomeHandlerBranch,
@@ -354,68 +351,6 @@ const extractCommandExcerptSource = (
   return "";
 };
 
-const AgyResponseExcerptSchema = z.object({
-  response: z.string(),
-});
-
-const JsonContainerSchema = z.union([
-  z.record(z.string(), z.unknown()),
-  z.array(z.unknown()),
-]);
-
-const extractAgyResponseFromStdout = (stdout: string): string => {
-  const trimmed = stdout.trim();
-
-  if (trimmed.length === 0) {
-    return "";
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-
-    if (JsonContainerSchema.safeParse(parsed).success) {
-      const validated = AgyResponseExcerptSchema.safeParse(parsed);
-
-      if (validated.success && validated.data.response.trim().length > 0) {
-        return validated.data.response;
-      }
-
-      return "";
-    }
-  } catch {
-    // Non-JSON stdout is plain redacted ACP text; fall back directly.
-  }
-
-  return stdout;
-};
-
-const extractAgyErrorExcerpt = (
-  promptFailure: AgyPromptTurnFailure
-): string => {
-  if (promptFailure.kind === "permission-denied") {
-    if (promptFailure.stderr.trim().length > 0) {
-      return promptFailure.stderr;
-    }
-
-    return extractAgyResponseFromStdout(promptFailure.stdout);
-  }
-
-  if (promptFailure.agyError !== null) {
-    const detail =
-      promptFailure.agyError.short_error ?? promptFailure.agyError.reason;
-
-    if (detail !== undefined && detail.trim().length > 0) {
-      return detail;
-    }
-  }
-
-  if (promptFailure.stderr.trim().length > 0) {
-    return promptFailure.stderr;
-  }
-
-  return promptFailure.stdout;
-};
-
 const extractFailureExcerptSource = (failure: RunPipelineFailure): string => {
   switch (failure.kind) {
     case "command-step-stopped":
@@ -428,12 +363,12 @@ const extractFailureExcerptSource = (failure: RunPipelineFailure): string => {
         return extractCommandExcerptSource(failure.commandResult);
       }
 
-      return extractAgyErrorExcerpt(failure.failure);
+      return failure.failure.excerpt ?? "";
     }
 
     case "prompt-step-failed":
     case "prompt-summarization-failed": {
-      return extractAgyErrorExcerpt(failure.failure);
+      return failure.failure.excerpt ?? "";
     }
 
     case "issue-fetch-failed":

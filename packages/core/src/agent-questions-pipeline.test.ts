@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { encodeAskQuestionWireResponse } from "./ask-question.ts";
+import { createAgyTurnTransport } from "./agy-turn-transport.ts";
 import type {
-  AskQuestionAnswerInput,
-  ParsedAskQuestion,
-} from "./ask-question.ts";
+  AgentQuestion,
+  AgentQuestionAnswer,
+} from "./agy-turn-transport.ts";
 import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import { executeFlow } from "./flow.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
@@ -35,6 +35,7 @@ import {
 } from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 import { createLifecycleSpy } from "./testing/run-lifecycle-spy.ts";
 
 const tempDirs: string[] = [];
@@ -208,9 +209,7 @@ const TWO_QUESTIONS_SCHEMA = {
 
 const makeAnswerDriver =
   (
-    select: (
-      questions: readonly ParsedAskQuestion[]
-    ) => AskQuestionAnswerInput[]
+    select: (questions: readonly AgentQuestion[]) => AgentQuestionAnswer[]
   ): AgentQuestionPromptDriver =>
   async ({ questions }) => {
     const answers = select(questions);
@@ -218,7 +217,6 @@ const makeAnswerDriver =
     return await Promise.resolve({
       status: "completed",
       answers,
-      wireResponse: encodeAskQuestionWireResponse(answers),
       scrollbackLines: [],
     });
   };
@@ -332,8 +330,8 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
               return [
                 {
                   status: "answered",
-                  question: q1,
-                  selectedConstValues: ["jwt"],
+                  questionIndex: q1.index,
+                  selectedValues: ["jwt"],
                   otherText: null,
                 },
               ];
@@ -749,49 +747,47 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
           agy: createReadyAgyPreflight(),
           promptAgentQuestions: async () =>
             await Promise.resolve({ status: "cancelled", reason: "ctrl-c" }),
-          runAgyAcpTurn: async (turnOptions) => {
-            const decision = await turnOptions.onAskQuestion?.({
-              id: "elic-force-kill",
-              sessionId: "conv-force-kill",
-              toolCallId: "tc-force-kill",
-              message: "Clarify",
-              questions: [
-                {
-                  index: 1,
-                  key: "q1",
-                  otherKey: null,
-                  prompt: "Which?",
-                  selectionMode: "single",
-                  options: [{ constValue: "a", title: "A" }],
-                },
-              ],
-              precedingContext: "",
-              round: 1,
-            });
+          agyTransport: createFakeAgyTurnTransport({
+            promptTurn: async (turnOptions) => {
+              const decision = await turnOptions.onAgentQuestion?.({
+                message: "Clarify",
+                questions: [
+                  {
+                    index: 1,
+                    prompt: "Which?",
+                    selectionMode: "single",
+                    options: [{ value: "a", title: "A" }],
+                    allowOther: false,
+                  },
+                ],
+                precedingContext: "",
+                round: 1,
+              });
 
-            expect(decision?.kind).toBe("cancel");
-            // Raw-TTY Ctrl+C counted as the first SIGINT; a single subsequent SIGINT must trip forceKillSignal.
-            expect(turnOptions.signal?.aborted).toBe(true);
-            expect(turnOptions.forceKillSignal?.aborted).toBe(false);
-            mockSignals.emit("SIGINT");
-            forceKillObserved = turnOptions.forceKillSignal?.aborted === true;
+              expect(decision?.kind).toBe("cancel");
+              // Raw-TTY Ctrl+C counted as the first SIGINT; a single subsequent SIGINT must trip forceKillSignal.
+              expect(turnOptions.signal?.aborted).toBe(true);
+              expect(turnOptions.forceKillSignal?.aborted).toBe(false);
+              mockSignals.emit("SIGINT");
+              forceKillObserved = turnOptions.forceKillSignal?.aborted === true;
 
-            return {
-              ok: false,
-              kind: "interrupted",
-              message: "`agy` prompt turn was interrupted.",
-              conversationId: "conv-force-kill",
-              exitCode: null,
-              status: null,
-              finishedReason: null,
-              agyError: null,
-              deniedActions: [],
-              stdout: null,
-              stderr: null,
-              activeExecutionMs: 10,
-              humanWaitMs: 5,
-            };
-          },
+              return {
+                ok: false,
+                kind: "interrupted",
+                message: "`agy` prompt turn was interrupted.",
+                exitCode: null,
+                status: null,
+                finishedReason: null,
+                agyError: null,
+                deniedActions: [],
+                stdout: "",
+                stderr: "",
+                excerpt: null,
+                activeExecutionMs: 10,
+                humanWaitMs: 5,
+              };
+            },
+          }).transport,
           stdout: () => {},
           stderr: () => {},
         }
@@ -888,30 +884,33 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
             return [
               {
                 status: "answered",
-                question: q1,
-                selectedConstValues: [],
+                questionIndex: q1.index,
+                selectedValues: [],
                 otherText: `Use ${secret} <token>`,
               },
               {
                 status: "skipped",
-                question: q2,
+                questionIndex: q2.index,
               },
             ];
           }),
         },
-        runAgyProcess: async (args, options) => {
-          summaryCalls.push({ args, stdin: options.stdin });
+        agyTransport: createAgyTurnTransport({
+          runPrintProcess: async (args, options) => {
+            summaryCalls.push({ args, stdin: options.stdin });
 
-          return await Promise.resolve({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              conversation_id: "conv-iso-1",
-              status: "SUCCESS",
-              response: "Summary of plan step.",
-            }),
-            stderr: "",
-          });
-        },
+            return await Promise.resolve({
+              interrupted: false,
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-iso-1",
+                status: "SUCCESS",
+                response: "Summary of plan step.",
+              }),
+              stderr: "",
+            });
+          },
+        }),
         lifecycle: observer,
       });
 
@@ -1023,23 +1022,26 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
               : [
                   {
                     status: "answered",
-                    question: q1,
-                    selectedConstValues: ["jwt"],
+                    questionIndex: q1.index,
+                    selectedValues: ["jwt"],
                     otherText: null,
                   },
                 ];
           }),
         },
-        runAgyProcess: async () =>
-          await Promise.resolve({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              conversation_id: "conv-no-observer-1",
-              status: "SUCCESS",
-              response: "Plan summary.",
+        agyTransport: createAgyTurnTransport({
+          runPrintProcess: async () =>
+            await Promise.resolve({
+              interrupted: false,
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-no-observer-1",
+                status: "SUCCESS",
+                response: "Plan summary.",
+              }),
+              stderr: "",
             }),
-            stderr: "",
-          }),
+        }),
       });
 
       expect(result.ok).toBe(true);
@@ -1147,8 +1149,8 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
               : [
                   {
                     status: "answered",
-                    question: q1,
-                    selectedConstValues: ["jwt"],
+                    questionIndex: q1.index,
+                    selectedValues: ["jwt"],
                     otherText: null,
                   },
                 ];
@@ -1644,23 +1646,26 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
               : [
                   {
                     status: "answered",
-                    question: q1,
-                    selectedConstValues: ["jwt"],
+                    questionIndex: q1.index,
+                    selectedValues: ["jwt"],
                     otherText: null,
                   },
                 ];
           }),
         },
-        runAgyProcess: async () =>
-          await Promise.resolve({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              conversation_id: "conv-sum",
-              status: "SUCCESS",
-              response: "Plan summary",
+        agyTransport: createAgyTurnTransport({
+          runPrintProcess: async () =>
+            await Promise.resolve({
+              interrupted: false,
+              exitCode: 0,
+              stdout: JSON.stringify({
+                conversation_id: "conv-sum",
+                status: "SUCCESS",
+                response: "Plan summary",
+              }),
+              stderr: "",
             }),
-            stderr: "",
-          }),
+        }),
         runCommandProcess: async (command) => {
           if (command === "bun test") {
             testCalls += 1;

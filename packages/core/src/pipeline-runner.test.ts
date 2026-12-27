@@ -1,11 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
 import type {
-  AgyAcpTurnFailure,
-  AgyAcpTurnSuccess,
-  RunAgyAcpTurnOptions,
-} from "./agy-acp.ts";
-import type { AgyPromptProcessOptions } from "./agy-runner.ts";
+  AgyPromptTurnOptions,
+  AgyPromptTurnSuccess,
+  AgyTurnFailure,
+} from "./agy-turn-transport.ts";
 import type {
   ShellCommandProcessOptions,
   ShellCommandProcessRunner,
@@ -20,9 +19,8 @@ import type {
   SharedPipeline,
 } from "./hopper-config-schema.ts";
 import { runPipeline } from "./pipeline-runner.ts";
-import type { AgyAcpTurnRunner } from "./pipeline-runner.ts";
 import { createSecretRedactor } from "./redaction.ts";
-import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
+import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 import { createLifecycleSpy } from "./testing/run-lifecycle-spy.ts";
 
 const TEST_REPO = { owner: "robertsamarji", repo: "hopper" };
@@ -75,13 +73,8 @@ const createStaticIssueContextFetcher =
       context: makeIssueContext(withParent),
     });
 
-interface RecordedAgyCall {
-  args: string[];
-  options: AgyPromptProcessOptions;
-}
-
-const succeedAcpTurn = async (
-  options: RunAgyAcpTurnOptions,
+const succeedPromptTurn = async (
+  options: AgyPromptTurnOptions,
   result: {
     conversationId: string;
     response: string;
@@ -89,7 +82,7 @@ const succeedAcpTurn = async (
     activeExecutionMs?: number;
     humanWaitMs?: number;
   }
-): Promise<AgyAcpTurnSuccess> => {
+): Promise<AgyPromptTurnSuccess> => {
   await options.onSessionEstablished?.(result.conversationId);
 
   const stderr = result.stderr ?? "";
@@ -137,18 +130,18 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    const calls: RunAgyAcpTurnOptions[] = [];
     let turnIndex = 0;
 
-    const runAgyAcpTurn: AgyAcpTurnRunner = async (options) => {
-      calls.push(options);
-      turnIndex += 1;
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
 
-      return await succeedAcpTurn(options, {
-        conversationId: `isolated-conv-${turnIndex}`,
-        response: `Done turn ${turnIndex}`,
-      });
-    };
+        return await succeedPromptTurn(options, {
+          conversationId: `isolated-conv-${turnIndex}`,
+          response: `Done turn ${turnIndex}`,
+        });
+      },
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -160,8 +153,10 @@ describe("runPipeline (Prompt Steps)", () => {
         [".hopper/prompts/implement.md", "Implement #{{issue.number}} now."],
       ]),
       fetchIssueContext: createStaticIssueContextFetcher(true),
-      runAgyAcpTurn,
+      agyTransport: fakeAgy.transport,
     });
+
+    const calls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(2);
@@ -246,16 +241,13 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    const calls: RunAgyAcpTurnOptions[] = [];
-
-    const runAgyAcpTurn: AgyAcpTurnRunner = async (options) => {
-      calls.push(options);
-
-      return await succeedAcpTurn(options, {
-        conversationId: "shared-conv-99",
-        response: "ok",
-      });
-    };
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "shared-conv-99",
+          response: "ok",
+        }),
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -265,8 +257,10 @@ describe("runPipeline (Prompt Steps)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn,
+      agyTransport: fakeAgy.transport,
     });
+
+    const calls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(3);
@@ -323,34 +317,32 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    const calls: RunAgyAcpTurnOptions[] = [];
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async () => {
+        const failure: AgyTurnFailure = {
+          ok: false,
+          kind: "agy-error",
+          message: "Quota exceeded",
+          exitCode: 3,
+          status: null,
+          finishedReason: "error",
+          agyError: {
+            short_error: "Quota exceeded",
+            status: "RESOURCE_EXHAUSTED",
+            error_code: 429,
+          },
+          deniedActions: [],
+          stdout: "",
+          stderr:
+            'AGY_ERROR: {"short_error":"Quota exceeded","status":"RESOURCE_EXHAUSTED","error_code":429}',
+          excerpt: "Quota exceeded",
+          activeExecutionMs: 120,
+          humanWaitMs: 0,
+        };
 
-    const runAgyAcpTurn: AgyAcpTurnRunner = async (options) => {
-      calls.push(options);
-
-      const failure: AgyAcpTurnFailure = {
-        ok: false,
-        kind: "agy-error",
-        message: "Quota exceeded",
-        conversationId: "conv-err",
-        exitCode: 3,
-        status: null,
-        finishedReason: "error",
-        agyError: {
-          short_error: "Quota exceeded",
-          status: "RESOURCE_EXHAUSTED",
-          error_code: 429,
-        },
-        deniedActions: [],
-        stdout: null,
-        stderr:
-          'AGY_ERROR: {"short_error":"Quota exceeded","status":"RESOURCE_EXHAUSTED","error_code":429}',
-        activeExecutionMs: 120,
-        humanWaitMs: 0,
-      };
-
-      return await Promise.resolve(failure);
-    };
+        return await Promise.resolve(failure);
+      },
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -360,10 +352,10 @@ describe("runPipeline (Prompt Steps)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn,
+      agyTransport: fakeAgy.transport,
     });
 
-    expect(calls).toHaveLength(1);
+    expect(fakeAgy.promptCalls).toHaveLength(1);
     expect(result.ok).toBe(false);
 
     if (!result.ok) {
@@ -393,7 +385,7 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    let agyInvoked = false;
+    const fakeAgy = createFakeAgyTurnTransport();
 
     const result = await runPipeline({
       pipeline,
@@ -409,17 +401,10 @@ describe("runPipeline (Prompt Steps)", () => {
           message: "Issue #44 was not found.",
           httpStatus: 404,
         }),
-      runAgyAcpTurn: async (options) => {
-        agyInvoked = true;
-
-        return await succeedAcpTurn(options, {
-          conversationId: "unused",
-          response: "",
-        });
-      },
+      agyTransport: fakeAgy.transport,
     });
 
-    expect(agyInvoked).toBe(false);
+    expect(fakeAgy.calls).toHaveLength(0);
     expect(result.ok).toBe(false);
 
     if (!result.ok) {
@@ -454,12 +439,14 @@ describe("runPipeline (Prompt Steps)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn: async (options) =>
-        await succeedAcpTurn(options, {
-          conversationId: "conv-review",
-          response: "LGTM",
-          stderr: "soft-deny warning\n",
-        }),
+      agyTransport: createFakeAgyTurnTransport({
+        promptTurn: async (options) =>
+          await succeedPromptTurn(options, {
+            conversationId: "conv-review",
+            response: "LGTM",
+            stderr: "soft-deny warning\n",
+          }),
+      }).transport,
       onAgyStderr: (stderr, context) => {
         stderrEvents.push({ stderr, stepName: context.stepName });
       },
@@ -672,14 +659,16 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stderr: `err-${attempt}`,
         });
       },
-      runAgyAcpTurn: async (options) => {
-        events.push(`handler-${attempt}`);
+      agyTransport: createFakeAgyTurnTransport({
+        promptTurn: async (options) => {
+          events.push(`handler-${attempt}`);
 
-        return await succeedAcpTurn(options, {
-          conversationId: `fix-conv-${attempt}`,
-          response: "attempted fix",
-        });
-      },
+          return await succeedPromptTurn(options, {
+            conversationId: `fix-conv-${attempt}`,
+            response: "attempted fix",
+          });
+        },
+      }).transport,
     });
 
     expect(events).toEqual([
@@ -938,7 +927,13 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       ],
     };
 
-    const agyCalls: RunAgyAcpTurnOptions[] = [];
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "shared-from-handler",
+          response: "done",
+        }),
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -955,15 +950,10 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: `prefix-${TOKEN_AUTH.token}-TAIL_OUT_123`,
           stderr: "ERR_SHORT",
         }),
-      runAgyAcpTurn: async (options) => {
-        agyCalls.push(options);
-
-        return await succeedAcpTurn(options, {
-          conversationId: "shared-from-handler",
-          response: "done",
-        });
-      },
+      agyTransport: fakeAgy.transport,
     });
+
+    const agyCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(2);
@@ -1039,29 +1029,31 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: "",
           stderr: "failed",
         }),
-      runAgyAcpTurn: async () => {
-        const failure: AgyAcpTurnFailure = {
-          ok: false,
-          kind: "agy-error",
-          message: "Timed out",
-          conversationId: null,
-          exitCode: 3,
-          status: null,
-          finishedReason: "timeout",
-          agyError: {
-            short_error: "Timed out",
-            status: "DEADLINE_EXCEEDED",
-          },
-          deniedActions: [],
-          stdout: null,
-          stderr:
-            'AGY_ERROR: {"short_error":"Timed out","status":"DEADLINE_EXCEEDED"}',
-          activeExecutionMs: 120_000,
-          humanWaitMs: 0,
-        };
+      agyTransport: createFakeAgyTurnTransport({
+        promptTurn: async () => {
+          const failure: AgyTurnFailure = {
+            ok: false,
+            kind: "agy-error",
+            message: "Timed out",
+            exitCode: 3,
+            status: null,
+            finishedReason: "timeout",
+            agyError: {
+              short_error: "Timed out",
+              status: "DEADLINE_EXCEEDED",
+            },
+            deniedActions: [],
+            stdout: "",
+            stderr:
+              'AGY_ERROR: {"short_error":"Timed out","status":"DEADLINE_EXCEEDED"}',
+            excerpt: "Timed out",
+            activeExecutionMs: 120_000,
+            humanWaitMs: 0,
+          };
 
-        return await Promise.resolve(failure);
-      },
+          return await Promise.resolve(failure);
+        },
+      }).transport,
     });
 
     expect(result.ok).toBe(false);
@@ -1127,7 +1119,14 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
     };
 
     const ranCommands: string[] = [];
-    const agyCalls: RunAgyAcpTurnOptions[] = [];
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "iso-handler-conv",
+          response: "noted",
+        }),
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -1147,15 +1146,10 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stderr: "",
         });
       },
-      runAgyAcpTurn: async (options) => {
-        agyCalls.push(options);
-
-        return await succeedAcpTurn(options, {
-          conversationId: "iso-handler-conv",
-          response: "noted",
-        });
-      },
+      agyTransport: fakeAgy.transport,
     });
+
+    const agyCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(ranCommands).toEqual(["check", "finish"]);
@@ -1248,7 +1242,18 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       ],
     };
 
-    const agyCalls: RunAgyAcpTurnOptions[] = [];
+    let handlerTurn = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        handlerTurn += 1;
+
+        return await succeedPromptTurn(options, {
+          conversationId: `handler-conv-${handlerTurn}`,
+          response: "handled",
+        });
+      },
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -1265,15 +1270,10 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: command,
           stderr: "",
         }),
-      runAgyAcpTurn: async (options) => {
-        agyCalls.push(options);
-
-        return await succeedAcpTurn(options, {
-          conversationId: `handler-conv-${agyCalls.length}`,
-          response: "handled",
-        });
-      },
+      agyTransport: fakeAgy.transport,
     });
+
+    const agyCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(4);
@@ -1316,7 +1316,13 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       ],
     };
 
-    const agyCalls: RunAgyAcpTurnOptions[] = [];
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "shared-existing-conv",
+          response: "ok",
+        }),
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -1333,15 +1339,10 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: "",
           stderr: "boom",
         }),
-      runAgyAcpTurn: async (options) => {
-        agyCalls.push(options);
-
-        return await succeedAcpTurn(options, {
-          conversationId: "shared-existing-conv",
-          response: "ok",
-        });
-      },
+      agyTransport: fakeAgy.transport,
     });
+
+    const agyCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(2);
@@ -1388,10 +1389,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const acpCalls: RunAgyAcpTurnOptions[] = [];
-    const summaryCalls: RecordedAgyCall[] = [];
-
-    const acpResponses = [
+    const promptResponses = [
       {
         conversationId: "conv-plan",
         response: "Planned work.",
@@ -1404,16 +1402,42 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
 
     const summaryResponses = [
       {
-        conversation_id: "conv-plan",
-        status: "SUCCESS",
-        response: "  Summary: designed Run Context module.  ",
+        conversationId: "conv-plan",
+        summary: "Summary: designed Run Context module.",
       },
       {
-        conversation_id: "conv-impl",
-        status: "SUCCESS",
-        response: "Summary: implemented and verified #44.",
+        conversationId: "conv-impl",
+        summary: "Summary: implemented and verified #44.",
       },
     ];
+
+    let promptIndex = 0;
+    let summaryIndex = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        const turn = promptResponses[promptIndex];
+        promptIndex += 1;
+
+        return await succeedPromptTurn(options, {
+          conversationId: turn?.conversationId ?? `conv-${promptIndex}`,
+          response: turn?.response ?? "",
+        });
+      },
+      summarizeTurn: async (options) => {
+        const sum = summaryResponses[summaryIndex];
+        summaryIndex += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: sum?.conversationId ?? options.conversationId,
+          summary: sum?.summary ?? "",
+          stderr: "",
+          durationSeconds: null,
+          numTurns: null,
+        });
+      },
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -1423,27 +1447,11 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(true),
-      runAgyAcpTurn: async (options) => {
-        const callIndex = acpCalls.length;
-        acpCalls.push(options);
-        const turn = acpResponses[callIndex];
-
-        return await succeedAcpTurn(options, {
-          conversationId: turn?.conversationId ?? `conv-${callIndex}`,
-          response: turn?.response ?? "",
-        });
-      },
-      runAgyProcess: async (args, options) => {
-        const callIndex = summaryCalls.length;
-        summaryCalls.push({ args, options });
-
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify(summaryResponses[callIndex]),
-          stderr: "",
-        });
-      },
+      agyTransport: fakeAgy.transport,
     });
+
+    const acpCalls = fakeAgy.promptCalls;
+    const summaryCalls = fakeAgy.summarizeCalls;
 
     expect(result.ok).toBe(true);
     expect(acpCalls).toHaveLength(2);
@@ -1454,26 +1462,10 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
     expect(acpCalls[0]?.promptText).toContain('<hopper-issue number="44"');
     expect(acpCalls[0]?.promptText).not.toContain("<hopper-run-context>");
 
-    // Turn 2: Plan summarization follow-up on conv-plan with --mode auto and --disable-slash-commands
-    expect(summaryCalls[0]?.args).toEqual([
-      "agy",
-      "--input-format",
-      "text",
-      "--output-format",
-      "json",
-      "--disable-slash-commands",
-      "--model",
-      "gemini-helium-low",
-      "--print-timeout",
-      "90s",
-      "--mode",
-      "auto",
-      "--conversation",
-      "conv-plan",
-    ]);
-    expect(summaryCalls[0]?.options.stdin).toBe(
-      HOPPER_STEP_SUMMARIZATION_PROMPT
-    );
+    // Turn 2: Plan summarization follow-up on conv-plan
+    expect(summaryCalls[0]?.conversationId).toBe("conv-plan");
+    expect(summaryCalls[0]?.model).toBe("gemini-helium-low");
+    expect(summaryCalls[0]?.timeoutSeconds).toBe(90);
 
     // Turn 3: Implement prompt receives exact ordering: issue -> parent -> run-context -> prompt
     expect(acpCalls[1]?.permissions).toBe("auto");
@@ -1491,26 +1483,10 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       '<step-context name="Plan" type="prompt" visit="1">\nSummary: designed Run Context module.\n</step-context>'
     );
 
-    // Turn 4: Last step still runs summarization follow-up on conv-impl with --mode auto and --disable-slash-commands
-    expect(summaryCalls[1]?.args).toEqual([
-      "agy",
-      "--input-format",
-      "text",
-      "--output-format",
-      "json",
-      "--disable-slash-commands",
-      "--model",
-      "gemini-helium-low",
-      "--print-timeout",
-      "120s",
-      "--mode",
-      "auto",
-      "--conversation",
-      "conv-impl",
-    ]);
-    expect(summaryCalls[1]?.options.stdin).toBe(
-      HOPPER_STEP_SUMMARIZATION_PROMPT
-    );
+    // Turn 4: Last step still runs summarization follow-up on conv-impl
+    expect(summaryCalls[1]?.conversationId).toBe("conv-impl");
+    expect(summaryCalls[1]?.model).toBe("gemini-helium-low");
+    expect(summaryCalls[1]?.timeoutSeconds).toBe(120);
 
     if (result.ok) {
       expect(result.runContext).toEqual([
@@ -1566,7 +1542,29 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    let callCount = 0;
+    const blankFakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "conv-1",
+          response: "Step output",
+        }),
+      summarizeTurn: async () =>
+        await Promise.resolve({
+          ok: false,
+          kind: "empty-response",
+          message: "`agy` summarization turn returned an empty response.",
+          exitCode: 0,
+          status: "SUCCESS",
+          finishedReason: null,
+          agyError: null,
+          deniedActions: [],
+          stdout: "",
+          stderr: "",
+          excerpt: null,
+          activeExecutionMs: 0,
+          humanWaitMs: 0,
+        }),
+    });
 
     const blankResult = await runPipeline({
       pipeline,
@@ -1576,30 +1574,10 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn: async (options) => {
-        callCount += 1;
-
-        return await succeedAcpTurn(options, {
-          conversationId: "conv-1",
-          response: "Step output",
-        });
-      },
-      runAgyProcess: async () => {
-        callCount += 1;
-
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "conv-1",
-            status: "SUCCESS",
-            response: "   \n  ",
-          }),
-          stderr: "",
-        });
-      },
+      agyTransport: blankFakeAgy.transport,
     });
 
-    expect(callCount).toBe(2);
+    expect(blankFakeAgy.calls).toHaveLength(2);
     expect(blankResult.ok).toBe(false);
 
     if (!blankResult.ok) {
@@ -1612,7 +1590,30 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       }
     }
 
-    let agyFailCount = 0;
+    const agyErrorFakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "conv-2",
+          response: "Step output",
+        }),
+      summarizeTurn: async () =>
+        await Promise.resolve({
+          ok: false,
+          kind: "agy-error",
+          message:
+            "`agy` summarization turn did not finish normally (finished_reason: MAX_TURNS).",
+          exitCode: 0,
+          status: "SUCCESS",
+          finishedReason: "MAX_TURNS",
+          agyError: null,
+          deniedActions: [],
+          stdout: "",
+          stderr: "",
+          excerpt: null,
+          activeExecutionMs: 0,
+          humanWaitMs: 0,
+        }),
+    });
 
     const agyErrorResult = await runPipeline({
       pipeline,
@@ -1622,31 +1623,10 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn: async (options) => {
-        agyFailCount += 1;
-
-        return await succeedAcpTurn(options, {
-          conversationId: "conv-2",
-          response: "Step output",
-        });
-      },
-      runAgyProcess: async () => {
-        agyFailCount += 1;
-
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "conv-2",
-            status: "SUCCESS",
-            finished_reason: "MAX_TURNS",
-            response: "Truncated summary",
-          }),
-          stderr: "",
-        });
-      },
+      agyTransport: agyErrorFakeAgy.transport,
     });
 
-    expect(agyFailCount).toBe(2);
+    expect(agyErrorFakeAgy.calls).toHaveLength(2);
     expect(agyErrorResult.ok).toBe(false);
 
     if (!agyErrorResult.ok) {
@@ -1719,10 +1699,32 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const acpCalls: RunAgyAcpTurnOptions[] = [];
     let agyTurn = 0;
     let verifyAttempt = 0;
     let gateAttempt = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        agyTurn += 1;
+
+        return await succeedPromptTurn(options, {
+          conversationId: `conv-${agyTurn}`,
+          response: `response-${agyTurn}`,
+        });
+      },
+      summarizeTurn: async () => {
+        agyTurn += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: `conv-${agyTurn}`,
+          summary: `response-${agyTurn}`,
+          stderr: "",
+          durationSeconds: null,
+          numTurns: null,
+        });
+      },
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -1732,28 +1734,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn: async (options) => {
-        acpCalls.push(options);
-        agyTurn += 1;
-
-        return await succeedAcpTurn(options, {
-          conversationId: `conv-${agyTurn}`,
-          response: `response-${agyTurn}`,
-        });
-      },
-      runAgyProcess: async () => {
-        agyTurn += 1;
-
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: `conv-${agyTurn}`,
-            status: "SUCCESS",
-            response: `response-${agyTurn}`,
-          }),
-          stderr: "",
-        });
-      },
+      agyTransport: fakeAgy.transport,
       runCommandProcess: async (command) => {
         if (command.startsWith("bun test")) {
           verifyAttempt += 1;
@@ -1785,6 +1766,8 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
         });
       },
     });
+
+    const acpCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
 
@@ -1917,7 +1900,14 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const agyCalls: RunAgyAcpTurnOptions[] = [];
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "shared-conv-1",
+          response: "ok",
+        }),
+    });
+
     let testAttempts = 0;
 
     const result = await runPipeline({
@@ -1928,14 +1918,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn: async (options) => {
-        agyCalls.push(options);
-
-        return await succeedAcpTurn(options, {
-          conversationId: "shared-conv-1",
-          response: "ok",
-        });
-      },
+      agyTransport: fakeAgy.transport,
       runCommandProcess: async (command) => {
         if (command === "echo prep") {
           return await Promise.resolve({
@@ -1965,6 +1948,8 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
         });
       },
     });
+
+    const agyCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     // Prompt turns: Start, Second, Lint handler, AfterLint, Test handler, AfterTest
@@ -2052,7 +2037,13 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const agyCalls: RunAgyAcpTurnOptions[] = [];
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "shared-jump-conv",
+          response: "ok",
+        }),
+    });
 
     const result = await runPipeline({
       pipeline,
@@ -2062,14 +2053,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyAcpTurn: async (options) => {
-        agyCalls.push(options);
-
-        return await succeedAcpTurn(options, {
-          conversationId: "shared-jump-conv",
-          response: "ok",
-        });
-      },
+      agyTransport: fakeAgy.transport,
       runCommandProcess: async (command) =>
         await Promise.resolve({
           status: "exited",
@@ -2078,6 +2062,8 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
           stderr: command === "bun run check" ? "bad" : "",
         }),
     });
+
+    const agyCalls = fakeAgy.promptCalls;
 
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(2);
@@ -2178,13 +2164,15 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
           stderr: "",
         });
       },
-      runAgyAcpTurn: async (options) =>
-        await succeedAcpTurn(options, {
-          conversationId: "shared-conv-001",
-          response: `Fixed ${secret}`,
-          activeExecutionMs: 1500,
-          humanWaitMs: 0,
-        }),
+      agyTransport: createFakeAgyTurnTransport({
+        promptTurn: async (options) =>
+          await succeedPromptTurn(options, {
+            conversationId: "shared-conv-001",
+            response: `Fixed ${secret}`,
+            activeExecutionMs: 1500,
+            humanWaitMs: 0,
+          }),
+      }).transport,
     });
 
     expect(fetchCalled).toBe(false);
@@ -2271,20 +2259,32 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
       lifecycle: observer,
-      runAgyAcpTurn: async (options) =>
-        await succeedAcpTurn(options, {
-          conversationId: "conv-main-1",
-          response: "Implemented feature completely.",
-          stderr: "minor warning",
-          activeExecutionMs: 12_400,
-          humanWaitMs: 0,
-        }),
-      runAgyProcess: async () =>
-        await Promise.resolve({
-          exitCode: 2,
-          stdout: "",
-          stderr: "summarizer error",
-        }),
+      agyTransport: createFakeAgyTurnTransport({
+        promptTurn: async (options) =>
+          await succeedPromptTurn(options, {
+            conversationId: "conv-main-1",
+            response: "Implemented feature completely.",
+            stderr: "minor warning",
+            activeExecutionMs: 12_400,
+            humanWaitMs: 0,
+          }),
+        summarizeTurn: async () =>
+          await Promise.resolve({
+            ok: false,
+            kind: "agy-error",
+            message: "summarizer error",
+            exitCode: 2,
+            status: null,
+            finishedReason: null,
+            agyError: null,
+            deniedActions: [],
+            stdout: "",
+            stderr: "summarizer error",
+            excerpt: "summarizer error",
+            activeExecutionMs: 0,
+            humanWaitMs: 0,
+          }),
+      }).transport,
     });
 
     expect(result.ok).toBe(false);
@@ -2532,7 +2532,15 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
     // 2. Abort after main turn succeeds, before summarization turn starts
     const beforeSumController = new AbortController();
     const beforeSumSpy = createLifecycleSpy();
-    let agyCalls = 0;
+
+    const beforeSumFakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "conv-1",
+          response: "Plan done",
+          stderr: "non-fatal warning",
+        }),
+    });
 
     const sumPipeline: IsolatedPipeline = {
       conversation: "isolated",
@@ -2567,31 +2575,10 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
         // Triggered on exit 0 after main turn completes, before summarization begins
         beforeSumController.abort();
       },
-      runAgyAcpTurn: async (options) => {
-        agyCalls += 1;
-
-        return await succeedAcpTurn(options, {
-          conversationId: "conv-1",
-          response: "Plan done",
-          stderr: "non-fatal warning",
-        });
-      },
-      runAgyProcess: async () => {
-        agyCalls += 1;
-
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "conv-1",
-            status: "SUCCESS",
-            response: "Should not run",
-          }),
-          stderr: "",
-        });
-      },
+      agyTransport: beforeSumFakeAgy.transport,
     });
 
-    expect(agyCalls).toBe(1);
+    expect(beforeSumFakeAgy.calls).toHaveLength(1);
     expect(sumInterrupted.ok).toBe(false);
 
     if (!sumInterrupted.ok) {

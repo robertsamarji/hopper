@@ -6,7 +6,7 @@ import type {
   RawTtyInputStream,
   RawTtyOutputStream,
 } from "./agent-question-prompt.ts";
-import type { ParsedAskQuestion } from "./ask-question.ts";
+import type { AgentQuestion } from "./agy-turn-transport.ts";
 import { createSecretRedactor } from "./redaction.ts";
 
 interface VirtualTty {
@@ -83,28 +83,26 @@ const flushKeys = async (
   }
 };
 
-const SINGLE_QUESTION: ParsedAskQuestion = {
+const SINGLE_QUESTION: AgentQuestion = {
   index: 1,
-  key: "q1",
-  otherKey: "q1_other",
   prompt: "Choose a deployment target",
   selectionMode: "single",
   options: [
-    { constValue: "staging", title: "Staging" },
-    { constValue: "prod", title: "Production" },
+    { value: "staging", title: "Staging" },
+    { value: "prod", title: "Production" },
   ],
+  allowOther: true,
 };
 
-const MULTI_QUESTION: ParsedAskQuestion = {
+const MULTI_QUESTION: AgentQuestion = {
   index: 2,
-  key: "q2",
-  otherKey: "q2_other",
   prompt: "Select optional checks",
   selectionMode: "multi",
   options: [
-    { constValue: "lint", title: "Lint" },
-    { constValue: "e2e", title: "End-to-end tests" },
+    { value: "lint", title: "Lint" },
+    { value: "e2e", title: "End-to-end tests" },
   ],
+  allowOther: true,
 };
 
 describe("promptAgentQuestions", () => {
@@ -112,12 +110,12 @@ describe("promptAgentQuestions", () => {
     const tty = createVirtualTty(false);
     const redactor = createSecretRedactor({ literals: ["secret_tok_123"] });
 
-    const question: ParsedAskQuestion = {
+    const question: AgentQuestion = {
       ...SINGLE_QUESTION,
       prompt: "Deploy with secret_tok_123?",
       options: [
-        { constValue: "staging", title: "Staging" },
-        { constValue: "prod", title: "Production (secret_tok_123)" },
+        { value: "staging", title: "Staging" },
+        { value: "prod", title: "Production (secret_tok_123)" },
       ],
     };
 
@@ -138,17 +136,11 @@ describe("promptAgentQuestions", () => {
       answers: [
         {
           status: "answered",
-          question,
-          selectedConstValues: ["prod"],
+          questionIndex: 1,
+          selectedValues: ["prod"],
           otherText: null,
         },
       ],
-      wireResponse: {
-        action: "accept",
-        content: {
-          q1: "prod",
-        },
-      },
       scrollbackLines: [
         "  Q1: Deploy with [REDACTED]? -> Production ([REDACTED])",
       ],
@@ -174,7 +166,7 @@ describe("promptAgentQuestions", () => {
     expect(tty.pauseCount()).toBeGreaterThanOrEqual(1);
   });
 
-  it("supports single-select 'Other (free text)' write-in with backspace, verbatim wire value, and redacted scrollback", async () => {
+  it("supports single-select 'Other (free text)' write-in with backspace, verbatim answer value, and redacted scrollback", async () => {
     const tty = createVirtualTty(false);
     const redactor = createSecretRedactor({ literals: ["ghp_live_secret_99"] });
 
@@ -202,17 +194,11 @@ describe("promptAgentQuestions", () => {
       answers: [
         {
           status: "answered",
-          question: SINGLE_QUESTION,
-          selectedConstValues: [],
+          questionIndex: 1,
+          selectedValues: [],
           otherText: "canary ghp_live_secret_99",
         },
       ],
-      wireResponse: {
-        action: "accept",
-        content: {
-          q1_other: "canary ghp_live_secret_99",
-        },
-      },
       scrollbackLines: [
         "  Q1: Choose a deployment target -> canary [REDACTED]",
       ],
@@ -225,12 +211,12 @@ describe("promptAgentQuestions", () => {
     );
   });
 
-  it("handles explicit 'Skip' on single-select and omits 'Other (free text)' when otherKey is null", async () => {
+  it("handles explicit 'Skip' on single-select and omits 'Other (free text)' when allowOther is false", async () => {
     const tty = createVirtualTty(false);
 
-    const questionWithoutOther: ParsedAskQuestion = {
+    const questionWithoutOther: AgentQuestion = {
       ...SINGLE_QUESTION,
-      otherKey: null,
+      allowOther: false,
     };
 
     const promptPromise = promptAgentQuestions({
@@ -246,8 +232,7 @@ describe("promptAgentQuestions", () => {
 
     expect(result).toEqual({
       status: "completed",
-      answers: [{ status: "skipped", question: questionWithoutOther }],
-      wireResponse: { action: "decline" },
+      answers: [{ status: "skipped", questionIndex: 1 }],
       scrollbackLines: ["  Q1: Choose a deployment target -> (skipped)"],
     });
     expect(tty.getOutput()).not.toContain("Other (free text)");
@@ -280,18 +265,11 @@ describe("promptAgentQuestions", () => {
       answers: [
         {
           status: "answered",
-          question: MULTI_QUESTION,
-          selectedConstValues: ["lint"],
+          questionIndex: 2,
+          selectedValues: ["lint"],
           otherText: "Security scan",
         },
       ],
-      wireResponse: {
-        action: "accept",
-        content: {
-          q2: ["lint"],
-          q2_other: "Security scan",
-        },
-      },
       scrollbackLines: ["  Q2: Select optional checks -> Lint, Security scan"],
     });
   });
@@ -311,8 +289,7 @@ describe("promptAgentQuestions", () => {
 
     expect(result).toEqual({
       status: "completed",
-      answers: [{ status: "skipped", question: MULTI_QUESTION }],
-      wireResponse: { action: "decline" },
+      answers: [{ status: "skipped", questionIndex: 2 }],
       scrollbackLines: ["  Q2: Select optional checks -> (skipped)"],
     });
   });
@@ -336,21 +313,15 @@ describe("promptAgentQuestions", () => {
       answers: [
         {
           status: "answered",
-          question: SINGLE_QUESTION,
-          selectedConstValues: ["staging"],
+          questionIndex: 1,
+          selectedValues: ["staging"],
           otherText: null,
         },
         {
           status: "skipped",
-          question: MULTI_QUESTION,
+          questionIndex: 2,
         },
       ],
-      wireResponse: {
-        action: "accept",
-        content: {
-          q1: "staging",
-        },
-      },
       scrollbackLines: [
         "  Q1: Choose a deployment target -> Staging",
         "  Q2: Select optional checks -> (skipped)",

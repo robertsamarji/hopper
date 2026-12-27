@@ -1,7 +1,7 @@
 import type {
-  AgyPromptTurnFailure,
   AgyPromptTurnResult,
-} from "./agy-runner.ts";
+  AgyTurnFailure,
+} from "./agy-turn-transport.ts";
 import type { CommandExecutionResult } from "./command-runner.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type {
@@ -90,7 +90,7 @@ export interface FinishPromptStepInput {
   humanWaitMs: number;
   activeExecutionMs: number;
   mainTurn: PipelinePromptMainTurn | null;
-  failure: AgyPromptTurnFailure | null;
+  failure: AgyTurnFailure | null;
   summarization: PipelinePromptSummarizationResult | null;
 }
 
@@ -348,7 +348,7 @@ const formatRunStoreDegradationWarning = (
   return `Run Store persistence disabled for this ${scopeLabel} (${error.reason}): ${error.message}`;
 };
 
-const mapPromptFailure = (failure: AgyPromptTurnFailure): RunPromptFailure => ({
+const mapPromptFailure = (failure: AgyTurnFailure): RunPromptFailure => ({
   kind: failure.kind,
   message: failure.message,
   exitCode: failure.exitCode,
