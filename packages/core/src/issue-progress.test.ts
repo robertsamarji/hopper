@@ -852,6 +852,53 @@ describe("createIssueProgressRenderer", () => {
     expect(emptyOutput).toContain("Failure: `agy` prompt turn denied actions");
     expect(emptyOutput).not.toContain("  | ");
     expect(emptyOutput).not.toContain('"conversation_id"');
+
+    // 4. Empty stderr + plain-text ACP stdout (non-JSON): falls back cleanly to plain redacted text.
+    const acpPlainLines: string[] = [];
+
+    const acpPlainRenderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        acpPlainLines.push(line);
+      },
+      isTTY: false,
+      redactor,
+    });
+
+    acpPlainRenderer.printCompletionFooter(
+      {
+        ok: false,
+        kind: "prompt-step-failed",
+        stepName: "implement",
+        message:
+          '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash).',
+        failure: {
+          ok: false,
+          kind: "permission-denied",
+          message:
+            '`agy` prompt turn denied actions under `permissions: "plan"`: command (Bash).',
+          exitCode: 0,
+          status: null,
+          finishedReason: "end_turn",
+          agyError: null,
+          deniedActions: [{ action: "command", display_name: "Bash" }],
+          stdout:
+            "I tried to run tests with ghp_secret_partial_token\nShell command was rejected.",
+          stderr: "",
+        },
+        issueContext: SAMPLE_ISSUE_CONTEXT,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      },
+      { totalDurationMs: 450, runId: "run-perm-acp-plain", isDegraded: false }
+    );
+
+    const acpPlainOutput = acpPlainLines.join("\n");
+    expect(acpPlainOutput).toContain(
+      "  | I tried to run tests with [REDACTED]"
+    );
+    expect(acpPlainOutput).toContain("  | Shell command was rejected.");
+    expect(acpPlainOutput).not.toContain("ghp_secret_partial_token");
   });
 });
 

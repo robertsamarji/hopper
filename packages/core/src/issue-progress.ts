@@ -368,6 +368,11 @@ const AgyResponseExcerptSchema = z.object({
   response: z.string(),
 });
 
+const JsonContainerSchema = z.union([
+  z.record(z.string(), z.unknown()),
+  z.array(z.unknown()),
+]);
+
 const extractAgyResponseFromStdout = (stdout: string): string => {
   const trimmed = stdout.trim();
 
@@ -377,16 +382,21 @@ const extractAgyResponseFromStdout = (stdout: string): string => {
 
   try {
     const parsed: unknown = JSON.parse(trimmed);
-    const validated = AgyResponseExcerptSchema.safeParse(parsed);
 
-    if (validated.success && validated.data.response.trim().length > 0) {
-      return validated.data.response;
+    if (JsonContainerSchema.safeParse(parsed).success) {
+      const validated = AgyResponseExcerptSchema.safeParse(parsed);
+
+      if (validated.success && validated.data.response.trim().length > 0) {
+        return validated.data.response;
+      }
+
+      return "";
     }
   } catch {
-    // Ignore non-JSON stdout so raw JSON/non-JSON is never dumped as an excerpt.
+    // Non-JSON stdout is plain redacted ACP text; fall back directly.
   }
 
-  return "";
+  return stdout;
 };
 
 const extractAgyErrorExcerpt = (

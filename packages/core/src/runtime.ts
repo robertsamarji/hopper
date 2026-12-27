@@ -11,6 +11,25 @@ export const EXIT_FAILURE = 1;
 export const EXIT_CANCELLED = 130;
 export const EXIT_TERMINATED = 143;
 
+let pendingInterruptedExitCode: number | null = null;
+
+export const recordInterruptedExitCode = (exitCode: number): void => {
+  if (exitCode === EXIT_CANCELLED || exitCode === EXIT_TERMINATED) {
+    pendingInterruptedExitCode = exitCode;
+  }
+};
+
+export const consumeInterruptedExitCode = (): number | null => {
+  const exitCode = pendingInterruptedExitCode;
+  pendingInterruptedExitCode = null;
+
+  return exitCode;
+};
+
+export const resetInterruptedExitCode = (): void => {
+  pendingInterruptedExitCode = null;
+};
+
 export const PERMISSION_ERROR_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 
 export const NodeErrnoSchema = z.object({

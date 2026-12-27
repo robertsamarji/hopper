@@ -114,10 +114,15 @@ export type {
 export { setupCommand } from "./commands/setup.ts";
 
 export {
+  consumeInterruptedExitCode,
   createTwoStageSignalController,
+  EXIT_CANCELLED,
+  EXIT_TERMINATED,
   HOPPER_GITHUB_REPO,
   HOPPER_RELEASES_BASE_URL,
   isStandaloneBinary,
+  recordInterruptedExitCode,
+  resetInterruptedExitCode,
   resolveCacheDir,
   resolveDataDir,
   resolveStateDir,
@@ -423,6 +428,16 @@ export type {
   IsAskQuestionElicitationInput,
   ParsedAskQuestion,
 } from "./ask-question.ts";
+
+export { promptAgentQuestions } from "./agent-question-prompt.ts";
+
+export type {
+  AgentQuestionCancelReason,
+  PromptAgentQuestionsOptions,
+  PromptAgentQuestionsResult,
+  RawTtyInputStream,
+  RawTtyOutputStream,
+} from "./agent-question-prompt.ts";
 
 export {
   buildAgyAcpArgs,
