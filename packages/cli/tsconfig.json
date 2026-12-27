@@ -8,5 +8,5 @@
   },
   "include": ["src/**/*", "scripts/**/*"],
   "exclude": ["node_modules", "dist", "test/**/*"],
-  "references": [{ "path": "../core" }, { "path": "../utils" }]
+  "references": [{ "path": "../core" }]
 }

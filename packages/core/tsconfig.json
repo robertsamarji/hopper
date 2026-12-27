@@ -11,6 +11,5 @@
     "types": ["bun", "node"]
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "test/**/*"],
-  "references": [{ "path": "../utils" }]
+  "exclude": ["node_modules", "dist", "test/**/*"]
 }

@@ -29,7 +29,6 @@
         "@bunli/runtime": "^0.3.2",
         "@bunli/tui": "^0.6.0",
         "@hopper/core": "workspace:^",
-        "@hopper/utils": "workspace:^",
         "@opentui/core": "0.1.97",
         "@opentui/react": "0.1.97",
         "react": "^19.3.1",
@@ -49,20 +48,10 @@
       "version": "0.1.0",
       "dependencies": {
         "@bunli/core": "latest",
-        "@hopper/utils": "workspace:^",
         "zod": "^4.6.7",
       },
       "devDependencies": {
         "@bunli/test": "latest",
-        "@tsconfig/bun": "1.0.12",
-        "@types/bun": "latest",
-        "typescript": "^7.1.2",
-      },
-    },
-    "packages/utils": {
-      "name": "@hopper/utils",
-      "version": "0.1.0",
-      "devDependencies": {
         "@tsconfig/bun": "1.0.12",
         "@types/bun": "latest",
         "typescript": "^7.1.2",
@@ -171,8 +160,6 @@
     "@hopper/cli": ["@hopper/cli@workspace:packages/cli"],
 
     "@hopper/core": ["@hopper/core@workspace:packages/core"],
-
-    "@hopper/utils": ["@hopper/utils@workspace:packages/utils"],
 
     "@humanfs/core": ["@humanfs/core@0.19.2", "", { "dependencies": { "@humanfs/types": "^0.15.0" } }, "sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA=="],
 
