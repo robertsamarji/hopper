@@ -524,19 +524,17 @@ describe("executeFlow confirmation gate", () => {
             });
           },
         },
-        runAgyProcess: async () => {
+        runAgyAcpTurn: async (turnOptions) => {
           callOrder.push("run:agy-step");
+          await turnOptions.onSessionEstablished?.("conv-1");
 
           return await Promise.resolve({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              conversation_id: "conv-1",
-              response: "Planned #7",
-              status: "SUCCESS",
-              duration_seconds: 1,
-              num_turns: 1,
-            }),
+            ok: true,
+            conversationId: "conv-1",
+            response: "Planned #7",
             stderr: "",
+            activeExecutionMs: 1000,
+            humanWaitMs: 0,
           });
         },
       }

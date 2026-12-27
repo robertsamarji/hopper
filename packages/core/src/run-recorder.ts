@@ -2,14 +2,15 @@ import type { AgyPromptTurnFailure } from "./agy-runner.ts";
 import type { CommandExecutionResult } from "./command-runner.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type {
+  PipelineAgentQuestionTarget,
   PipelineEvent,
   PipelinePromptMainTurn,
   PipelinePromptSummarizationResult,
   RunPipelineResult,
 } from "./pipeline-runner.ts";
-import { RunStoreError } from "./run-store.ts";
+import { RunStoreError, truncateHead, truncateTail } from "./run-store.ts";
 import type {
-  CapturedText,
+  RunAgentQuestionRound,
   RunCommandAttempt,
   RunCommandOutcome,
   RunCommandStepDetail,
@@ -27,11 +28,15 @@ import type {
   UpsertRunStepInput,
 } from "./run-store.ts";
 
+export {
+  RUN_CAPTURE_MAX_CHARS,
+  truncateHead,
+  truncateTail,
+} from "./run-store.ts";
+
 type RunCompletionOutcome =
   | { status: "succeeded" | "interrupted" }
   | { status: "failed"; failure: RunFailure };
-
-export const RUN_CAPTURE_MAX_CHARS = 65_536;
 
 interface CreateRunRecorderBaseOptions {
   store: RunStore;
@@ -78,44 +83,6 @@ interface ActiveCommandStepState extends ActiveStepStateBase {
 type ActiveStepState = ActivePromptStepState | ActiveCommandStepState;
 
 const defaultNow = (): Date => new Date();
-
-export const truncateHead = (
-  text: string,
-  maxChars: number = RUN_CAPTURE_MAX_CHARS
-): CapturedText => {
-  if (text.length <= maxChars) {
-    return {
-      text,
-      truncated: false,
-      omittedChars: 0,
-    };
-  }
-
-  return {
-    text: text.slice(0, maxChars),
-    truncated: true,
-    omittedChars: text.length - maxChars,
-  };
-};
-
-export const truncateTail = (
-  text: string,
-  maxChars: number = RUN_CAPTURE_MAX_CHARS
-): CapturedText => {
-  if (text.length <= maxChars) {
-    return {
-      text,
-      truncated: false,
-      omittedChars: 0,
-    };
-  }
-
-  return {
-    text: text.slice(text.length - maxChars),
-    truncated: true,
-    omittedChars: text.length - maxChars,
-  };
-};
 
 export const createRunIssueSnapshot = (
   issueContext: GitHubIssueContext
@@ -262,6 +229,55 @@ const resolveRunCompletionOutcome = (
   };
 };
 
+interface ReconciledPromptTimings {
+  humanWaitMs: number;
+  activeExecutionMs: number;
+}
+
+const reconcilePromptTimings = (params: {
+  existingHumanWaitMs: number;
+  eventHumanWaitMs: number;
+  eventActiveExecutionMs: number;
+  eventDurationMs: number;
+}): ReconciledPromptTimings => {
+  const humanWaitMs = Math.max(
+    params.existingHumanWaitMs,
+    params.eventHumanWaitMs
+  );
+
+  const activeExecutionMs =
+    params.eventActiveExecutionMs > 0 || params.eventHumanWaitMs > 0
+      ? params.eventActiveExecutionMs
+      : Math.max(0, params.eventDurationMs - humanWaitMs);
+
+  return { humanWaitMs, activeExecutionMs };
+};
+
+interface MutablePromptTarget {
+  conversationId: string | null;
+  humanWaitMs: number;
+  agentQuestions: RunAgentQuestionRound[];
+}
+
+const resolveMutablePromptTarget = (
+  state: ActiveStepState,
+  target: PipelineAgentQuestionTarget
+): MutablePromptTarget | null => {
+  if (target.kind === "prompt-step" && state.stepType === "prompt") {
+    return state.detail;
+  }
+
+  if (target.kind === "outcome-handler" && state.stepType === "command") {
+    const attempt = findCommandAttempt(state, target.attempt);
+
+    if (attempt?.outcomeHandler?.handlerAction === "prompt") {
+      return attempt.outcomeHandler;
+    }
+  }
+
+  return null;
+};
+
 const updateOutcomeHandlerFinished = (
   existing: RunOutcomeHandler,
   event: Extract<PipelineEvent, { type: "outcome-handler-finished" }>
@@ -280,10 +296,12 @@ const updateOutcomeHandlerFinished = (
   }
 
   if (event.handlerAction === "prompt" && existing.handlerAction === "prompt") {
-    const activeExecutionMs = Math.max(
-      0,
-      event.durationMs - existing.humanWaitMs
-    );
+    const { humanWaitMs, activeExecutionMs } = reconcilePromptTimings({
+      existingHumanWaitMs: existing.humanWaitMs,
+      eventHumanWaitMs: event.humanWaitMs,
+      eventActiveExecutionMs: event.activeExecutionMs,
+      eventDurationMs: event.durationMs,
+    });
 
     if (event.result.ok) {
       return {
@@ -295,6 +313,7 @@ const updateOutcomeHandlerFinished = (
         conversationId: event.result.conversationId,
         response: truncateHead(event.result.response),
         stderr: truncateTail(event.result.stderr),
+        humanWaitMs,
         activeExecutionMs,
         failure: null,
         nextAction: event.nextAction ?? null,
@@ -310,6 +329,7 @@ const updateOutcomeHandlerFinished = (
       durationMs: event.durationMs,
       status,
       includedPreamble: event.includedPreamble,
+      humanWaitMs,
       activeExecutionMs,
       failure: mapPromptFailure(event.result),
       nextAction: event.nextAction ?? null,
@@ -328,6 +348,21 @@ export const formatRunStoreDegradationWarning = (
   return `Run Store persistence disabled for this ${scopeLabel} (${error.reason}): ${error.message}`;
 };
 
+const upsertAgentQuestionRound = (
+  rounds: RunAgentQuestionRound[],
+  round: RunAgentQuestionRound
+): void => {
+  const existingIndex = rounds.findIndex(
+    (entry) => entry.round === round.round
+  );
+
+  if (existingIndex === -1) {
+    rounds.push(round);
+  } else {
+    rounds[existingIndex] = round;
+  }
+};
+
 export const createRunRecorder = (
   options: CreateRunRecorderOptions
 ): RunRecorder => {
@@ -338,6 +373,7 @@ export const createRunRecorder = (
 
   let degraded = false;
   let runId: string | null = null;
+  let totalHumanWaitMs = 0;
 
   const enterDegradedMode = (error: RunStoreError): void => {
     if (degraded) {
@@ -592,6 +628,66 @@ export const createRunRecorder = (
     persistStep(state);
   };
 
+  const handlePromptSessionEstablished = (
+    event: Extract<PipelineEvent, { type: "prompt-session-established" }>
+  ): void => {
+    const state = stepsBySequence.get(event.sequence);
+
+    if (state === undefined) {
+      return;
+    }
+
+    const promptTarget = resolveMutablePromptTarget(state, event.target);
+
+    if (promptTarget !== null) {
+      promptTarget.conversationId = event.conversationId;
+      persistStep(state);
+    }
+  };
+
+  const handleAgentQuestionAsked = (
+    event: Extract<PipelineEvent, { type: "agent-question-asked" }>
+  ): void => {
+    const state = stepsBySequence.get(event.sequence);
+
+    if (state === undefined) {
+      return;
+    }
+
+    const promptTarget = resolveMutablePromptTarget(state, event.target);
+
+    if (promptTarget !== null) {
+      upsertAgentQuestionRound(promptTarget.agentQuestions, event.round);
+      persistStep(state);
+    }
+  };
+
+  const handleAgentQuestionResolved = (
+    event: Extract<PipelineEvent, { type: "agent-question-resolved" }>
+  ): void => {
+    const state = stepsBySequence.get(event.sequence);
+
+    if (state === undefined) {
+      return;
+    }
+
+    const roundWaitMs = "waitMs" in event.round ? event.round.waitMs : 0;
+    const promptTarget = resolveMutablePromptTarget(state, event.target);
+
+    if (promptTarget !== null) {
+      upsertAgentQuestionRound(promptTarget.agentQuestions, event.round);
+      promptTarget.humanWaitMs += roundWaitMs;
+      persistStep(state);
+    }
+
+    if (roundWaitMs > 0) {
+      totalHumanWaitMs += roundWaitMs;
+      runStoreWrite((activeRunId) => {
+        options.store.setHumanWaitMs(activeRunId, totalHumanWaitMs);
+      });
+    }
+  };
+
   const handleStepFinished = (
     event: Extract<PipelineEvent, { type: "step-finished" }>
   ): void => {
@@ -607,10 +703,16 @@ export const createRunRecorder = (
 
     if (event.stepType === "prompt" && state.stepType === "prompt") {
       state.detail.includedPreamble = event.includedPreamble;
-      state.detail.activeExecutionMs = Math.max(
-        0,
-        event.durationMs - state.detail.humanWaitMs
-      );
+
+      const { humanWaitMs, activeExecutionMs } = reconcilePromptTimings({
+        existingHumanWaitMs: state.detail.humanWaitMs,
+        eventHumanWaitMs: event.humanWaitMs,
+        eventActiveExecutionMs: event.activeExecutionMs,
+        eventDurationMs: event.durationMs,
+      });
+
+      state.detail.humanWaitMs = humanWaitMs;
+      state.detail.activeExecutionMs = activeExecutionMs;
 
       if (event.mainTurn !== null) {
         applyMainTurnToPromptDetail(state.detail, event.mainTurn);
@@ -652,6 +754,24 @@ export const createRunRecorder = (
             event.conversationId
           );
         });
+
+        return;
+      }
+
+      case "prompt-session-established": {
+        handlePromptSessionEstablished(event);
+
+        return;
+      }
+
+      case "agent-question-asked": {
+        handleAgentQuestionAsked(event);
+
+        return;
+      }
+
+      case "agent-question-resolved": {
+        handleAgentQuestionResolved(event);
 
         return;
       }
@@ -713,6 +833,7 @@ export const createRunRecorder = (
           status: "failed",
           finishedAt,
           durationMs,
+          humanWaitMs: totalHumanWaitMs,
           failure: outcome.failure,
         });
 
@@ -723,6 +844,7 @@ export const createRunRecorder = (
         status: outcome.status,
         finishedAt,
         durationMs,
+        humanWaitMs: totalHumanWaitMs,
       });
     });
   };

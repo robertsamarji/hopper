@@ -1,5 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
+import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
 import type { AgyPromptProcessRunner } from "./agy-runner.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import { evaluateFlowFilter } from "./flow-filter.ts";
@@ -27,6 +28,12 @@ import {
   verifyIssueTargetRepo,
 } from "./issue-target.ts";
 import type { ParsedIssueTarget } from "./issue-target.ts";
+import type { PauseableTimerClock } from "./pauseable-timer.ts";
+import type {
+  AgentQuestionPolicy,
+  AgentQuestionPromptDriver,
+  AgyAcpTurnRunner,
+} from "./pipeline-runner.ts";
 import {
   createRunExecutionSession,
   isPromptCancelledError,
@@ -44,6 +51,7 @@ import {
   defaultStdout,
   EXIT_FAILURE,
   EXIT_OK,
+  isCIEnv,
 } from "./runtime.ts";
 import type {
   SignalEventTarget,
@@ -70,9 +78,11 @@ export interface IssueRunOptions {
   credentialsFilePath?: string;
   stdinIsTTY?: boolean;
   stdoutIsTTY?: boolean;
+  isCI?: boolean;
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   prompt?: IssuePrompt;
+  promptAgentQuestions?: AgentQuestionPromptDriver;
   spinner?: IssueSpinnerFactory | PromptSpinnerFactory;
   now?: () => Date;
   signal?: AbortSignal;
@@ -91,6 +101,9 @@ export interface IssueRunOptions {
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
   runAgyProcess?: AgyPromptProcessRunner;
+  runAgyAcpTurn?: AgyAcpTurnRunner;
+  spawnAcpProcess?: AgyAcpProcessSpawner;
+  clock?: PauseableTimerClock;
   runCommandProcess?: ShellCommandProcessRunner;
 }
 
@@ -241,6 +254,7 @@ const runRecordedPipeline = async (params: {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   stdoutIsTTY: boolean;
+  agentQuestionPolicy: AgentQuestionPolicy;
   spinnerFactory?: IssueSpinnerFactory;
   combinedSignal: AbortSignal;
   signalController: TwoStageSignalController;
@@ -271,6 +285,10 @@ const runRecordedPipeline = async (params: {
     fetch: options.fetch,
     runGhProcess: options.runGhProcess,
     runAgyProcess: options.runAgyProcess,
+    runAgyAcpTurn: options.runAgyAcpTurn,
+    spawnAcpProcess: options.spawnAcpProcess,
+    clock: options.clock,
+    agentQuestionPolicy: params.agentQuestionPolicy,
     runCommandProcess: options.runCommandProcess,
   });
 
@@ -432,6 +450,8 @@ export const executeIssue = async (
   const now = options.now ?? defaultNow;
   const stdinIsTTY = options.stdinIsTTY ?? process.stdin.isTTY;
   const stdoutIsTTY = options.stdoutIsTTY ?? process.stdout.isTTY;
+  const isCI = options.isCI ?? isCIEnv(env);
+  const isAttended = stdinIsTTY && stdoutIsTTY && !isCI;
   const spinnerFactory = normalizeSpinnerFactory(options.spinner);
 
   const preflight = await runLocalAndRepoPreflight(
@@ -482,6 +502,19 @@ export const executeIssue = async (
     }
 
     // 7. Collect secrets -> createRunRecorder -> runPipeline
+    const agentQuestionPolicy: AgentQuestionPolicy = isAttended
+      ? {
+          mode: "attended",
+          promptQuestions: options.promptAgentQuestions,
+          onRawCtrlC: () => {
+            signalController.triggerSigint();
+          },
+        }
+      : {
+          mode: "unattended",
+          context: isCI ? "ci" : "non-tty",
+        };
+
     return await runRecordedPipeline({
       preflight,
       auth: remote.auth,
@@ -492,6 +525,7 @@ export const executeIssue = async (
       stdout,
       stderr,
       stdoutIsTTY,
+      agentQuestionPolicy,
       spinnerFactory,
       combinedSignal,
       signalController,

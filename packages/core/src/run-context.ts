@@ -3,23 +3,39 @@ import type { CommandExecutionResult } from "./command-runner.ts";
 import { redactSensitiveTokens } from "./github-auth.ts";
 import type { CommandAddToContext } from "./hopper-config-schema.ts";
 import type { SecretRedactor } from "./redaction.ts";
+import type {
+  RunAgentQuestionAnswer,
+  RunAgentQuestionRound,
+} from "./run-store.ts";
 
 export const HOPPER_STEP_SUMMARIZATION_PROMPT = [
   "Provide a concise, factual handoff summary of the work completed in this step for subsequent steps in the Hopper Pipeline.",
-  "Do not modify files or execute tools; summarize only what was observed and done in this conversation.",
+  "Do not modify files, execute tools, or ask follow-up questions; summarize only what was observed and done in this conversation.",
   "Include:",
   "- Concrete files created, edited, or inspected and key changes made",
   "- Commands, checks, or tests run and their observed outcomes",
   "- Important decisions, assumptions, blockers, or remaining work",
+  "- User decisions, answers (and relevant skips) from mid-step Agent Questions and how they shaped the work",
   "- Structured review findings, verification verdicts, and per-criterion checklists verbatim when produced by this step",
   "Output only the summary text with no conversational preamble.",
 ].join("\n");
+
+export interface PromptRunContextQuestion {
+  prompt: string;
+  answer: { status: "answered"; value: string } | { status: "skipped" };
+}
+
+export interface PromptRunContextExchange {
+  round: number;
+  questions: PromptRunContextQuestion[];
+}
 
 export interface PromptRunContextEntry {
   type: "prompt";
   stepName: string;
   visit: number;
   summary: string;
+  agentQuestions?: PromptRunContextExchange[];
 }
 
 export type CommandRunContextOutcome =
@@ -76,6 +92,7 @@ export interface CreatePromptRunContextEntryInput {
   stepName: string;
   visit: number;
   summary: string;
+  agentQuestions?: readonly RunAgentQuestionRound[];
   redactor?: SecretRedactor;
 }
 
@@ -100,6 +117,12 @@ const escapeXmlAttribute = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+
+const escapeXmlText = (value: string): string =>
+  value
+    .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
 
@@ -148,14 +171,80 @@ const extractCommandOutcome = (
   };
 };
 
+const formatAgentQuestionAnswerValue = (
+  answer: Extract<RunAgentQuestionAnswer, { status: "answered" }>,
+  redactor?: SecretRedactor
+): string => {
+  const parts = answer.selectedOptions
+    .map((option) => redactText(option, redactor))
+    .filter((option) => option.length > 0);
+
+  if (answer.otherText !== null && answer.otherText.length > 0) {
+    parts.push(redactText(answer.otherText, redactor));
+  }
+
+  return parts.join(", ");
+};
+
+const toPromptRunContextExchanges = (
+  rounds: readonly RunAgentQuestionRound[],
+  redactor?: SecretRedactor
+): PromptRunContextExchange[] => {
+  const exchanges: PromptRunContextExchange[] = [];
+
+  for (const round of rounds) {
+    const questions: PromptRunContextQuestion[] = [];
+
+    for (const question of round.questions) {
+      const redactedPrompt = redactText(question.prompt, redactor);
+
+      if (question.answer.status === "answered") {
+        questions.push({
+          prompt: redactedPrompt,
+          answer: {
+            status: "answered",
+            value: formatAgentQuestionAnswerValue(question.answer, redactor),
+          },
+        });
+      } else {
+        questions.push({
+          prompt: redactedPrompt,
+          answer: { status: "skipped" },
+        });
+      }
+    }
+
+    if (questions.length > 0) {
+      exchanges.push({ round: round.round, questions });
+    }
+  }
+
+  return exchanges;
+};
+
 export const createPromptRunContextEntry = (
   input: CreatePromptRunContextEntryInput
-): PromptRunContextEntry => ({
-  type: "prompt",
-  stepName: input.stepName,
-  visit: input.visit,
-  summary: redactText(input.summary.trim(), input.redactor),
-});
+): PromptRunContextEntry => {
+  const entry: PromptRunContextEntry = {
+    type: "prompt",
+    stepName: input.stepName,
+    visit: input.visit,
+    summary: redactText(input.summary.trim(), input.redactor),
+  };
+
+  if (input.agentQuestions !== undefined && input.agentQuestions.length > 0) {
+    const exchanges = toPromptRunContextExchanges(
+      input.agentQuestions,
+      input.redactor
+    );
+
+    if (exchanges.length > 0) {
+      entry.agentQuestions = exchanges;
+    }
+  }
+
+  return entry;
+};
 
 export const createCommandRunContextEntry = (
   input: CreateCommandRunContextEntryInput
@@ -274,13 +363,48 @@ const formatCommandStepContextXml = (entry: CommandRunContextEntry): string => {
   return lines.join("\n");
 };
 
+const formatAgentQuestionsXml = (
+  exchanges: readonly PromptRunContextExchange[]
+): string[] => {
+  const lines = ["<agent-questions>"];
+
+  for (const exchange of exchanges) {
+    lines.push(`<exchange round="${exchange.round}">`);
+
+    for (const question of exchange.questions) {
+      const escapedPrompt = escapeXmlAttribute(question.prompt);
+
+      if (question.answer.status === "skipped") {
+        lines.push(`<question prompt="${escapedPrompt}" skipped="true" />`);
+      } else {
+        lines.push(
+          `<question prompt="${escapedPrompt}">${escapeXmlText(question.answer.value)}</question>`
+        );
+      }
+    }
+
+    lines.push("</exchange>");
+  }
+
+  lines.push("</agent-questions>");
+
+  return lines;
+};
+
 const formatStepContextXml = (entry: RunContextEntry): string => {
   if (entry.type === "prompt") {
-    return [
+    const lines = [
       `<step-context name="${escapeXmlAttribute(entry.stepName)}" type="prompt" visit="${entry.visit}">`,
       entry.summary,
-      "</step-context>",
-    ].join("\n");
+    ];
+
+    if (entry.agentQuestions !== undefined && entry.agentQuestions.length > 0) {
+      lines.push(...formatAgentQuestionsXml(entry.agentQuestions));
+    }
+
+    lines.push("</step-context>");
+
+    return lines.join("\n");
   }
 
   return formatCommandStepContextXml(entry);

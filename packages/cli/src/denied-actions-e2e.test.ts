@@ -15,6 +15,7 @@ import type {
   IssueRunOptions,
 } from "@hopper/core";
 
+import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import {
   buildAccordionRows,
   buildDefaultExpandedNodes,
@@ -156,12 +157,27 @@ describe("denied_actions end-to-end surfacing", () => {
     const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
     const liveLines: string[] = [];
 
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-stderr-deny",
+          permissionRequests: [
+            { name: "command", title: "Bash" },
+            { name: "command", title: "Bash" },
+          ],
+          finalChunks: ["Partial response"],
+          stderr: "Bash tool denied by policy",
+        },
+      ],
+    });
+
     try {
       const result = await executeIssue(
         ["135"],
         {},
         {
           cwd: projectDir,
+          env: harness.env(),
           stdoutIsTTY: false,
           runStore: store,
           detectOriginRepo: async () =>
@@ -170,20 +186,6 @@ describe("denied_actions end-to-end surfacing", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
-          runAgyProcess: async () =>
-            await Promise.resolve({
-              exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-stderr-deny",
-                status: "SUCCESS",
-                response: "Partial response",
-                denied_actions: [
-                  { action: "command", display_name: "Bash" },
-                  { action: "command", display_name: "Bash" },
-                ],
-              }),
-              stderr: "Bash tool denied by policy",
-            }),
           stdout: (line) => {
             liveLines.push(line);
           },
@@ -208,7 +210,7 @@ describe("denied_actions end-to-end surfacing", () => {
       const show = inspectRunShow(store, runId);
       expect(show.plainText).toContain("Failure (permission-denied):");
       expect(show.plainText).toContain(
-        "    Details: exit=0 | status=SUCCESS | denied=command (Bash) ×2"
+        "    Details: exit=0 | reason=end_turn | denied=command (Bash) ×2"
       );
       expect(show.plainText).toContain("    Stdout:");
       expect(show.plainText).toContain("    Stderr:");
@@ -224,6 +226,7 @@ describe("denied_actions end-to-end surfacing", () => {
         expect(saved.steps[0]?.detail.stepType).toBe("prompt");
 
         if (saved.steps[0]?.detail.stepType === "prompt") {
+          expect(saved.steps[0].detail.conversationId).toBe("conv-stderr-deny");
           expect(saved.steps[0].detail.failure?.kind).toBe("permission-denied");
           expect(saved.steps[0].detail.failure?.deniedActions).toEqual([
             { action: "command", display_name: "Bash" },
@@ -237,7 +240,7 @@ describe("denied_actions end-to-end surfacing", () => {
 
         expect(failureRow?.expanded).toBe(true);
         expect(failureRow?.bodyText).toContain(
-          "details: exit=0 | status=SUCCESS | denied=command (Bash) ×2"
+          "details: exit=0 | reason=end_turn | denied=command (Bash) ×2"
         );
         expect(failureRow?.bodyText).toContain("--- stdout ---");
         expect(failureRow?.bodyText).toContain("--- stderr ---");
@@ -250,6 +253,7 @@ describe("denied_actions end-to-end surfacing", () => {
         ).toBe(true);
       }
     } finally {
+      harness.cleanup();
       store.close();
     }
   });
@@ -264,12 +268,24 @@ describe("denied_actions end-to-end surfacing", () => {
 
     const liveLinesA: string[] = [];
 
+    const harnessA = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-subagent-partial",
+          permissionRequests: [{ name: "command", title: "Bash" }],
+          finalChunks: ["Delegating checks to sub-agent\nSub-agent started"],
+          stderr: "",
+        },
+      ],
+    });
+
     try {
       const resultA = await executeIssue(
         ["135"],
         {},
         {
           cwd: projectDirA,
+          env: harnessA.env(),
           stdoutIsTTY: false,
           runStore: storeA,
           detectOriginRepo: async () =>
@@ -278,17 +294,6 @@ describe("denied_actions end-to-end surfacing", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
-          runAgyProcess: async () =>
-            await Promise.resolve({
-              exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-subagent-partial",
-                status: "SUCCESS",
-                response: "Delegating checks to sub-agent\nSub-agent started",
-                denied_actions: [{ action: "command", display_name: "Bash" }],
-              }),
-              stderr: "",
-            }),
           stdout: (line) => {
             liveLinesA.push(line);
           },
@@ -307,7 +312,7 @@ describe("denied_actions end-to-end surfacing", () => {
       const runIdA = storeA.listRuns()[0]?.id ?? "";
       const showA = inspectRunShow(storeA, runIdA);
       expect(showA.plainText).toContain(
-        "    Details: exit=0 | status=SUCCESS | denied=command (Bash)"
+        "    Details: exit=0 | reason=end_turn | denied=command (Bash)"
       );
       expect(showA.plainText).toContain("    Stdout:");
 
@@ -322,10 +327,11 @@ describe("denied_actions end-to-end surfacing", () => {
 
         const failureRowA = rowsA.find((row) => row.id === "step:1:failure");
         expect(failureRowA?.bodyText).toContain(
-          "details: exit=0 | status=SUCCESS | denied=command (Bash)"
+          "details: exit=0 | reason=end_turn | denied=command (Bash)"
         );
       }
     } finally {
+      harnessA.cleanup();
       storeA.close();
     }
 
@@ -338,12 +344,24 @@ describe("denied_actions end-to-end surfacing", () => {
 
     const liveLinesB: string[] = [];
 
+    const harnessB = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-subagent-empty",
+          permissionRequests: [{ name: "write_file", title: "WriteFile" }],
+          finalChunks: [],
+          stderr: "",
+        },
+      ],
+    });
+
     try {
       const resultB = await executeIssue(
         ["135"],
         {},
         {
           cwd: projectDirB,
+          env: harnessB.env(),
           stdoutIsTTY: false,
           runStore: storeB,
           detectOriginRepo: async () =>
@@ -352,19 +370,6 @@ describe("denied_actions end-to-end surfacing", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
-          runAgyProcess: async () =>
-            await Promise.resolve({
-              exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-subagent-empty",
-                status: "SUCCESS",
-                response: "",
-                denied_actions: [
-                  { action: "write_file", display_name: "WriteFile" },
-                ],
-              }),
-              stderr: "",
-            }),
           stdout: (line) => {
             liveLinesB.push(line);
           },
@@ -385,9 +390,10 @@ describe("denied_actions end-to-end surfacing", () => {
       const runIdB = storeB.listRuns()[0]?.id ?? "";
       const showB = inspectRunShow(storeB, runIdB);
       expect(showB.plainText).toContain(
-        "    Details: exit=0 | status=SUCCESS | denied=write_file (WriteFile)"
+        "    Details: exit=0 | reason=end_turn | denied=write_file (WriteFile)"
       );
     } finally {
+      harnessB.cleanup();
       storeB.close();
     }
   });
@@ -427,12 +433,24 @@ describe("denied_actions end-to-end surfacing", () => {
     const projectDir = makeTempProject(config);
     const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
 
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-handler-err",
+          permissionRequests: [{ name: "command", title: "Bash" }],
+          stderr: "handler error stderr",
+          exitCode: 1,
+        },
+      ],
+    });
+
     try {
       const result = await executeIssue(
         ["135"],
         {},
         {
           cwd: projectDir,
+          env: harness.env(),
           stdoutIsTTY: false,
           runStore: store,
           detectOriginRepo: async () =>
@@ -449,17 +467,6 @@ describe("denied_actions end-to-end surfacing", () => {
               stdout: "",
               stderr: "test failed",
             }),
-          runAgyProcess: async () =>
-            await Promise.resolve({
-              exitCode: 1,
-              stdout: JSON.stringify({
-                conversation_id: "conv-handler-err",
-                status: "ERROR",
-                error: "Turn failed",
-                denied_actions: [{ action: "command", display_name: "Bash" }],
-              }),
-              stderr: "handler error stderr",
-            }),
           stdout: () => {},
           stderr: () => {},
         }
@@ -472,7 +479,7 @@ describe("denied_actions end-to-end surfacing", () => {
 
       expect(show.plainText).toContain("Failure (agy-error):");
       expect(show.plainText).toContain(
-        "        Details: exit=1 | status=ERROR | denied=command (Bash)"
+        "        Details: exit=1 | reason=end_turn | denied=command (Bash)"
       );
       const saved = store.getRun(runId);
       expect(saved).not.toBeNull();
@@ -486,6 +493,7 @@ describe("denied_actions end-to-end surfacing", () => {
           expect(handler?.handlerAction).toBe("prompt");
 
           if (handler?.handlerAction === "prompt") {
+            expect(handler.conversationId).toBe("conv-handler-err");
             expect(handler.failure?.kind).toBe("agy-error");
             expect(handler.failure?.deniedActions).toEqual([
               { action: "command", display_name: "Bash" },
@@ -504,10 +512,11 @@ describe("denied_actions end-to-end surfacing", () => {
 
         expect(handlerFailureRow?.expanded).toBe(true);
         expect(handlerFailureRow?.bodyText).toContain(
-          "details: exit=1 | status=ERROR | denied=command (Bash)"
+          "details: exit=1 | reason=end_turn | denied=command (Bash)"
         );
       }
     } finally {
+      harness.cleanup();
       store.close();
     }
   });

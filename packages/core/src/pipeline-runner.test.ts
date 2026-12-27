@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
 import type {
-  AgyPromptProcessOptions,
-  AgyPromptProcessRunner,
-} from "./agy-runner.ts";
+  AgyAcpTurnFailure,
+  AgyAcpTurnSuccess,
+  RunAgyAcpTurnOptions,
+} from "./agy-acp.ts";
+import type { AgyPromptProcessOptions } from "./agy-runner.ts";
 import type {
   ShellCommandProcessOptions,
   ShellCommandProcessRunner,
@@ -18,7 +20,7 @@ import type {
   SharedPipeline,
 } from "./hopper-config-schema.ts";
 import { runPipeline } from "./pipeline-runner.ts";
-import type { PipelineEvent } from "./pipeline-runner.ts";
+import type { AgyAcpTurnRunner, PipelineEvent } from "./pipeline-runner.ts";
 import { createSecretRedactor } from "./redaction.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 
@@ -77,6 +79,34 @@ interface RecordedAgyCall {
   options: AgyPromptProcessOptions;
 }
 
+const succeedAcpTurn = async (
+  options: RunAgyAcpTurnOptions,
+  result: {
+    conversationId: string;
+    response: string;
+    stderr?: string;
+    activeExecutionMs?: number;
+    humanWaitMs?: number;
+  }
+): Promise<AgyAcpTurnSuccess> => {
+  await options.onSessionEstablished?.(result.conversationId);
+
+  const stderr = result.stderr ?? "";
+
+  if (stderr.length > 0) {
+    options.onStderr?.(stderr);
+  }
+
+  return {
+    ok: true,
+    conversationId: result.conversationId,
+    response: result.response,
+    stderr,
+    activeExecutionMs: result.activeExecutionMs ?? 100,
+    humanWaitMs: result.humanWaitMs ?? 0,
+  };
+};
+
 describe("runPipeline (Prompt Steps)", () => {
   it("runs isolated multi-step prompt Pipeline with fresh conversation and XML preamble on every turn", async () => {
     const pipeline: IsolatedPipeline = {
@@ -106,21 +136,16 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    const calls: RecordedAgyCall[] = [];
+    const calls: RunAgyAcpTurnOptions[] = [];
     let turnIndex = 0;
 
-    const runAgyProcess: AgyPromptProcessRunner = async (args, options) => {
-      calls.push({ args, options });
+    const runAgyAcpTurn: AgyAcpTurnRunner = async (options) => {
+      calls.push(options);
       turnIndex += 1;
 
-      return await Promise.resolve({
-        exitCode: 0,
-        stdout: JSON.stringify({
-          conversation_id: `isolated-conv-${turnIndex}`,
-          status: "SUCCESS",
-          response: `Done turn ${turnIndex}`,
-        }),
-        stderr: "",
+      return await succeedAcpTurn(options, {
+        conversationId: `isolated-conv-${turnIndex}`,
+        response: `Done turn ${turnIndex}`,
       });
     };
 
@@ -134,45 +159,37 @@ describe("runPipeline (Prompt Steps)", () => {
         [".hopper/prompts/implement.md", "Implement #{{issue.number}} now."],
       ]),
       fetchIssueContext: createStaticIssueContextFetcher(true),
-      runAgyProcess,
+      runAgyAcpTurn,
     });
 
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(2);
 
-    // Neither isolated turn passes --conversation
-    expect(calls[0]?.args).not.toContain("--conversation");
-    expect(calls[1]?.args).not.toContain("--conversation");
+    // Neither isolated turn passes conversationId
+    expect(calls[0]?.conversationId).toBeUndefined();
+    expect(calls[1]?.conversationId).toBeUndefined();
 
-    // Each turn uses its own model, permissions flag, and conditional --disable-slash-commands
-    expect(calls[0]?.args).toContain("gemini-4-neon-high");
-    expect(calls[0]?.args).toContain("--mode");
-    expect(calls[0]?.args).toContain("plan");
-    expect(calls[0]?.args).not.toContain("--disable-slash-commands");
-    expect(calls[1]?.args).toContain("gemini-4-neon-xhigh");
-    expect(calls[1]?.args).toContain("--mode");
-    expect(calls[1]?.args).toContain("auto");
-    expect(calls[1]?.args).toContain("--disable-slash-commands");
+    // Each turn uses its own model, permissions, and timeout
+    expect(calls[0]?.model).toBe("gemini-4-neon-high");
+    expect(calls[0]?.permissions).toBe("plan");
+    expect(calls[0]?.timeoutSeconds).toBe(120);
+    expect(calls[1]?.model).toBe("gemini-4-neon-xhigh");
+    expect(calls[1]?.permissions).toBe("auto");
+    expect(calls[1]?.timeoutSeconds).toBe(600);
 
     // Both turns receive the XML preamble with target + parent issue
-    expect(calls[0]?.options.stdin).toContain('<hopper-issue number="44"');
-    expect(calls[0]?.options.stdin).toContain(
-      '<hopper-parent-issue number="38"'
-    );
-    expect(calls[0]?.options.stdin).toContain(
-      "Plan issue #44 ({{other.var}})."
-    );
+    expect(calls[0]?.promptText).toContain('<hopper-issue number="44"');
+    expect(calls[0]?.promptText).toContain('<hopper-parent-issue number="38"');
+    expect(calls[0]?.promptText).toContain("Plan issue #44 ({{other.var}}).");
 
     // Untrusted issue fields keep literal {{issue.number}} untouched
-    expect(calls[0]?.options.stdin).toContain(
+    expect(calls[0]?.promptText).toContain(
       "Untrusted body mentioning {{issue.number}}."
     );
 
-    expect(calls[1]?.options.stdin).toContain('<hopper-issue number="44"');
-    expect(calls[1]?.options.stdin).toContain(
-      '<hopper-parent-issue number="38"'
-    );
-    expect(calls[1]?.options.stdin).toContain("Implement #44 now.");
+    expect(calls[1]?.promptText).toContain('<hopper-issue number="44"');
+    expect(calls[1]?.promptText).toContain('<hopper-parent-issue number="38"');
+    expect(calls[1]?.promptText).toContain("Implement #44 now.");
 
     if (result.ok) {
       expect(result.conversation).toBe("isolated");
@@ -228,19 +245,14 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    const calls: RecordedAgyCall[] = [];
+    const calls: RunAgyAcpTurnOptions[] = [];
 
-    const runAgyProcess: AgyPromptProcessRunner = async (args, options) => {
-      calls.push({ args, options });
+    const runAgyAcpTurn: AgyAcpTurnRunner = async (options) => {
+      calls.push(options);
 
-      return await Promise.resolve({
-        exitCode: 0,
-        stdout: JSON.stringify({
-          conversation_id: "shared-conv-99",
-          status: "SUCCESS",
-          response: "ok",
-        }),
-        stderr: "",
+      return await succeedAcpTurn(options, {
+        conversationId: "shared-conv-99",
+        response: "ok",
       });
     };
 
@@ -252,34 +264,30 @@ describe("runPipeline (Prompt Steps)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess,
+      runAgyAcpTurn,
     });
 
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(3);
 
-    // Turn 1: fresh conversation + XML preamble; plan mode omits --disable-slash-commands
-    expect(calls[0]?.args).not.toContain("--conversation");
-    expect(calls[0]?.args).toContain("--mode");
-    expect(calls[0]?.args).toContain("plan");
-    expect(calls[0]?.args).not.toContain("--disable-slash-commands");
-    expect(calls[0]?.options.stdin).toContain('<hopper-issue number="44"');
-    expect(calls[0]?.options.stdin).toContain("Analyze #44");
+    // Turn 1: fresh conversation + XML preamble
+    expect(calls[0]?.conversationId).toBeUndefined();
+    expect(calls[0]?.model).toBe("gemini-4-neon-high");
+    expect(calls[0]?.permissions).toBe("plan");
+    expect(calls[0]?.promptText).toContain('<hopper-issue number="44"');
+    expect(calls[0]?.promptText).toContain("Analyze #44");
 
-    // Turn 2: --conversation shared-conv-99, own model & permissions, NO preamble
-    expect(calls[1]?.args).toContain("--conversation");
-    expect(calls[1]?.args).toContain("shared-conv-99");
-    expect(calls[1]?.args).toContain("gemini-helium-low");
-    expect(calls[1]?.args).toContain("accept-edits");
-    expect(calls[1]?.args).toContain("--disable-slash-commands");
-    expect(calls[1]?.options.stdin).toBe("Edit #44");
+    // Turn 2: conversationId shared-conv-99, own model & permissions, NO preamble
+    expect(calls[1]?.conversationId).toBe("shared-conv-99");
+    expect(calls[1]?.model).toBe("gemini-helium-low");
+    expect(calls[1]?.permissions).toBe("accept-edits");
+    expect(calls[1]?.promptText).toBe("Edit #44");
 
-    // Turn 3: --conversation shared-conv-99, dangerously-skip, NO preamble
-    expect(calls[2]?.args).toContain("--conversation");
-    expect(calls[2]?.args).toContain("shared-conv-99");
-    expect(calls[2]?.args).toContain("--dangerously-skip-permissions");
-    expect(calls[2]?.args).toContain("--disable-slash-commands");
-    expect(calls[2]?.options.stdin).toBe("Finalize #44");
+    // Turn 3: conversationId shared-conv-99, dangerously-skip, NO preamble
+    expect(calls[2]?.conversationId).toBe("shared-conv-99");
+    expect(calls[2]?.model).toBe("gemini-4-neon-xhigh");
+    expect(calls[2]?.permissions).toBe("dangerously-skip");
+    expect(calls[2]?.promptText).toBe("Finalize #44");
 
     if (result.ok && result.conversation === "shared") {
       expect(result.sharedConversationId).toBe("shared-conv-99");
@@ -314,22 +322,33 @@ describe("runPipeline (Prompt Steps)", () => {
       ],
     };
 
-    const calls: RecordedAgyCall[] = [];
+    const calls: RunAgyAcpTurnOptions[] = [];
 
-    const runAgyProcess: AgyPromptProcessRunner = async (args, options) => {
-      calls.push({ args, options });
+    const runAgyAcpTurn: AgyAcpTurnRunner = async (options) => {
+      calls.push(options);
 
-      return await Promise.resolve({
+      const failure: AgyAcpTurnFailure = {
+        ok: false,
+        kind: "agy-error",
+        message: "Quota exceeded",
+        conversationId: "conv-err",
         exitCode: 3,
-        stdout: JSON.stringify({
-          conversation_id: "conv-err",
-          status: "ERROR",
-          finished_reason: "error",
-          error: "Quota exceeded",
-        }),
+        status: null,
+        finishedReason: "error",
+        agyError: {
+          short_error: "Quota exceeded",
+          status: "RESOURCE_EXHAUSTED",
+          error_code: 429,
+        },
+        deniedActions: [],
+        stdout: null,
         stderr:
           'AGY_ERROR: {"short_error":"Quota exceeded","status":"RESOURCE_EXHAUSTED","error_code":429}',
-      });
+        activeExecutionMs: 120,
+        humanWaitMs: 0,
+      };
+
+      return await Promise.resolve(failure);
     };
 
     const result = await runPipeline({
@@ -340,7 +359,7 @@ describe("runPipeline (Prompt Steps)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess,
+      runAgyAcpTurn,
     });
 
     expect(calls).toHaveLength(1);
@@ -389,10 +408,13 @@ describe("runPipeline (Prompt Steps)", () => {
           message: "Issue #44 was not found.",
           httpStatus: 404,
         }),
-      runAgyProcess: async () => {
+      runAgyAcpTurn: async (options) => {
         agyInvoked = true;
 
-        return await Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+        return await succeedAcpTurn(options, {
+          conversationId: "unused",
+          response: "",
+        });
       },
     });
 
@@ -431,14 +453,10 @@ describe("runPipeline (Prompt Steps)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess: async () =>
-        await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "conv-review",
-            status: "SUCCESS",
-            response: "LGTM",
-          }),
+      runAgyAcpTurn: async (options) =>
+        await succeedAcpTurn(options, {
+          conversationId: "conv-review",
+          response: "LGTM",
           stderr: "soft-deny warning\n",
         }),
       onAgyStderr: (stderr, context) => {
@@ -653,17 +671,12 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stderr: `err-${attempt}`,
         });
       },
-      runAgyProcess: async () => {
+      runAgyAcpTurn: async (options) => {
         events.push(`handler-${attempt}`);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: `fix-conv-${attempt}`,
-            status: "SUCCESS",
-            response: "attempted fix",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: `fix-conv-${attempt}`,
+          response: "attempted fix",
         });
       },
     });
@@ -924,7 +937,7 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const agyCalls: RunAgyAcpTurnOptions[] = [];
 
     const result = await runPipeline({
       pipeline,
@@ -941,17 +954,12 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: `prefix-${TOKEN_AUTH.token}-TAIL_OUT_123`,
           stderr: "ERR_SHORT",
         }),
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        agyCalls.push(options);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "shared-from-handler",
-            status: "SUCCESS",
-            response: "done",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: "shared-from-handler",
+          response: "done",
         });
       },
     });
@@ -960,31 +968,30 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
     expect(agyCalls).toHaveLength(2);
 
     // First prompt turn was the prompt Outcome Handler: fresh conversation + preamble + trigger XML + prompt
-    expect(agyCalls[0]?.args).not.toContain("--conversation");
-    const handlerStdin = agyCalls[0]?.options.stdin ?? "";
-    expect(handlerStdin).toContain('<hopper-issue number="44"');
-    expect(handlerStdin).toContain(
+    expect(agyCalls[0]?.conversationId).toBeUndefined();
+    const handlerPrompt = agyCalls[0]?.promptText ?? "";
+    expect(handlerPrompt).toContain('<hopper-issue number="44"');
+    expect(handlerPrompt).toContain(
       '<hopper-trigger-command status="failed" exit-code="1">'
     );
-    expect(handlerStdin).toContain("<command>bun run test</command>");
-    expect(handlerStdin).toContain("TAIL_OUT_123");
-    expect(handlerStdin).toContain("[... truncated");
-    expect(handlerStdin).not.toContain(TOKEN_AUTH.token);
-    expect(handlerStdin).toContain("<stderr>\nERR_SHORT\n</stderr>");
-    expect(handlerStdin).toContain("Fix test failure for #44");
+    expect(handlerPrompt).toContain("<command>bun run test</command>");
+    expect(handlerPrompt).toContain("TAIL_OUT_123");
+    expect(handlerPrompt).toContain("[... truncated");
+    expect(handlerPrompt).not.toContain(TOKEN_AUTH.token);
+    expect(handlerPrompt).toContain("<stderr>\nERR_SHORT\n</stderr>");
+    expect(handlerPrompt).toContain("Fix test failure for #44");
 
     // Ordering: preamble -> trigger-command -> prompt
-    expect(handlerStdin.indexOf("<hopper-issue")).toBeLessThan(
-      handlerStdin.indexOf("<hopper-trigger-command")
+    expect(handlerPrompt.indexOf("<hopper-issue")).toBeLessThan(
+      handlerPrompt.indexOf("<hopper-trigger-command")
     );
-    expect(handlerStdin.indexOf("<hopper-trigger-command")).toBeLessThan(
-      handlerStdin.indexOf("Fix test failure for #44")
+    expect(handlerPrompt.indexOf("<hopper-trigger-command")).toBeLessThan(
+      handlerPrompt.indexOf("Fix test failure for #44")
     );
 
     // Second prompt turn (Summary step): reuses shared conversation_id, NO preamble
-    expect(agyCalls[1]?.args).toContain("--conversation");
-    expect(agyCalls[1]?.args).toContain("shared-from-handler");
-    expect(agyCalls[1]?.options.stdin).toBe("Wrap up #44");
+    expect(agyCalls[1]?.conversationId).toBe("shared-from-handler");
+    expect(agyCalls[1]?.promptText).toBe("Wrap up #44");
 
     if (result.ok && result.conversation === "shared") {
       expect(result.sharedConversationId).toBe("shared-from-handler");
@@ -1031,16 +1038,29 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: "",
           stderr: "failed",
         }),
-      runAgyProcess: async () =>
-        await Promise.resolve({
+      runAgyAcpTurn: async () => {
+        const failure: AgyAcpTurnFailure = {
+          ok: false,
+          kind: "agy-error",
+          message: "Timed out",
+          conversationId: null,
           exitCode: 3,
-          stdout: JSON.stringify({
-            status: "ERROR",
-            finished_reason: "timeout",
-          }),
+          status: null,
+          finishedReason: "timeout",
+          agyError: {
+            short_error: "Timed out",
+            status: "DEADLINE_EXCEEDED",
+          },
+          deniedActions: [],
+          stdout: null,
           stderr:
             'AGY_ERROR: {"short_error":"Timed out","status":"DEADLINE_EXCEEDED"}',
-        }),
+          activeExecutionMs: 120_000,
+          humanWaitMs: 0,
+        };
+
+        return await Promise.resolve(failure);
+      },
     });
 
     expect(result.ok).toBe(false);
@@ -1106,7 +1126,7 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
     };
 
     const ranCommands: string[] = [];
-    const agyCalls: RecordedAgyCall[] = [];
+    const agyCalls: RunAgyAcpTurnOptions[] = [];
 
     const result = await runPipeline({
       pipeline,
@@ -1126,17 +1146,12 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stderr: "",
         });
       },
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        agyCalls.push(options);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "iso-handler-conv",
-            status: "SUCCESS",
-            response: "noted",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: "iso-handler-conv",
+          response: "noted",
         });
       },
     });
@@ -1144,17 +1159,16 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
     expect(result.ok).toBe(true);
     expect(ranCommands).toEqual(["check", "finish"]);
     expect(agyCalls).toHaveLength(1);
-    expect(agyCalls[0]?.args).not.toContain("--conversation");
-    expect(agyCalls[0]?.args).toContain("--mode");
-    expect(agyCalls[0]?.args).toContain("plan");
-    expect(agyCalls[0]?.args).not.toContain("--disable-slash-commands");
-    expect(agyCalls[0]?.options.stdin).toContain('<hopper-issue number="44"');
-    expect(agyCalls[0]?.options.stdin).toContain(
+    expect(agyCalls[0]?.conversationId).toBeUndefined();
+    expect(agyCalls[0]?.model).toBe("gemini-helium-low");
+    expect(agyCalls[0]?.permissions).toBe("plan");
+    expect(agyCalls[0]?.promptText).toContain('<hopper-issue number="44"');
+    expect(agyCalls[0]?.promptText).toContain(
       '<hopper-trigger-command status="succeeded" exit-code="0">'
     );
   });
 
-  it("omits --disable-slash-commands only for plan mode on onSuccess and onFail prompt Outcome Handlers", async () => {
+  it("forwards permissions modes to ACP turns on onSuccess and onFail prompt Outcome Handlers", async () => {
     const pipeline: IsolatedPipeline = {
       conversation: "isolated",
       steps: [
@@ -1233,7 +1247,7 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const agyCalls: RunAgyAcpTurnOptions[] = [];
 
     const result = await runPipeline({
       pipeline,
@@ -1250,42 +1264,22 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: command,
           stderr: "",
         }),
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        agyCalls.push(options);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: `handler-conv-${agyCalls.length}`,
-            status: "SUCCESS",
-            response: "handled",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: `handler-conv-${agyCalls.length}`,
+          response: "handled",
         });
       },
     });
 
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(4);
-
-    // onFail with plan omits --disable-slash-commands
-    expect(agyCalls[0]?.args).toContain("--mode");
-    expect(agyCalls[0]?.args).toContain("plan");
-    expect(agyCalls[0]?.args).not.toContain("--disable-slash-commands");
-
-    // onSuccess with accept-edits retains --disable-slash-commands
-    expect(agyCalls[1]?.args).toContain("--mode");
-    expect(agyCalls[1]?.args).toContain("accept-edits");
-    expect(agyCalls[1]?.args).toContain("--disable-slash-commands");
-
-    // onFail with auto retains --disable-slash-commands
-    expect(agyCalls[2]?.args).toContain("--mode");
-    expect(agyCalls[2]?.args).toContain("auto");
-    expect(agyCalls[2]?.args).toContain("--disable-slash-commands");
-
-    // onSuccess with dangerously-skip retains --disable-slash-commands
-    expect(agyCalls[3]?.args).toContain("--dangerously-skip-permissions");
-    expect(agyCalls[3]?.args).toContain("--disable-slash-commands");
+    expect(agyCalls[0]?.permissions).toBe("plan");
+    expect(agyCalls[1]?.permissions).toBe("accept-edits");
+    expect(agyCalls[2]?.permissions).toBe("auto");
+    expect(agyCalls[3]?.permissions).toBe("dangerously-skip");
   });
 
   it("reuses existing shared conversation_id in prompt Outcome Handler without duplicating issue preamble", async () => {
@@ -1321,7 +1315,7 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const agyCalls: RunAgyAcpTurnOptions[] = [];
 
     const result = await runPipeline({
       pipeline,
@@ -1338,30 +1332,24 @@ describe("runPipeline (Command Steps & Outcome Handlers)", () => {
           stdout: "",
           stderr: "boom",
         }),
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        agyCalls.push(options);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "shared-existing-conv",
-            status: "SUCCESS",
-            response: "ok",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: "shared-existing-conv",
+          response: "ok",
         });
       },
     });
 
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(2);
-    expect(agyCalls[1]?.args).toContain("--conversation");
-    expect(agyCalls[1]?.args).toContain("shared-existing-conv");
-    expect(agyCalls[1]?.options.stdin).not.toContain("<hopper-issue");
-    expect(agyCalls[1]?.options.stdin).toContain(
+    expect(agyCalls[1]?.conversationId).toBe("shared-existing-conv");
+    expect(agyCalls[1]?.promptText).not.toContain("<hopper-issue");
+    expect(agyCalls[1]?.promptText).toContain(
       '<hopper-trigger-command status="failed" exit-code="1">'
     );
-    expect(agyCalls[1]?.options.stdin).toContain("Fix #44");
+    expect(agyCalls[1]?.promptText).toContain("Fix #44");
   });
 });
 
@@ -1399,23 +1387,25 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const acpCalls: RunAgyAcpTurnOptions[] = [];
+    const summaryCalls: RecordedAgyCall[] = [];
 
-    const responses = [
+    const acpResponses = [
       {
-        conversation_id: "conv-plan",
-        status: "SUCCESS",
+        conversationId: "conv-plan",
         response: "Planned work.",
       },
+      {
+        conversationId: "conv-impl",
+        response: "Implemented work.",
+      },
+    ];
+
+    const summaryResponses = [
       {
         conversation_id: "conv-plan",
         status: "SUCCESS",
         response: "  Summary: designed Run Context module.  ",
-      },
-      {
-        conversation_id: "conv-impl",
-        status: "SUCCESS",
-        response: "Implemented work.",
       },
       {
         conversation_id: "conv-impl",
@@ -1432,30 +1422,39 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(true),
+      runAgyAcpTurn: async (options) => {
+        const callIndex = acpCalls.length;
+        acpCalls.push(options);
+        const turn = acpResponses[callIndex];
+
+        return await succeedAcpTurn(options, {
+          conversationId: turn?.conversationId ?? `conv-${callIndex}`,
+          response: turn?.response ?? "",
+        });
+      },
       runAgyProcess: async (args, options) => {
-        const callIndex = agyCalls.length;
-        agyCalls.push({ args, options });
+        const callIndex = summaryCalls.length;
+        summaryCalls.push({ args, options });
 
         return await Promise.resolve({
           exitCode: 0,
-          stdout: JSON.stringify(responses[callIndex]),
+          stdout: JSON.stringify(summaryResponses[callIndex]),
           stderr: "",
         });
       },
     });
 
     expect(result.ok).toBe(true);
-    expect(agyCalls).toHaveLength(4);
+    expect(acpCalls).toHaveLength(2);
+    expect(summaryCalls).toHaveLength(2);
 
-    // Turn 1: Plan prompt (no <hopper-run-context> yet, plan omits --disable-slash-commands)
-    expect(agyCalls[0]?.args).toContain("--mode");
-    expect(agyCalls[0]?.args).toContain("plan");
-    expect(agyCalls[0]?.args).not.toContain("--disable-slash-commands");
-    expect(agyCalls[0]?.options.stdin).toContain('<hopper-issue number="44"');
-    expect(agyCalls[0]?.options.stdin).not.toContain("<hopper-run-context>");
+    // Turn 1: Plan prompt (no <hopper-run-context> yet)
+    expect(acpCalls[0]?.permissions).toBe("plan");
+    expect(acpCalls[0]?.promptText).toContain('<hopper-issue number="44"');
+    expect(acpCalls[0]?.promptText).not.toContain("<hopper-run-context>");
 
     // Turn 2: Plan summarization follow-up on conv-plan with --mode auto and --disable-slash-commands
-    expect(agyCalls[1]?.args).toEqual([
+    expect(summaryCalls[0]?.args).toEqual([
       "agy",
       "--input-format",
       "text",
@@ -1471,28 +1470,28 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       "--conversation",
       "conv-plan",
     ]);
-    expect(agyCalls[1]?.options.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
+    expect(summaryCalls[0]?.options.stdin).toBe(
+      HOPPER_STEP_SUMMARIZATION_PROMPT
+    );
 
     // Turn 3: Implement prompt receives exact ordering: issue -> parent -> run-context -> prompt
-    expect(agyCalls[2]?.args).toContain("--mode");
-    expect(agyCalls[2]?.args).toContain("auto");
-    expect(agyCalls[2]?.args).toContain("--disable-slash-commands");
-    const implStdin = agyCalls[2]?.options.stdin ?? "";
-    const issueIdx = implStdin.indexOf("<hopper-issue ");
-    const parentIdx = implStdin.indexOf("<hopper-parent-issue ");
-    const runContextIdx = implStdin.indexOf("<hopper-run-context>");
-    const promptIdx = implStdin.indexOf("Implement #44");
+    expect(acpCalls[1]?.permissions).toBe("auto");
+    const implPrompt = acpCalls[1]?.promptText ?? "";
+    const issueIdx = implPrompt.indexOf("<hopper-issue ");
+    const parentIdx = implPrompt.indexOf("<hopper-parent-issue ");
+    const runContextIdx = implPrompt.indexOf("<hopper-run-context>");
+    const promptIdx = implPrompt.indexOf("Implement #44");
 
     expect(issueIdx).toBeGreaterThanOrEqual(0);
     expect(parentIdx).toBeGreaterThan(issueIdx);
     expect(runContextIdx).toBeGreaterThan(parentIdx);
     expect(promptIdx).toBeGreaterThan(runContextIdx);
-    expect(implStdin).toContain(
+    expect(implPrompt).toContain(
       '<step-context name="Plan" type="prompt" visit="1">\nSummary: designed Run Context module.\n</step-context>'
     );
 
     // Turn 4: Last step still runs summarization follow-up on conv-impl with --mode auto and --disable-slash-commands
-    expect(agyCalls[3]?.args).toEqual([
+    expect(summaryCalls[1]?.args).toEqual([
       "agy",
       "--input-format",
       "text",
@@ -1508,7 +1507,9 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       "--conversation",
       "conv-impl",
     ]);
-    expect(agyCalls[3]?.options.stdin).toBe(HOPPER_STEP_SUMMARIZATION_PROMPT);
+    expect(summaryCalls[1]?.options.stdin).toBe(
+      HOPPER_STEP_SUMMARIZATION_PROMPT
+    );
 
     if (result.ok) {
       expect(result.runContext).toEqual([
@@ -1574,6 +1575,14 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
+      runAgyAcpTurn: async (options) => {
+        callCount += 1;
+
+        return await succeedAcpTurn(options, {
+          conversationId: "conv-1",
+          response: "Step output",
+        });
+      },
       runAgyProcess: async () => {
         callCount += 1;
 
@@ -1582,7 +1591,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
           stdout: JSON.stringify({
             conversation_id: "conv-1",
             status: "SUCCESS",
-            response: callCount === 1 ? "Step output" : "   \n  ",
+            response: "   \n  ",
           }),
           stderr: "",
         });
@@ -1612,20 +1621,16 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess: async () => {
+      runAgyAcpTurn: async (options) => {
         agyFailCount += 1;
 
-        if (agyFailCount === 1) {
-          return await Promise.resolve({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              conversation_id: "conv-2",
-              status: "SUCCESS",
-              response: "Step output",
-            }),
-            stderr: "",
-          });
-        }
+        return await succeedAcpTurn(options, {
+          conversationId: "conv-2",
+          response: "Step output",
+        });
+      },
+      runAgyProcess: async () => {
+        agyFailCount += 1;
 
         return await Promise.resolve({
           exitCode: 0,
@@ -1713,7 +1718,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const acpCalls: RunAgyAcpTurnOptions[] = [];
     let agyTurn = 0;
     let verifyAttempt = 0;
     let gateAttempt = 0;
@@ -1726,8 +1731,16 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        acpCalls.push(options);
+        agyTurn += 1;
+
+        return await succeedAcpTurn(options, {
+          conversationId: `conv-${agyTurn}`,
+          response: `response-${agyTurn}`,
+        });
+      },
+      runAgyProcess: async () => {
         agyTurn += 1;
 
         return await Promise.resolve({
@@ -1774,12 +1787,12 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
 
     expect(result.ok).toBe(true);
 
-    // agyCalls[2] is Verify's onFail prompt Outcome Handler (after Implement turn + summary)
-    const handlerStdin = agyCalls[2]?.options.stdin ?? "";
-    const hIssueIdx = handlerStdin.indexOf("<hopper-issue ");
-    const hCtxIdx = handlerStdin.indexOf("<hopper-run-context>");
-    const hTriggerIdx = handlerStdin.indexOf("<hopper-trigger-command ");
-    const hPromptIdx = handlerStdin.indexOf("Fix failure for #44");
+    // acpCalls[1] is Verify's onFail prompt Outcome Handler (after Implement main turn)
+    const handlerPrompt = acpCalls[1]?.promptText ?? "";
+    const hIssueIdx = handlerPrompt.indexOf("<hopper-issue ");
+    const hCtxIdx = handlerPrompt.indexOf("<hopper-run-context>");
+    const hTriggerIdx = handlerPrompt.indexOf("<hopper-trigger-command ");
+    const hPromptIdx = handlerPrompt.indexOf("Fix failure for #44");
 
     // Verify exact 4-part XML ordering on prompt Outcome Handler
     expect(hIssueIdx).toBeGreaterThanOrEqual(0);
@@ -1788,13 +1801,13 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
     expect(hPromptIdx).toBeGreaterThan(hTriggerIdx);
 
     // Verify Verify has NOT committed to <hopper-run-context> before running its own handler
-    const handlerRunContextBlock = handlerStdin.slice(hCtxIdx, hTriggerIdx);
+    const handlerRunContextBlock = handlerPrompt.slice(hCtxIdx, hTriggerIdx);
     expect(handlerRunContextBlock).toContain('name="Implement"');
     expect(handlerRunContextBlock).not.toContain('name="Verify"');
 
-    // Finalize (last agy call) receives all chronological visits:
+    // Finalize (last ACP call) receives all chronological visits:
     // Implement(v1) -> Verify(v1, attempts=2, succeeded) -> Gate(v1, failed) -> Implement(v2) -> Verify(v2, attempts=1, succeeded) -> Gate(v2, succeeded)
-    const finalizeStdin = agyCalls.at(-1)?.options.stdin ?? "";
+    const finalizePrompt = acpCalls.at(-1)?.promptText ?? "";
 
     const markers = [
       '<step-context name="Implement" type="prompt" visit="1">',
@@ -1808,15 +1821,15 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
     let prevIndex = -1;
 
     for (const marker of markers) {
-      const idx = finalizeStdin.indexOf(marker);
+      const idx = finalizePrompt.indexOf(marker);
       expect(idx).toBeGreaterThan(prevIndex);
       prevIndex = idx;
     }
 
     // Secret token was redacted and stdout tail-truncated
-    expect(finalizeStdin).not.toContain(TOKEN_AUTH.token);
-    expect(finalizeStdin).toContain("PASS_VISIT_2!");
-    expect(finalizeStdin).not.toContain("first failure");
+    expect(finalizePrompt).not.toContain(TOKEN_AUTH.token);
+    expect(finalizePrompt).toContain("PASS_VISIT_2!");
+    expect(finalizePrompt).not.toContain("first failure");
   });
 
   it("forwards only unseen command deltas in shared mode and deduplicates prompt Outcome Handler deliveries on continue/jump while forwarding subsequent retry attempts", async () => {
@@ -1903,7 +1916,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const agyCalls: RunAgyAcpTurnOptions[] = [];
     let testAttempts = 0;
 
     const result = await runPipeline({
@@ -1914,17 +1927,12 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        agyCalls.push(options);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "shared-conv-1",
-            status: "SUCCESS",
-            response: "ok",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: "shared-conv-1",
+          response: "ok",
         });
       },
       runCommandProcess: async (command) => {
@@ -1962,31 +1970,31 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
     expect(agyCalls).toHaveLength(6);
 
     // 0: Start receives Prep (unseen)
-    expect(agyCalls[0]?.options.stdin).toContain('name="Prep"');
+    expect(agyCalls[0]?.promptText).toContain('name="Prep"');
 
     // 1: Second receives NO <hopper-run-context> (Prep already seen)
-    expect(agyCalls[1]?.options.stdin).not.toContain("<hopper-run-context>");
+    expect(agyCalls[1]?.promptText).not.toContain("<hopper-run-context>");
 
     // 2: Lint onFail handler receives Lint via <hopper-trigger-command> and NO <hopper-run-context>
-    expect(agyCalls[2]?.options.stdin).not.toContain("<hopper-run-context>");
-    expect(agyCalls[2]?.options.stdin).toContain("<hopper-trigger-command ");
+    expect(agyCalls[2]?.promptText).not.toContain("<hopper-run-context>");
+    expect(agyCalls[2]?.promptText).toContain("<hopper-trigger-command ");
 
     // 3: AfterLint does NOT receive Lint a second time (deduplicated after continue without retry!)
-    expect(agyCalls[3]?.options.stdin).not.toContain("<hopper-run-context>");
-    expect(agyCalls[3]?.options.stdin).not.toContain('name="Lint"');
+    expect(agyCalls[3]?.promptText).not.toContain("<hopper-run-context>");
+    expect(agyCalls[3]?.promptText).not.toContain('name="Lint"');
 
     // 4: Test onFail handler receives attempt 1 via <hopper-trigger-command>
-    expect(agyCalls[4]?.options.stdin).toContain("<hopper-trigger-command ");
-    expect(agyCalls[4]?.options.stdin).toContain("1 fail");
+    expect(agyCalls[4]?.promptText).toContain("<hopper-trigger-command ");
+    expect(agyCalls[4]?.promptText).toContain("1 fail");
 
     // 5: AfterTest DOES receive Test attempt 2 (retry succeeded -> new unseen settled result!)
-    expect(agyCalls[5]?.options.stdin).toContain("<hopper-run-context>");
-    expect(agyCalls[5]?.options.stdin).toContain(
+    expect(agyCalls[5]?.promptText).toContain("<hopper-run-context>");
+    expect(agyCalls[5]?.promptText).toContain(
       '<step-context name="Test" type="command" visit="1" attempts="2" status="succeeded" exit-code="0">'
     );
-    expect(agyCalls[5]?.options.stdin).toContain("all tests pass");
-    expect(agyCalls[5]?.options.stdin).not.toContain('name="Prep"');
-    expect(agyCalls[5]?.options.stdin).not.toContain('name="Lint"');
+    expect(agyCalls[5]?.promptText).toContain("all tests pass");
+    expect(agyCalls[5]?.promptText).not.toContain('name="Prep"');
+    expect(agyCalls[5]?.promptText).not.toContain('name="Lint"');
   });
 
   it("deduplicates shared prompt Outcome Handler delivery on jump without retrying and commits command step on stop", async () => {
@@ -2043,7 +2051,7 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       ],
     };
 
-    const agyCalls: RecordedAgyCall[] = [];
+    const agyCalls: RunAgyAcpTurnOptions[] = [];
 
     const result = await runPipeline({
       pipeline,
@@ -2053,17 +2061,12 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       fetchIssueContext: createStaticIssueContextFetcher(false),
-      runAgyProcess: async (args, options) => {
-        agyCalls.push({ args, options });
+      runAgyAcpTurn: async (options) => {
+        agyCalls.push(options);
 
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "shared-jump-conv",
-            status: "SUCCESS",
-            response: "ok",
-          }),
-          stderr: "",
+        return await succeedAcpTurn(options, {
+          conversationId: "shared-jump-conv",
+          response: "ok",
         });
       },
       runCommandProcess: async (command) =>
@@ -2078,8 +2081,8 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
     expect(result.ok).toBe(true);
     expect(agyCalls).toHaveLength(2);
     // Review (turn 2) does NOT receive Check again because Check's handler delivered it and exited via jump
-    expect(agyCalls[1]?.options.stdin).not.toContain("<hopper-run-context>");
-    expect(agyCalls[1]?.options.stdin).not.toContain('name="Check"');
+    expect(agyCalls[1]?.promptText).not.toContain("<hopper-run-context>");
+    expect(agyCalls[1]?.promptText).not.toContain('name="Check"');
 
     if (result.ok) {
       expect(result.runContext.map((entry) => entry.stepName)).toEqual([
@@ -2188,17 +2191,12 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
           stderr: "",
         });
       },
-      runAgyProcess: async () =>
-        await Promise.resolve({
-          exitCode: 0,
-          stdout: JSON.stringify({
-            conversation_id: "shared-conv-001",
-            status: "SUCCESS",
-            response: `Fixed ${secret}`,
-            duration_seconds: 1.5,
-            num_turns: 2,
-          }),
-          stderr: "",
+      runAgyAcpTurn: async (options) =>
+        await succeedAcpTurn(options, {
+          conversationId: "shared-conv-001",
+          response: `Fixed ${secret}`,
+          activeExecutionMs: 1500,
+          humanWaitMs: 0,
         }),
     });
 
@@ -2211,6 +2209,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       "command-attempt-finished",
       "outcome-handler-started",
       "shared-conversation-established",
+      "prompt-session-established",
       "outcome-handler-finished",
       "command-attempt-started",
       "command-attempt-finished",
@@ -2218,6 +2217,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       "outcome-handler-finished",
       "step-finished",
       "step-started",
+      "prompt-session-established",
       "step-finished",
     ]);
 
@@ -2226,8 +2226,8 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
 
     // Redacted command in command-attempt-started and outcome-handler-started
     const attempt1Start = events.at(1);
-    const onSuccessStart = events.at(8);
-    const reviewStart = events.at(11);
+    const onSuccessStart = events.at(9);
+    const reviewStart = events.at(12);
 
     expect(attempt1Start?.type).toBe("command-attempt-started");
 
@@ -2281,8 +2281,6 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       ],
     };
 
-    let agyCallCount = 0;
-
     const result = await runPipeline({
       pipeline,
       issueNumber: 44,
@@ -2295,29 +2293,20 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       onEvent: (event) => {
         events.push(event);
       },
-      runAgyProcess: async () => {
-        agyCallCount += 1;
-
-        if (agyCallCount === 1) {
-          return await Promise.resolve({
-            exitCode: 0,
-            stdout: JSON.stringify({
-              conversation_id: "conv-main-1",
-              status: "SUCCESS",
-              response: "Implemented feature completely.",
-              duration_seconds: 12.4,
-              num_turns: 4,
-            }),
-            stderr: "minor warning",
-          });
-        }
-
-        return await Promise.resolve({
+      runAgyAcpTurn: async (options) =>
+        await succeedAcpTurn(options, {
+          conversationId: "conv-main-1",
+          response: "Implemented feature completely.",
+          stderr: "minor warning",
+          activeExecutionMs: 12_400,
+          humanWaitMs: 0,
+        }),
+      runAgyProcess: async () =>
+        await Promise.resolve({
           exitCode: 2,
           stdout: "",
           stderr: "summarizer error",
-        });
-      },
+        }),
     });
 
     expect(result.ok).toBe(false);
@@ -2329,8 +2318,8 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
         conversationId: "conv-main-1",
         response: "Implemented feature completely.",
         stderr: "minor warning",
-        durationSeconds: 12.4,
-        numTurns: 4,
+        humanWaitMs: 0,
+        activeExecutionMs: 12_400,
       });
     } else {
       throw new Error("Expected prompt-summarization-failed");
@@ -2338,11 +2327,13 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
 
     expect(events.map((event) => event.type)).toEqual([
       "step-started",
+      "prompt-session-established",
       "prompt-summarization-started",
       "step-finished",
     ]);
 
-    const [, sumStarted, stepFinished] = events;
+    const sumStarted = events.at(2);
+    const stepFinished = events.at(3);
 
     if (sumStarted?.type === "prompt-summarization-started") {
       expect(sumStarted.mainTurn.conversationId).toBe("conv-main-1");
@@ -2614,6 +2605,15 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
         // Triggered on exit 0 after main turn completes, before summarization begins
         beforeSumController.abort();
       },
+      runAgyAcpTurn: async (options) => {
+        agyCalls += 1;
+
+        return await succeedAcpTurn(options, {
+          conversationId: "conv-1",
+          response: "Plan done",
+          stderr: "non-fatal warning",
+        });
+      },
       runAgyProcess: async () => {
         agyCalls += 1;
 
@@ -2622,9 +2622,9 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
           stdout: JSON.stringify({
             conversation_id: "conv-1",
             status: "SUCCESS",
-            response: "Plan done",
+            response: "Should not run",
           }),
-          stderr: "non-fatal warning",
+          stderr: "",
         });
       },
     });

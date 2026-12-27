@@ -482,19 +482,17 @@ describe("executeIssue", () => {
               });
             },
           },
-          runAgyProcess: async () => {
+          runAgyAcpTurn: async (options) => {
             trace.push("run-agy");
+            await options.onSessionEstablished?.("conv-42");
 
             return await Promise.resolve({
-              exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-42",
-                status: "SUCCESS",
-                response: "Done",
-                duration_seconds: 1.2,
-                num_turns: 1,
-              }),
+              ok: true,
+              conversationId: "conv-42",
+              response: "Done",
               stderr: "non-fatal stderr",
+              activeExecutionMs: 1200,
+              humanWaitMs: 0,
             });
           },
           stdout: () => {},
@@ -921,16 +919,22 @@ describe("executeIssue", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
-          runAgyProcess: async () =>
+          runAgyAcpTurn: async () =>
             await Promise.resolve({
+              ok: false,
+              kind: "permission-denied",
+              message:
+                '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
+              conversationId: "conv-soft-deny-step",
               exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-soft-deny-step",
-                status: "SUCCESS",
-                response: "Intermediate message before sub-agent denial",
-                denied_actions: [{ action: "command", display_name: "Bash" }],
-              }),
-              stderr: "",
+              status: null,
+              finishedReason: "end_turn",
+              agyError: null,
+              deniedActions: [{ action: "command", display_name: "Bash" }],
+              stdout: "Intermediate message before sub-agent denial",
+              stderr: null,
+              activeExecutionMs: 100,
+              humanWaitMs: 0,
             }),
           runCommandProcess: async () => {
             downstreamRan = true;
@@ -1042,16 +1046,22 @@ describe("executeIssue", () => {
               stderr: "test failed",
             });
           },
-          runAgyProcess: async () =>
+          runAgyAcpTurn: async () =>
             await Promise.resolve({
+              ok: false,
+              kind: "permission-denied",
+              message:
+                '`agy` prompt turn denied actions under `permissions: "accept-edits"`: command (Bash).',
+              conversationId: "conv-handler-denied",
               exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-handler-denied",
-                status: "SUCCESS",
-                response: "Attempted repair",
-                denied_actions: [{ action: "command", display_name: "Bash" }],
-              }),
-              stderr: "",
+              status: null,
+              finishedReason: "end_turn",
+              agyError: null,
+              deniedActions: [{ action: "command", display_name: "Bash" }],
+              stdout: "Attempted repair",
+              stderr: null,
+              activeExecutionMs: 100,
+              humanWaitMs: 0,
             }),
           stdout: () => {},
           stderr: () => {},
@@ -1141,20 +1151,21 @@ describe("executeIssue", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
+          runAgyAcpTurn: async (options) => {
+            agyCallCount += 1;
+            await options.onSessionEstablished?.("conv-main-ok");
+
+            return await Promise.resolve({
+              ok: true,
+              conversationId: "conv-main-ok",
+              response: "Implemented changes",
+              stderr: "",
+              activeExecutionMs: 100,
+              humanWaitMs: 0,
+            });
+          },
           runAgyProcess: async () => {
             agyCallCount += 1;
-
-            if (agyCallCount === 1) {
-              return await Promise.resolve({
-                exitCode: 0,
-                stdout: JSON.stringify({
-                  conversation_id: "conv-main-ok",
-                  status: "SUCCESS",
-                  response: "Implemented changes",
-                }),
-                stderr: "",
-              });
-            }
 
             return await Promise.resolve({
               exitCode: 0,

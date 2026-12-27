@@ -11,6 +11,33 @@ export const EXIT_FAILURE = 1;
 export const EXIT_CANCELLED = 130;
 export const EXIT_TERMINATED = 143;
 
+export const CI_ENV_VARS = [
+  "CI",
+  "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "CIRCLECI",
+  "TRAVIS",
+] as const;
+
+export const isCIEnv = (env: NodeJS.ProcessEnv = process.env): boolean => {
+  for (const key of CI_ENV_VARS) {
+    const raw = env[key];
+
+    if (raw === undefined) {
+      continue;
+    }
+
+    const normalized = raw.trim().toLowerCase();
+
+    if (normalized.length > 0 && normalized !== "0" && normalized !== "false") {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 let pendingInterruptedExitCode: number | null = null;
 
 export const recordInterruptedExitCode = (exitCode: number): void => {
@@ -63,6 +90,7 @@ export interface TwoStageSignalController {
   readonly signal: AbortSignal;
   readonly forceKillSignal: AbortSignal;
   readonly terminationSignal: TerminationSignal | null;
+  triggerSigint: () => void;
   dispose: () => void;
 }
 
@@ -180,6 +208,7 @@ export const createTwoStageSignalController = (
     get terminationSignal(): TerminationSignal | null {
       return terminationSignal;
     },
+    triggerSigint: onSigint,
     dispose: () => {
       if (disposed) {
         return;

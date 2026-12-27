@@ -1,5 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
+import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
 import type { AgyPromptProcessRunner } from "./agy-runner.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
@@ -28,8 +29,14 @@ import type {
   IssueProgressMode,
   IssueSpinnerFactory,
 } from "./issue-progress.ts";
+import type { PauseableTimerClock } from "./pauseable-timer.ts";
 import { runPipeline } from "./pipeline-runner.ts";
-import type { PipelineEvent, RunPipelineResult } from "./pipeline-runner.ts";
+import type {
+  AgentQuestionPolicy,
+  AgyAcpTurnRunner,
+  PipelineEvent,
+  RunPipelineResult,
+} from "./pipeline-runner.ts";
 import { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
 import {
   createRunRecorder,
@@ -110,6 +117,10 @@ interface CreateRunExecutionSessionBaseOptions {
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
   runAgyProcess?: AgyPromptProcessRunner;
+  runAgyAcpTurn?: AgyAcpTurnRunner;
+  spawnAcpProcess?: AgyAcpProcessSpawner;
+  clock?: PauseableTimerClock;
+  agentQuestionPolicy?: AgentQuestionPolicy;
   runCommandProcess?: ShellCommandProcessRunner;
 }
 
@@ -412,7 +423,14 @@ export const createRunExecutionSession = async (
       fetch: options.fetch,
       runGhProcess: options.runGhProcess,
       runAgyProcess: options.runAgyProcess,
+      runAgyAcpTurn: options.runAgyAcpTurn,
+      spawnAcpProcess: options.spawnAcpProcess,
+      clock: options.clock,
+      agentQuestionPolicy: options.agentQuestionPolicy,
       runCommandProcess: options.runCommandProcess,
+      onNonAskQuestionDeclined: (warning) => {
+        options.stderr(warning);
+      },
       onEvent,
       now,
     });
