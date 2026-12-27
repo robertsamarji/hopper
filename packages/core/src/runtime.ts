@@ -38,25 +38,6 @@ export const isCIEnv = (env: NodeJS.ProcessEnv = process.env): boolean => {
   return false;
 };
 
-let pendingInterruptedExitCode: number | null = null;
-
-export const recordInterruptedExitCode = (exitCode: number): void => {
-  if (exitCode === EXIT_CANCELLED || exitCode === EXIT_TERMINATED) {
-    pendingInterruptedExitCode = exitCode;
-  }
-};
-
-export const consumeInterruptedExitCode = (): number | null => {
-  const exitCode = pendingInterruptedExitCode;
-  pendingInterruptedExitCode = null;
-
-  return exitCode;
-};
-
-export const resetInterruptedExitCode = (): void => {
-  pendingInterruptedExitCode = null;
-};
-
 export const PERMISSION_ERROR_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 
 export const NodeErrnoSchema = z.object({
@@ -80,19 +61,6 @@ export type TerminationSignal = "SIGINT" | "SIGTERM";
 export interface SignalEventTarget {
   on: (event: TerminationSignal, listener: () => void) => void;
   off: (event: TerminationSignal, listener: () => void) => void;
-}
-
-export interface TwoStageSignalControllerOptions {
-  target?: SignalEventTarget;
-  rawCtrlCEchoWindowMs?: number;
-}
-
-export interface TwoStageSignalController {
-  readonly signal: AbortSignal;
-  readonly forceKillSignal: AbortSignal;
-  readonly terminationSignal: TerminationSignal | null;
-  triggerSigint: () => void;
-  dispose: () => void;
 }
 
 export const isStandaloneBinary = (bunMain: string = Bun.main): boolean =>
@@ -160,90 +128,6 @@ export const createLinkedAbortController = (
     dispose: () => {
       process.off("SIGINT", onAbort);
       externalSignal?.removeEventListener("abort", onAbort);
-    },
-  };
-};
-
-export const createTwoStageSignalController = (
-  options: TwoStageSignalControllerOptions = {}
-): TwoStageSignalController => {
-  const target: SignalEventTarget = options.target ?? process;
-  const controller = new AbortController();
-  const forceKillController = new AbortController();
-
-  const DEFAULT_RAW_CTRL_C_ECHO_WINDOW_MS = 100;
-
-  const rawCtrlCEchoWindowMs =
-    options.rawCtrlCEchoWindowMs ??
-    (options.target === undefined ? DEFAULT_RAW_CTRL_C_ECHO_WINDOW_MS : 0);
-
-  let terminationSignal: TerminationSignal | null = null;
-  let sigintCount = 0;
-  let rawCtrlCEchoDeadlineMs: number | null = null;
-  let disposed = false;
-
-  const triggerFirstOrForceSigint = (): void => {
-    sigintCount += 1;
-    terminationSignal ??= "SIGINT";
-
-    if (!controller.signal.aborted) {
-      controller.abort("SIGINT");
-    }
-
-    if (sigintCount >= 2 && !forceKillController.signal.aborted) {
-      forceKillController.abort("SIGINT");
-    }
-  };
-
-  const onSigint = (): void => {
-    if (
-      rawCtrlCEchoDeadlineMs !== null &&
-      Date.now() <= rawCtrlCEchoDeadlineMs
-    ) {
-      rawCtrlCEchoDeadlineMs = null;
-
-      return;
-    }
-
-    triggerFirstOrForceSigint();
-  };
-
-  const triggerSigint = (): void => {
-    rawCtrlCEchoDeadlineMs =
-      rawCtrlCEchoWindowMs > 0 ? Date.now() + rawCtrlCEchoWindowMs : null;
-    triggerFirstOrForceSigint();
-  };
-
-  const onSigterm = (): void => {
-    terminationSignal ??= "SIGTERM";
-
-    if (!controller.signal.aborted) {
-      controller.abort("SIGTERM");
-    }
-  };
-
-  target.on("SIGINT", onSigint);
-  target.on("SIGTERM", onSigterm);
-
-  return {
-    get signal(): AbortSignal {
-      return controller.signal;
-    },
-    get forceKillSignal(): AbortSignal {
-      return forceKillController.signal;
-    },
-    get terminationSignal(): TerminationSignal | null {
-      return terminationSignal;
-    },
-    triggerSigint,
-    dispose: () => {
-      if (disposed) {
-        return;
-      }
-
-      disposed = true;
-      target.off("SIGINT", onSigint);
-      target.off("SIGTERM", onSigterm);
     },
   };
 };

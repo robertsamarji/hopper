@@ -2,48 +2,59 @@ import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
 import { executeIssue } from "../issue.ts";
-import { EXIT_TERMINATED, recordInterruptedExitCode } from "../runtime.ts";
+import { createRunHost } from "../run-host.ts";
+import { createRunExitCodeHandoff } from "../run-orchestration.ts";
+import type { RunExitCodeHandoff } from "../run-orchestration.ts";
 
-export const issueCommand = defineCommand({
-  name: "issue",
-  description: "Run a Hopper Pipeline against a GitHub issue",
-  options: {
-    pipeline: option(z.string().optional(), {
-      short: "p",
-      description:
-        "Pipeline name declared in hopper.json (defaults to config.defaultPipeline)",
-    }),
-    yes: option(z.boolean().default(false), {
-      short: "y",
-      description:
-        "Proceed without prompting when an issue is closed or excluded by the Flow Filter (does not suppress mid-step Agent Questions)",
-      argumentKind: "flag",
-    }),
-  },
-  handler: async ({ positional, flags, cwd, env, prompt, spinner, signal }) => {
-    const result = await executeIssue(
+export const createIssueCommand = (
+  exitCodeHandoff: RunExitCodeHandoff = createRunExitCodeHandoff()
+) =>
+  defineCommand({
+    name: "issue",
+    description: "Run a Hopper Pipeline against a GitHub issue",
+    options: {
+      pipeline: option(z.string().optional(), {
+        short: "p",
+        description:
+          "Pipeline name declared in hopper.json (defaults to config.defaultPipeline)",
+      }),
+      yes: option(z.boolean().default(false), {
+        short: "y",
+        description:
+          "Proceed without prompting when an issue is closed or excluded by the Flow Filter (does not suppress mid-step Agent Questions)",
+        argumentKind: "flag",
+      }),
+    },
+    handler: async ({
       positional,
-      {
-        pipeline: flags.pipeline,
-        yes: flags.yes,
-      },
-      {
+      flags,
+      cwd,
+      env,
+      prompt,
+      spinner,
+      signal,
+    }) => {
+      const host = createRunHost({
         cwd,
         env,
-        prompt,
-        spinner,
-        signal,
-      }
-    );
+        tty: {
+          prompt,
+          spinner,
+        },
+        signals: {
+          externalSignal: signal,
+        },
+      });
 
-    if (result.exitCode === EXIT_TERMINATED) {
-      recordInterruptedExitCode(result.exitCode);
-      process.exit(EXIT_TERMINATED);
-    }
+      const result = await executeIssue(
+        positional,
+        {
+          pipeline: flags.pipeline,
+          yes: flags.yes,
+        },
+        host
+      );
 
-    if (result.exitCode !== 0) {
-      recordInterruptedExitCode(result.exitCode);
-      process.exitCode = result.exitCode;
-    }
-  },
-});
+      exitCodeHandoff.applyCommandExitCode(result.exitCode);
+    },
+  });

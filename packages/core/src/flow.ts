@@ -1,8 +1,3 @@
-import type { PromptSpinnerFactory } from "@bunli/core";
-
-import type { AgyReadiness } from "./agy-readiness.ts";
-import type { AgyTurnTransport } from "./agy-turn-transport.ts";
-import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import {
   evaluateFlowFilter,
   formatFlowFilterDriftReasons,
@@ -25,33 +20,15 @@ import type {
 } from "./flow-progress.ts";
 import { buildFlowQueue, diffFlowQueues } from "./flow-queue.ts";
 import type { FlowQueueSnapshot } from "./flow-queue.ts";
-import { resolveGitHubAuth } from "./github-auth.ts";
-import type {
-  ResolvedGitHubAuth,
-  ResolveGitHubAuthOptions,
-} from "./github-auth.ts";
-import { fetchGitHubIssueContext } from "./github-issue-preamble.ts";
-import type {
-  FetchGitHubIssueContextOptions,
-  FetchGitHubIssueContextResult,
-} from "./github-issue-preamble.ts";
-import {
-  fetchOpenRepositoryIssues,
-  isSystemicGitHubFetchFailure,
-} from "./github-issues.ts";
-import type {
-  FetchOpenRepositoryIssuesOptions,
-  FetchOpenRepositoryIssuesResult,
-  GhGraphqlProcessRunner,
-} from "./github-issues.ts";
-import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
-import type { PromptFilesystemAdapter } from "./hopper-config-preflight.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import { isSystemicGitHubFetchFailure } from "./github-issues.ts";
+import { createRunHost } from "./run-host.ts";
+import type { RunHost } from "./run-host.ts";
 import {
   createRunExecutionSession,
-  isPromptCancelledError,
-  normalizeSpinnerFactory,
-  resolveInterruptedExitCode,
+  createRunSignalScope,
   runAgyReadinessCheck,
+  runInteractiveConfirmationGate,
   runProjectPreflight,
   withTtySpinner,
 } from "./run-orchestration.ts";
@@ -59,25 +36,10 @@ import type {
   ExecuteIssueRunResult,
   ProjectPreflightSuccess,
   RunExecutionSession,
+  RunSignalScope,
 } from "./run-orchestration.ts";
-import type {
-  RunProgressMode,
-  RunProgressSpinnerFactory,
-} from "./run-progress-view.ts";
-import { generateFlowId } from "./run-store.ts";
-import type { CreateRunStoreOptions, RunStore } from "./run-store.ts";
-import {
-  createTwoStageSignalController,
-  defaultStderr,
-  defaultStdout,
-  EXIT_FAILURE,
-  EXIT_OK,
-} from "./runtime.ts";
-import type {
-  SignalEventTarget,
-  TerminationSignal,
-  TwoStageSignalController,
-} from "./runtime.ts";
+import type { RunProgressMode } from "./run-progress-view.ts";
+import { EXIT_FAILURE, EXIT_OK } from "./runtime.ts";
 
 const POSITIVE_INT_STRING_PATTERN = /^[1-9]\d*$/u;
 
@@ -87,49 +49,6 @@ export interface FlowFlagInput {
   limit?: string;
   yes?: boolean;
   continueOnError?: boolean;
-}
-
-export interface FlowPrompt {
-  confirm: (
-    message: string,
-    options?: { default?: boolean }
-  ) => Promise<boolean>;
-}
-
-export interface FlowRunOptions {
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  homeDir?: string;
-  credentialsFilePath?: string;
-  stdinIsTTY?: boolean;
-  stdoutIsTTY?: boolean;
-  stdout?: (line: string) => void;
-  stderr?: (line: string) => void;
-  prompt?: FlowPrompt;
-  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory;
-  now?: () => Date;
-  signal?: AbortSignal;
-  signalTarget?: SignalEventTarget;
-  cancelGracePeriodMs?: number;
-  fs?: PromptFilesystemAdapter;
-  detectOriginRepo?: (cwd: string) => Promise<GitHubOriginRepo | null>;
-  resolveAuth?: (
-    options?: ResolveGitHubAuthOptions
-  ) => Promise<ResolvedGitHubAuth>;
-  fetchOpenIssues?: (
-    options: FetchOpenRepositoryIssuesOptions
-  ) => Promise<FetchOpenRepositoryIssuesResult>;
-  fetchIssueContext?: (
-    options: FetchGitHubIssueContextOptions
-  ) => Promise<FetchGitHubIssueContextResult>;
-  generateFlowId?: () => string;
-  runStore?: RunStore;
-  openRunStore?: (options: CreateRunStoreOptions) => RunStore;
-  fetch?: GitHubFetch;
-  runGhProcess?: GhGraphqlProcessRunner;
-  agyReadiness?: AgyReadiness;
-  agyTransport?: AgyTurnTransport;
-  runCommandProcess?: ShellCommandProcessRunner;
 }
 
 export interface FlowCommandResult {
@@ -146,10 +65,6 @@ interface ValidatedFlowInputs {
   yes: boolean;
   continueOnError: boolean;
 }
-
-type ConfirmationGateOutcome =
-  | { status: "proceed" }
-  | { status: "exit"; exitCode: number };
 
 type InitialDiscoveryResult =
   | { ok: true; auth: ResolvedGitHubAuth; queue: FlowQueueSnapshot }
@@ -174,21 +89,13 @@ interface FlowLoopContext {
   preflight: ProjectPreflightSuccess;
   inputs: ValidatedFlowInputs;
   auth: ResolvedGitHubAuth;
-  env: NodeJS.ProcessEnv;
-  options: FlowRunOptions;
+  host: RunHost;
+  signals: RunSignalScope;
   session: RunExecutionSession;
   repoDisplayName: string;
-  stdout: (line: string) => void;
-  stderr: (line: string) => void;
-  stdoutIsTTY: boolean;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  combinedSignal: AbortSignal;
-  signalController: TwoStageSignalController;
 }
 
 type CandidateStepOutcome = "continue-queue" | "refresh" | "stop";
-
-const defaultNow = (): Date => new Date();
 
 const writeLines = (
   writer: (line: string) => void,
@@ -259,146 +166,57 @@ const validateFlowInputs = (
 const discoverInitialFlowQueue = async (params: {
   preflight: ProjectPreflightSuccess;
   repoDisplayName: string;
-  options: FlowRunOptions;
-  env: NodeJS.ProcessEnv;
-  stderr: (line: string) => void;
-  stdoutIsTTY: boolean;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  combinedSignal: AbortSignal;
-  signalController: TwoStageSignalController;
+  host: RunHost;
+  signals: RunSignalScope;
 }): Promise<InitialDiscoveryResult> => {
-  const resolveAuthFn = params.options.resolveAuth ?? resolveGitHubAuth;
+  const { preflight, repoDisplayName, host, signals } = params;
 
-  const auth = await resolveAuthFn({
-    env: params.env,
-    cwd: params.preflight.location.projectRoot,
-    homeDir: params.options.homeDir,
-    credentialsFilePath: params.options.credentialsFilePath,
-    onWarning: params.stderr,
+  const auth = await host.github.resolveAuth({
+    env: host.env,
+    cwd: preflight.location.projectRoot,
+    homeDir: host.homeDir,
+    credentialsFilePath: host.credentialsFilePath,
+    onWarning: host.tty.stderr,
   });
 
-  const fetchOpenIssuesFn =
-    params.options.fetchOpenIssues ?? fetchOpenRepositoryIssues;
-
   const openIssuesResult = await withTtySpinner(
-    params.stdoutIsTTY,
-    params.spinnerFactory,
-    `Fetching open issues from ${params.repoDisplayName}...`,
+    host.tty.stdoutIsTTY,
+    host.tty.spinnerFactory,
+    `Fetching open issues from ${repoDisplayName}...`,
     async () =>
-      await fetchOpenIssuesFn({
-        repo: params.preflight.originRepo,
+      await host.github.fetchOpenIssues({
+        repo: preflight.originRepo,
         auth,
-        env: params.env,
-        fetch: params.options.fetch,
-        runGhProcess: params.options.runGhProcess,
-        signal: params.combinedSignal,
+        env: host.env,
+        signal: signals.signal,
       })
   );
 
   if (!openIssuesResult.ok) {
-    if (
-      openIssuesResult.reason === "interrupted" ||
-      params.combinedSignal.aborted
-    ) {
+    if (openIssuesResult.reason === "interrupted" || signals.isAborted) {
       return {
         ok: false,
-        exitCode: resolveInterruptedExitCode(
-          params.signalController.terminationSignal
-        ),
+        exitCode: signals.interruptedExitCode(),
       };
     }
 
-    params.stderr(openIssuesResult.message);
+    host.tty.stderr(openIssuesResult.message);
 
     return { ok: false, exitCode: EXIT_FAILURE };
   }
 
-  if (params.combinedSignal.aborted) {
+  if (signals.isAborted) {
     return {
       ok: false,
-      exitCode: resolveInterruptedExitCode(
-        params.signalController.terminationSignal
-      ),
+      exitCode: signals.interruptedExitCode(),
     };
   }
 
   return {
     ok: true,
     auth,
-    queue: buildFlowQueue(
-      openIssuesResult.issues,
-      params.preflight.config.flow
-    ),
+    queue: buildFlowQueue(openIssuesResult.issues, preflight.config.flow),
   };
-};
-
-const runConfirmationGate = async (params: {
-  repo: string;
-  preflight: ProjectPreflightSuccess;
-  inputs: ValidatedFlowInputs;
-  eligible: readonly OpenRepositoryIssue[];
-  stdinIsTTY: boolean;
-  prompt?: FlowPrompt;
-  stdout: (line: string) => void;
-  stderr: (line: string) => void;
-  signal: AbortSignal;
-  getTerminationSignal: () => TerminationSignal | null;
-}): Promise<ConfirmationGateOutcome> => {
-  if (params.inputs.yes) {
-    return { status: "proceed" };
-  }
-
-  const previewLines = formatFlowConfirmationPreview({
-    repo: params.repo,
-    pipelineName: params.preflight.selectedPipelineName,
-    conversation: params.preflight.selectedPipeline.conversation,
-    limit: params.inputs.limit,
-    continueOnError: params.inputs.continueOnError,
-    eligible: params.eligible,
-  });
-
-  writeLines(params.stderr, previewLines);
-
-  if (!params.stdinIsTTY || params.prompt === undefined) {
-    params.stderr(
-      "Cannot prompt for Flow confirmation in non-interactive mode. Re-run with --yes (-y) to proceed."
-    );
-
-    return { status: "exit", exitCode: EXIT_FAILURE };
-  }
-
-  try {
-    const confirmed = await params.prompt.confirm("Start Flow?", {
-      default: false,
-    });
-
-    if (params.signal.aborted) {
-      return {
-        status: "exit",
-        exitCode: resolveInterruptedExitCode(params.getTerminationSignal()),
-      };
-    }
-
-    if (!confirmed) {
-      params.stdout("Flow cancelled.");
-
-      return { status: "exit", exitCode: EXIT_OK };
-    }
-
-    return { status: "proceed" };
-  } catch (error) {
-    if (
-      (error instanceof Error && isPromptCancelledError(error)) ||
-      params.signal.aborted
-    ) {
-      return {
-        status: "exit",
-        exitCode: resolveInterruptedExitCode(params.getTerminationSignal()),
-      };
-    }
-
-    throw error;
-  }
 };
 
 const buildFlowProgressMode = (
@@ -427,12 +245,12 @@ const buildFlowProgressMode = (
 
 const markInterrupted = (
   state: FlowLoopState,
-  signalController: TwoStageSignalController
+  signals: RunSignalScope
 ): void => {
   state.interrupted = true;
   state.stopReason = {
     kind: "interrupted",
-    signal: signalController.terminationSignal,
+    signal: signals.terminationSignal,
   };
 };
 
@@ -460,7 +278,7 @@ const recordRunOutcome = (
 
   if (runOutcome.pipelineResult.kind === "interrupted") {
     state.interruptedCount += 1;
-    markInterrupted(state, ctx.signalController);
+    markInterrupted(state, ctx.signals);
     state.entries.push({
       kind: "run-interrupted",
       issueNumber,
@@ -482,8 +300,8 @@ const recordRunOutcome = (
     runId: runOutcome.runId,
   });
 
-  if (ctx.combinedSignal.aborted) {
-    markInterrupted(state, ctx.signalController);
+  if (ctx.signals.isAborted) {
+    markInterrupted(state, ctx.signals);
 
     return "stop";
   }
@@ -503,33 +321,31 @@ const processFlowCandidate = async (
   state: FlowLoopState,
   ctx: FlowLoopContext
 ): Promise<CandidateStepOutcome> => {
-  const fetchIssueFn = ctx.options.fetchIssueContext ?? fetchGitHubIssueContext;
-
   const issueResult = await withTtySpinner(
-    ctx.stdoutIsTTY,
-    ctx.spinnerFactory,
+    ctx.host.tty.stdoutIsTTY,
+    ctx.host.tty.spinnerFactory,
     `Fetching issue #${candidate.number} from ${ctx.repoDisplayName}...`,
     async () =>
-      await fetchIssueFn({
+      await ctx.host.github.fetchIssueContext({
         repo: ctx.preflight.originRepo,
         issueNumber: candidate.number,
         auth: ctx.auth,
-        env: ctx.env,
-        fetch: ctx.options.fetch,
-        runGhProcess: ctx.options.runGhProcess,
-        signal: ctx.combinedSignal,
+        env: ctx.host.env,
+        signal: ctx.signals.signal,
       })
   );
 
   if (!issueResult.ok) {
-    if (issueResult.reason === "interrupted" || ctx.combinedSignal.aborted) {
-      markInterrupted(state, ctx.signalController);
+    if (issueResult.reason === "interrupted" || ctx.signals.isAborted) {
+      markInterrupted(state, ctx.signals);
 
       return "stop";
     }
 
-    ctx.stderr(issueResult.message);
-    ctx.stdout(formatFlowFetchFailureLine(candidate.number, candidate.title));
+    ctx.host.tty.stderr(issueResult.message);
+    ctx.host.tty.stdout(
+      formatFlowFetchFailureLine(candidate.number, candidate.title)
+    );
     state.fetchFailedCount += 1;
     state.entries.push({
       kind: "fetch-failed",
@@ -557,8 +373,8 @@ const processFlowCandidate = async (
     return "continue-queue";
   }
 
-  if (ctx.combinedSignal.aborted) {
-    markInterrupted(state, ctx.signalController);
+  if (ctx.signals.isAborted) {
+    markInterrupted(state, ctx.signals);
 
     return "stop";
   }
@@ -577,7 +393,7 @@ const processFlowCandidate = async (
       driftEvaluation
     );
 
-    ctx.stdout(
+    ctx.host.tty.stdout(
       formatFlowDriftSkipLine(
         issueContext.issue.number,
         issueContext.issue.title,
@@ -619,40 +435,35 @@ const refreshQueueBetweenRuns = async (
   state: FlowLoopState,
   ctx: FlowLoopContext
 ): Promise<boolean> => {
-  const fetchOpenIssuesFn =
-    ctx.options.fetchOpenIssues ?? fetchOpenRepositoryIssues;
-
   const refreshResult = await withTtySpinner(
-    ctx.stdoutIsTTY,
-    ctx.spinnerFactory,
+    ctx.host.tty.stdoutIsTTY,
+    ctx.host.tty.spinnerFactory,
     "Refreshing open issues...",
     async () =>
-      await fetchOpenIssuesFn({
+      await ctx.host.github.fetchOpenIssues({
         repo: ctx.preflight.originRepo,
         auth: ctx.auth,
-        env: ctx.env,
-        fetch: ctx.options.fetch,
-        runGhProcess: ctx.options.runGhProcess,
-        signal: ctx.combinedSignal,
+        env: ctx.host.env,
+        signal: ctx.signals.signal,
       })
   );
 
   if (!refreshResult.ok) {
-    if (refreshResult.reason === "interrupted" || ctx.combinedSignal.aborted) {
-      markInterrupted(state, ctx.signalController);
+    if (refreshResult.reason === "interrupted" || ctx.signals.isAborted) {
+      markInterrupted(state, ctx.signals);
 
       return false;
     }
 
-    ctx.stderr(refreshResult.message);
+    ctx.host.tty.stderr(refreshResult.message);
     state.abortedByError = true;
     state.stopReason = { kind: "refresh-failed" };
 
     return false;
   }
 
-  if (ctx.combinedSignal.aborted) {
-    markInterrupted(state, ctx.signalController);
+  if (ctx.signals.isAborted) {
+    markInterrupted(state, ctx.signals);
 
     return false;
   }
@@ -671,7 +482,7 @@ const refreshQueueBetweenRuns = async (
   );
 
   if (diffNotice !== null) {
-    ctx.stdout(diffNotice);
+    ctx.host.tty.stdout(diffNotice);
   }
 
   state.currentQueue = [...refreshedQueue.eligible];
@@ -699,8 +510,8 @@ const runFlowLoop = async (
   };
 
   while (state.currentQueue.length > 0) {
-    if (ctx.combinedSignal.aborted) {
-      markInterrupted(state, ctx.signalController);
+    if (ctx.signals.isAborted) {
+      markInterrupted(state, ctx.signals);
       break;
     }
 
@@ -732,8 +543,8 @@ const runFlowLoop = async (
       continue;
     }
 
-    if (ctx.combinedSignal.aborted) {
-      markInterrupted(state, ctx.signalController);
+    if (ctx.signals.isAborted) {
+      markInterrupted(state, ctx.signals);
       break;
     }
 
@@ -775,15 +586,8 @@ const executeAuthenticatedFlow = async (params: {
   auth: ResolvedGitHubAuth;
   initialQueue: FlowQueueSnapshot;
   repoDisplayName: string;
-  options: FlowRunOptions;
-  env: NodeJS.ProcessEnv;
-  now: () => Date;
-  stdout: (line: string) => void;
-  stderr: (line: string) => void;
-  stdoutIsTTY: boolean;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  combinedSignal: AbortSignal;
-  signalController: TwoStageSignalController;
+  host: RunHost;
+  signals: RunSignalScope;
 }): Promise<FlowCommandResult> => {
   const {
     preflight,
@@ -791,18 +595,15 @@ const executeAuthenticatedFlow = async (params: {
     auth,
     initialQueue,
     repoDisplayName,
-    options,
-    env,
-    now,
-    stdout,
-    stderr,
+    host,
+    signals,
   } = params;
 
-  const flowId = (options.generateFlowId ?? generateFlowId)();
-  const flowStartedAtMs = now().getTime();
+  const flowId = host.clock.generateFlowId();
+  const flowStartedAtMs = host.clock.now().getTime();
 
   writeLines(
-    stdout,
+    host.tty.stdout,
     formatFlowStartHeader({
       flowId,
       repo: repoDisplayName,
@@ -815,6 +616,8 @@ const executeAuthenticatedFlow = async (params: {
   );
 
   using session = await createRunExecutionSession({
+    host,
+    signals,
     originRepo: preflight.originRepo,
     projectRoot: preflight.location.projectRoot,
     selectedPipelineName: preflight.selectedPipelineName,
@@ -823,47 +626,28 @@ const executeAuthenticatedFlow = async (params: {
     auth,
     trigger: "flow",
     flowId,
-    env,
-    homeDir: options.homeDir,
-    credentialsFilePath: options.credentialsFilePath,
-    stdout,
-    stderr,
-    stdoutIsTTY: params.stdoutIsTTY,
-    spinnerFactory: params.spinnerFactory,
-    now,
-    signal: params.combinedSignal,
-    forceKillSignal: params.signalController.forceKillSignal,
-    cancelGracePeriodMs: options.cancelGracePeriodMs,
-    runStore: options.runStore,
-    openRunStore: options.openRunStore,
-    fetch: options.fetch,
-    runGhProcess: options.runGhProcess,
-    agyTransport: options.agyTransport,
     agentQuestionPolicy: { mode: "unattended", context: "flow" },
-    runCommandProcess: options.runCommandProcess,
   });
 
   const loopState = await runFlowLoop(initialQueue, {
     preflight,
     inputs,
     auth,
-    env,
-    options,
+    host,
+    signals,
     session,
     repoDisplayName,
-    stdout,
-    stderr,
-    stdoutIsTTY: params.stdoutIsTTY,
-    spinnerFactory: params.spinnerFactory,
-    combinedSignal: params.combinedSignal,
-    signalController: params.signalController,
   });
 
   const finalStatus = resolveFinalStatus(loopState);
-  const totalDurationMs = Math.max(0, now().getTime() - flowStartedAtMs);
+
+  const totalDurationMs = Math.max(
+    0,
+    host.clock.now().getTime() - flowStartedAtMs
+  );
 
   writeLines(
-    stdout,
+    host.tty.stdout,
     formatFlowFinalSummary({
       flowId,
       status: finalStatus,
@@ -882,12 +666,8 @@ const executeAuthenticatedFlow = async (params: {
     })
   );
 
-  if (loopState.interrupted || params.combinedSignal.aborted) {
-    return {
-      exitCode: resolveInterruptedExitCode(
-        params.signalController.terminationSignal
-      ),
-    };
+  if (loopState.interrupted || signals.isAborted) {
+    return { exitCode: signals.interruptedExitCode() };
   }
 
   return {
@@ -898,19 +678,10 @@ const executeAuthenticatedFlow = async (params: {
 export const executeFlow = async (
   positional: readonly string[],
   flags: FlowFlagInput = {},
-  options: FlowRunOptions = {}
+  host: RunHost = createRunHost()
 ): Promise<FlowCommandResult> => {
-  const stdout = options.stdout ?? defaultStdout;
-  const stderr = options.stderr ?? defaultStderr;
-  const env = options.env ?? process.env;
-  const cwd = options.cwd ?? process.cwd();
-  const now = options.now ?? defaultNow;
-  const stdinIsTTY = options.stdinIsTTY ?? process.stdin.isTTY;
-  const stdoutIsTTY = options.stdoutIsTTY ?? process.stdout.isTTY;
-  const spinnerFactory = normalizeSpinnerFactory(options.spinner);
-
   // 1. Validate positional args and --limit
-  const inputs = validateFlowInputs(positional, flags, stderr);
+  const inputs = validateFlowInputs(positional, flags, host.tty.stderr);
 
   if (inputs === null) {
     return { exitCode: EXIT_FAILURE };
@@ -918,12 +689,9 @@ export const executeFlow = async (
 
   // 2. Local project preflight (git-agnostic)
   const preflight = await runProjectPreflight({
-    cwd,
+    host,
     pipeline: flags.pipeline,
     commandLabel: "hopper flow",
-    fs: options.fs,
-    detectOriginRepo: options.detectOriginRepo,
-    stderr,
   });
 
   if (!preflight.ok) {
@@ -932,127 +700,103 @@ export const executeFlow = async (
 
   const repoDisplayName = `${preflight.originRepo.owner}/${preflight.originRepo.repo}`;
 
-  // 3. Install two-stage signal controller before remote calls
-  const signalController = createTwoStageSignalController({
-    target: options.signalTarget,
+  // 3. Install two-stage signal scope before remote calls
+  using signals = createRunSignalScope(host.signals);
+
+  if (signals.isAborted) {
+    return { exitCode: signals.interruptedExitCode() };
+  }
+
+  // 4. resolveGitHubAuth + fetchOpenRepositoryIssues
+  const discovery = await discoverInitialFlowQueue({
+    preflight,
+    repoDisplayName,
+    host,
+    signals,
   });
 
-  const combinedSignal =
-    options.signal === undefined
-      ? signalController.signal
-      : AbortSignal.any([signalController.signal, options.signal]);
-
-  try {
-    if (combinedSignal.aborted) {
-      return {
-        exitCode: resolveInterruptedExitCode(
-          signalController.terminationSignal
-        ),
-      };
-    }
-
-    // 4. resolveGitHubAuth + fetchOpenRepositoryIssues
-    const discovery = await discoverInitialFlowQueue({
-      preflight,
-      repoDisplayName,
-      options,
-      env,
-      stderr,
-      stdoutIsTTY,
-      spinnerFactory,
-      combinedSignal,
-      signalController,
-    });
-
-    if (!discovery.ok) {
-      return { exitCode: discovery.exitCode };
-    }
-
-    // 5. Empty queue (0 eligible)
-    if (discovery.queue.eligible.length === 0) {
-      writeLines(
-        stdout,
-        formatFlowEmptyQueueMessage({
-          repo: repoDisplayName,
-          queue: discovery.queue,
-        })
-      );
-
-      return { exitCode: EXIT_OK };
-    }
-
-    // 6. --dry-run (ignores -y, skips agy/secrets/flowId/Run Store)
-    if (inputs.dryRun) {
-      writeLines(
-        stdout,
-        formatFlowDryRunReport({
-          repo: repoDisplayName,
-          pipelineName: preflight.selectedPipelineName,
-          conversation: preflight.selectedPipeline.conversation,
-          limit: inputs.limit,
-          continueOnError: inputs.continueOnError,
-          queue: discovery.queue,
-        })
-      );
-
-      return { exitCode: EXIT_OK };
-    }
-
-    // 7. Interactive confirmation gate (before agy preflight)
-    const gate = await runConfirmationGate({
-      repo: repoDisplayName,
-      preflight,
-      inputs,
-      eligible: discovery.queue.eligible,
-      stdinIsTTY,
-      prompt: options.prompt,
-      stdout,
-      stderr,
-      signal: combinedSignal,
-      getTerminationSignal: () => signalController.terminationSignal,
-    });
-
-    if (gate.status === "exit") {
-      return { exitCode: gate.exitCode };
-    }
-
-    // 8. runAgyReadinessCheck
-    const agyCheck = await runAgyReadinessCheck({
-      selectedPipelineName: preflight.selectedPipelineName,
-      selectedPipeline: preflight.selectedPipeline,
-      location: preflight.location,
-      agyReadiness: options.agyReadiness,
-      env,
-      homeDir: options.homeDir,
-      stdoutIsTTY,
-      spinnerFactory,
-      stderr,
-      signal: combinedSignal,
-      getTerminationSignal: () => signalController.terminationSignal,
-    });
-
-    if (!agyCheck.ok) {
-      return { exitCode: agyCheck.exitCode };
-    }
-
-    // 9-11. Allocate flowId, open session, run sequential loop, print summary
-    return await executeAuthenticatedFlow({
-      preflight,
-      inputs,
-      auth: discovery.auth,
-      initialQueue: discovery.queue,
-      repoDisplayName,
-      options,
-      env,
-      now,
-      stdout,
-      stderr,
-      stdoutIsTTY,
-      spinnerFactory,
-      combinedSignal,
-      signalController,
-    });
-  } finally {
-    signalController.dispose();
+  if (!discovery.ok) {
+    return { exitCode: discovery.exitCode };
   }
+
+  // 5. Empty queue (0 eligible)
+  if (discovery.queue.eligible.length === 0) {
+    writeLines(
+      host.tty.stdout,
+      formatFlowEmptyQueueMessage({
+        repo: repoDisplayName,
+        queue: discovery.queue,
+      })
+    );
+
+    return { exitCode: EXIT_OK };
+  }
+
+  // 6. --dry-run (ignores -y, skips agy/secrets/flowId/Run Store)
+  if (inputs.dryRun) {
+    writeLines(
+      host.tty.stdout,
+      formatFlowDryRunReport({
+        repo: repoDisplayName,
+        pipelineName: preflight.selectedPipelineName,
+        conversation: preflight.selectedPipeline.conversation,
+        limit: inputs.limit,
+        continueOnError: inputs.continueOnError,
+        queue: discovery.queue,
+      })
+    );
+
+    return { exitCode: EXIT_OK };
+  }
+
+  // 7. Interactive confirmation gate (before agy preflight)
+  const previewLines = inputs.yes
+    ? []
+    : formatFlowConfirmationPreview({
+        repo: repoDisplayName,
+        pipelineName: preflight.selectedPipelineName,
+        conversation: preflight.selectedPipeline.conversation,
+        limit: inputs.limit,
+        continueOnError: inputs.continueOnError,
+        eligible: discovery.queue.eligible,
+      });
+
+  const gate = await runInteractiveConfirmationGate({
+    tty: host.tty,
+    signals,
+    yes: inputs.yes,
+    previewLines,
+    promptMessage: "Start Flow?",
+    nonInteractiveMessage:
+      "Cannot prompt for Flow confirmation in non-interactive mode. Re-run with --yes (-y) to proceed.",
+    declinedMessage: "Flow cancelled.",
+  });
+
+  if (gate.status === "exit") {
+    return { exitCode: gate.exitCode };
+  }
+
+  // 8. runAgyReadinessCheck
+  const agyCheck = await runAgyReadinessCheck({
+    host,
+    signals,
+    selectedPipelineName: preflight.selectedPipelineName,
+    selectedPipeline: preflight.selectedPipeline,
+    location: preflight.location,
+  });
+
+  if (!agyCheck.ok) {
+    return { exitCode: agyCheck.exitCode };
+  }
+
+  // 9-11. Allocate flowId, open session, run sequential loop, print summary
+  return await executeAuthenticatedFlow({
+    preflight,
+    inputs,
+    auth: discovery.auth,
+    initialQueue: discovery.queue,
+    repoDisplayName,
+    host,
+    signals,
+  });
 };

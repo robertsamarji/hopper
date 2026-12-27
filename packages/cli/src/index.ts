@@ -1,19 +1,19 @@
 #!/usr/bin/env -S bun --no-env-file
 import { createCLI } from "@bunli/core";
 import {
-  consumeInterruptedExitCode,
+  createFlowCommand,
+  createIssueCommand,
+  createRunExitCodeHandoff,
   createUpgradeCommand,
-  flowCommand,
   HOPPER_CLI_NAME,
   initCommand,
   INTERNAL_UPDATE_CHECK_ENV,
-  issueCommand,
   refreshUpdateCheckCache,
-  resetInterruptedExitCode,
   runPeriodicUpdateCheck,
   setupCommand,
   uninstallCommand,
 } from "@hopper/core";
+import type { RunExitCodeHandoff } from "@hopper/core";
 import { logger } from "@hopper/utils";
 
 import pkg from "../package.json" with { type: "json" };
@@ -30,14 +30,15 @@ const getInvokedCommandName = (argv: readonly string[]): string | undefined => {
 };
 
 export const runCliWithExitCodePreservation = async (
+  handoff: RunExitCodeHandoff,
   run: () => Promise<void>
 ): Promise<void> => {
-  resetInterruptedExitCode();
+  handoff.reset();
 
   try {
     await run();
   } catch (error) {
-    const interruptedExitCode = consumeInterruptedExitCode();
+    const interruptedExitCode = handoff.consume();
 
     if (interruptedExitCode !== null) {
       process.exitCode = interruptedExitCode;
@@ -48,7 +49,7 @@ export const runCliWithExitCodePreservation = async (
     throw error;
   }
 
-  const interruptedExitCode = consumeInterruptedExitCode();
+  const interruptedExitCode = handoff.consume();
 
   if (interruptedExitCode !== null) {
     process.exitCode = interruptedExitCode;
@@ -61,6 +62,8 @@ const runMain = async (): Promise<void> => {
     process.exit(0);
   }
 
+  const exitCodeHandoff = createRunExitCodeHandoff();
+
   const cli = await createCLI({
     name: HOPPER_CLI_NAME,
     version: pkg.version,
@@ -72,9 +75,9 @@ const runMain = async (): Promise<void> => {
 
   cli.command(initCommand);
 
-  cli.command(issueCommand);
+  cli.command(createIssueCommand(exitCodeHandoff));
 
-  cli.command(flowCommand);
+  cli.command(createFlowCommand(exitCodeHandoff));
 
   cli.command(interactiveRunsCommand);
 
@@ -83,7 +86,7 @@ const runMain = async (): Promise<void> => {
   cli.command(uninstallCommand);
 
   try {
-    await runCliWithExitCodePreservation(async () => {
+    await runCliWithExitCodePreservation(exitCodeHandoff, async () => {
       await cli.run();
     });
   } catch (error) {

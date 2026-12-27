@@ -1,17 +1,11 @@
-import type { AgyReadiness } from "./agy-readiness.ts";
-import type { AgyTurnTransport } from "./agy-turn-transport.ts";
-import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
-import type { GhGraphqlProcessRunner } from "./github-issues.ts";
-import { detectGitHubOriginRepo } from "./github-validation.ts";
-import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
+import type { GitHubOriginRepo } from "./github-validation.ts";
 import {
   pipelineUsesAgy,
   runAgyPreflight,
   runLocalStartupPreflight,
 } from "./hopper-config-preflight.ts";
-import type { PromptFilesystemAdapter } from "./hopper-config-preflight.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
 import { formatHopperConfigValidationReport } from "./hopper-config.ts";
 import type { HopperConfigLocation } from "./hopper-config.ts";
@@ -21,17 +15,13 @@ import type {
   RunPipelineResult,
 } from "./pipeline-runner.ts";
 import { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
-import type { RunHostSignals, RunHostTty } from "./run-host.ts";
+import type { RunHost, RunHostSignals, RunHostTty } from "./run-host.ts";
 import { createRunLifecycleSession } from "./run-lifecycle.ts";
 import type {
   RunProgressMode,
   RunProgressSpinnerFactory,
 } from "./run-progress-view.ts";
-import type {
-  CreateRunStoreOptions,
-  RunStore,
-  RunTriggerInput,
-} from "./run-store.ts";
+import type { RunTriggerInput } from "./run-store.ts";
 import {
   EXIT_CANCELLED,
   EXIT_FAILURE,
@@ -40,17 +30,12 @@ import {
 } from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 
-export { normalizeSpinnerFactory } from "./run-host.ts";
-
 export type HopperRunCommandLabel = "hopper issue" | "hopper flow";
 
 export interface RunProjectPreflightOptions {
-  cwd: string;
+  host: RunHost;
   pipeline?: string;
   commandLabel: HopperRunCommandLabel;
-  fs?: PromptFilesystemAdapter;
-  detectOriginRepo?: (cwd: string) => Promise<GitHubOriginRepo | null>;
-  stderr: (line: string) => void;
 }
 
 export interface ProjectPreflightSuccess {
@@ -66,17 +51,11 @@ export interface ProjectPreflightSuccess {
 export type ProjectPreflightResult = ProjectPreflightSuccess | { ok: false };
 
 export interface RunAgyReadinessCheckOptions {
+  host: RunHost;
+  signals: RunSignalScope;
   selectedPipelineName: string;
   selectedPipeline: Pipeline;
   location: HopperConfigLocation;
-  agyReadiness?: AgyReadiness;
-  env: NodeJS.ProcessEnv;
-  homeDir?: string;
-  stdoutIsTTY: boolean;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  stderr: (line: string) => void;
-  signal: AbortSignal;
-  getTerminationSignal: () => TerminationSignal | null;
 }
 
 export type AgyReadinessCheckResult =
@@ -84,30 +63,15 @@ export type AgyReadinessCheckResult =
   | { ok: false; exitCode: number };
 
 interface CreateRunExecutionSessionBaseOptions {
+  host: RunHost;
+  signals: RunSignalScope;
   originRepo: GitHubOriginRepo;
   projectRoot: string;
   selectedPipelineName: string;
   selectedPipeline: Pipeline;
   promptSnapshot: ReadonlyMap<string, string>;
   auth: ResolvedGitHubAuth;
-  env: NodeJS.ProcessEnv;
-  homeDir?: string;
-  credentialsFilePath?: string;
-  stdout: (line: string) => void;
-  stderr: (line: string) => void;
-  stdoutIsTTY: boolean;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  now?: () => Date;
-  signal: AbortSignal;
-  forceKillSignal: AbortSignal;
-  cancelGracePeriodMs?: number;
-  runStore?: RunStore;
-  openRunStore?: (options: CreateRunStoreOptions) => RunStore;
-  fetch?: GitHubFetch;
-  runGhProcess?: GhGraphqlProcessRunner;
-  agyTransport?: AgyTurnTransport;
   agentQuestionPolicy?: AgentQuestionPolicy;
-  runCommandProcess?: ShellCommandProcessRunner;
 }
 
 export type CreateRunExecutionSessionOptions =
@@ -426,22 +390,22 @@ export const runProjectPreflight = async (
   options: RunProjectPreflightOptions
 ): Promise<ProjectPreflightResult> => {
   const localPreflight = await runLocalStartupPreflight({
-    cwd: options.cwd,
+    cwd: options.host.cwd,
     pipeline: options.pipeline,
-    fs: options.fs,
   });
 
   if (!localPreflight.ok) {
-    options.stderr(formatHopperConfigValidationReport(localPreflight));
+    options.host.tty.stderr(formatHopperConfigValidationReport(localPreflight));
 
     return { ok: false };
   }
 
-  const detectOrigin = options.detectOriginRepo ?? detectGitHubOriginRepo;
-  const originRepo = await detectOrigin(localPreflight.projectRoot);
+  const originRepo = await options.host.github.detectOriginRepo(
+    localPreflight.projectRoot
+  );
 
   if (originRepo === null) {
-    options.stderr(
+    options.host.tty.stderr(
       `Could not detect a GitHub \`origin\` repository at ${localPreflight.projectRoot}. Run \`${options.commandLabel}\` inside a git repository with a GitHub \`origin\` remote.`
     );
 
@@ -463,8 +427,8 @@ export const runAgyReadinessCheck = async (
   options: RunAgyReadinessCheckOptions
 ): Promise<AgyReadinessCheckResult> => {
   const agyResult = await withTtySpinner(
-    options.stdoutIsTTY && pipelineUsesAgy(options.selectedPipeline),
-    options.spinnerFactory,
+    options.host.tty.stdoutIsTTY && pipelineUsesAgy(options.selectedPipeline),
+    options.host.tty.spinnerFactory,
     "Checking agy readiness...",
     async () =>
       await runAgyPreflight(
@@ -472,31 +436,31 @@ export const runAgyReadinessCheck = async (
         options.selectedPipeline,
         options.location,
         {
-          agyReadiness: options.agyReadiness,
-          env: options.env,
-          homeDir: options.homeDir,
-          signal: options.signal,
+          agyReadiness: options.host.agy.readiness,
+          env: options.host.env,
+          homeDir: options.host.homeDir,
+          signal: options.signals.signal,
         }
       )
   );
 
   if (!agyResult.ok) {
-    if ("interrupted" in agyResult || options.signal.aborted) {
+    if ("interrupted" in agyResult || options.signals.isAborted) {
       return {
         ok: false,
-        exitCode: resolveInterruptedExitCode(options.getTerminationSignal()),
+        exitCode: options.signals.interruptedExitCode(),
       };
     }
 
-    options.stderr(formatHopperConfigValidationReport(agyResult));
+    options.host.tty.stderr(formatHopperConfigValidationReport(agyResult));
 
     return { ok: false, exitCode: EXIT_FAILURE };
   }
 
-  if (options.signal.aborted) {
+  if (options.signals.isAborted) {
     return {
       ok: false,
-      exitCode: resolveInterruptedExitCode(options.getTerminationSignal()),
+      exitCode: options.signals.interruptedExitCode(),
     };
   }
 
@@ -506,6 +470,7 @@ export const runAgyReadinessCheck = async (
 export const createRunExecutionSession = async (
   options: CreateRunExecutionSessionOptions
 ): Promise<RunExecutionSession> => {
+  const { host, signals } = options;
   const repoDisplayName = `${options.originRepo.owner}/${options.originRepo.repo}`;
 
   const triggerInput: RunTriggerInput =
@@ -515,13 +480,18 @@ export const createRunExecutionSession = async (
 
   const secretLiterals = await collectKnownSecrets({
     auth: options.auth,
-    env: options.env,
-    homeDir: options.homeDir,
-    credentialsFilePath: options.credentialsFilePath,
-    onWarning: options.stderr,
+    env: host.env,
+    homeDir: host.homeDir,
+    credentialsFilePath: host.credentialsFilePath,
+    onWarning: host.tty.stderr,
   });
 
   const redactor = createSecretRedactor({ literals: secretLiterals });
+
+  const storeOptions =
+    host.store.kind === "borrowed"
+      ? { runStore: host.store.store }
+      : { openRunStore: host.store.open };
 
   const lifecycleSession = createRunLifecycleSession({
     repo: repoDisplayName,
@@ -529,16 +499,15 @@ export const createRunExecutionSession = async (
     pipelineName: options.selectedPipelineName,
     conversation: options.selectedPipeline.conversation,
     ...triggerInput,
-    env: options.env,
-    homeDir: options.homeDir,
-    stdout: options.stdout,
-    stderr: options.stderr,
-    stdoutIsTTY: options.stdoutIsTTY,
-    spinnerFactory: options.spinnerFactory,
+    env: host.env,
+    homeDir: host.homeDir,
+    stdout: host.tty.stdout,
+    stderr: host.tty.stderr,
+    stdoutIsTTY: host.tty.stdoutIsTTY,
+    spinnerFactory: host.tty.spinnerFactory,
     redactor,
-    now: options.now,
-    runStore: options.runStore,
-    openRunStore: options.openRunStore,
+    now: host.clock.now,
+    ...storeOptions,
   });
 
   const runIssue = async (
@@ -558,17 +527,14 @@ export const createRunExecutionSession = async (
       promptSnapshot: options.promptSnapshot,
       issueContext: input.issueContext,
       redactor,
-      signal: options.signal,
-      forceKillSignal: options.forceKillSignal,
-      cancelGracePeriodMs: options.cancelGracePeriodMs,
-      env: options.env,
-      fetch: options.fetch,
-      runGhProcess: options.runGhProcess,
-      agyTransport: options.agyTransport,
+      signal: signals.signal,
+      forceKillSignal: signals.forceKillSignal,
+      env: host.env,
+      agyTransport: host.agy.transport,
       agentQuestionPolicy: options.agentQuestionPolicy,
-      runCommandProcess: options.runCommandProcess,
+      runCommandProcess: host.shell.runCommandProcess,
       onNonAskQuestionDeclined: (warning) => {
-        options.stderr(warning);
+        host.tty.stderr(warning);
       },
       lifecycle,
     });
