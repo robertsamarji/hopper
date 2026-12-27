@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { shouldLaunchRunsTui } from "./guard.ts";
+import { shouldLaunchRunsTui } from "./runs.tsx";
 
 describe("shouldLaunchRunsTui", () => {
   test("returns true only when stdout and stdin are TTYs, not in CI, and no explicit format", () => {

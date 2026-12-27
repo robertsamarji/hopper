@@ -1,31 +1,61 @@
 import { defineCommand } from "@bunli/core";
 import { runTuiRender } from "@bunli/runtime/renderer";
 import {
-  buildListRunsFilter,
-  createRunStore,
   executeRunsList,
-  parseRunsListFlags,
   pickRunsListFlags,
-  resolveRunsScope,
   runsCommandOptions,
   runsDeleteCommand,
   runsShowCommand,
-  RunStoreError,
 } from "@hopper/core";
+import type { RenderInteractiveRunsList } from "@hopper/core";
 import type { ReactNode } from "react";
 
-import { shouldLaunchRunsTui } from "../runs-tui/guard.ts";
 import { RunsTuiApp } from "../runs-tui/runs-tui-app.tsx";
-import { resolveStoreEmptyState } from "../runs-tui/state.ts";
 
 const EXIT_FAILURE = 1;
 
-const writeStdoutLine = (line: string): void => {
-  process.stdout.write(`${line}\n`);
-};
+export interface RunsTuiGuardInput {
+  stdoutIsTTY: boolean;
+  stdinIsTTY: boolean;
+  isCI: boolean;
+  formatExplicit: boolean;
+}
+
+export const shouldLaunchRunsTui = ({
+  stdoutIsTTY,
+  stdinIsTTY,
+  isCI,
+  formatExplicit,
+}: RunsTuiGuardInput): boolean =>
+  stdoutIsTTY && stdinIsTTY && !isCI && !formatExplicit;
 
 const writeStderrLine = (line: string): void => {
   process.stderr.write(`${line}\n`);
+};
+
+const renderRunsTui: RenderInteractiveRunsList = async ({
+  store,
+  scope,
+  query,
+  initialRuns,
+}) => {
+  await runTuiRender({
+    command: {
+      render: (): ReactNode => (
+        <RunsTuiApp
+          store={store}
+          scope={scope}
+          query={query}
+          initialRuns={initialRuns}
+        />
+      ),
+    },
+    rendererOptions: {
+      bufferMode: "alternate",
+      useMouse: false,
+      exitOnCtrlC: true,
+    },
+  });
 };
 
 const baseInteractiveRunsCommand = defineCommand({
@@ -59,76 +89,16 @@ const baseInteractiveRunsCommand = defineCommand({
       formatExplicit,
     });
 
-    if (!canLaunchTui) {
-      const result = await executeRunsList(listFlags, {
-        cwd,
-        env,
-        formatExplicit,
-        output,
-      });
+    const result = await executeRunsList(listFlags, {
+      cwd,
+      env,
+      formatExplicit,
+      output,
+      renderInteractive: canLaunchTui ? renderRunsTui : undefined,
+    });
 
-      if (result.exitCode !== 0) {
-        process.exitCode = result.exitCode;
-      }
-
-      return;
-    }
-
-    const parsedResult = parseRunsListFlags(listFlags);
-
-    if (!parsedResult.ok) {
-      writeStderrLine(parsedResult.message);
-      process.exitCode = EXIT_FAILURE;
-
-      return;
-    }
-
-    const { query } = parsedResult;
-    const scope = await resolveRunsScope(query.scope, { cwd });
-    const store = createRunStore({ env });
-
-    try {
-      const filter = buildListRunsFilter(scope, query);
-      const initialRuns = store.listRuns(filter);
-
-      if (initialRuns.length === 0) {
-        const emptyState = resolveStoreEmptyState(store, scope, query);
-
-        for (const line of emptyState.lines) {
-          writeStdoutLine(line);
-        }
-
-        return;
-      }
-
-      await runTuiRender({
-        command: {
-          render: (): ReactNode => (
-            <RunsTuiApp
-              store={store}
-              scope={scope}
-              query={query}
-              initialRuns={initialRuns}
-            />
-          ),
-        },
-        rendererOptions: {
-          bufferMode: "alternate",
-          useMouse: false,
-          exitOnCtrlC: true,
-        },
-      });
-    } catch (error) {
-      if (error instanceof RunStoreError) {
-        writeStderrLine(error.message);
-        process.exitCode = EXIT_FAILURE;
-
-        return;
-      }
-
-      throw error;
-    } finally {
-      store.close();
+    if (result.exitCode !== 0) {
+      process.exitCode = result.exitCode;
     }
   },
 });

@@ -383,6 +383,75 @@ describe("buildAccordionRows", () => {
     expect(rows[5]?.id).toBe("step:1:failure");
   });
 
+  test("renders non-empty summarization stderr as a collapsible row and registers it in expand-all", () => {
+    const run = makeRun(
+      [
+        {
+          sequence: 1,
+          stepName: "implement",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:30.000Z",
+          durationMs: 30_000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-1",
+            response: makeText("Full response"),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 30_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: {
+              status: "succeeded",
+              model: "gemini-2.5-flash",
+              startedAt: "2026-12-23T10:15:20.000Z",
+              finishedAt: "2026-12-23T10:15:25.000Z",
+              summary: makeText("Concise summary"),
+              stderr: makeText("summarizer warning line 1\nline 2", true, 42),
+              durationSeconds: 5,
+              numTurns: 1,
+            },
+          },
+        },
+      ],
+      "succeeded"
+    );
+
+    const allExpanded = buildAllExpandedNodes(run);
+    expect(allExpanded.has("step:1:summary")).toBe(true);
+    expect(allExpanded.has("step:1:summarization-stderr")).toBe(true);
+
+    const rows = buildAccordionRows(run, allExpanded);
+    const summaryIndex = rows.findIndex((row) => row.id === "step:1:summary");
+
+    const sumStderrIndex = rows.findIndex(
+      (row) => row.id === "step:1:summarization-stderr"
+    );
+
+    expect(summaryIndex).toBeGreaterThan(-1);
+    expect(sumStderrIndex).toBe(summaryIndex + 1);
+
+    const sumStderrRow = rows[sumStderrIndex];
+    expect(sumStderrRow?.parentId).toBe("step:1");
+    expect(sumStderrRow?.depth).toBe(1);
+    expect(sumStderrRow?.collapsible).toBe(true);
+    expect(sumStderrRow?.expanded).toBe(true);
+    expect(sumStderrRow?.label).toContain("stderr");
+    expect(sumStderrRow?.label).toContain("2 lines");
+    expect(sumStderrRow?.label).toContain("TRUNCATED");
+    expect(sumStderrRow?.bodyText).toBe("summarizer warning line 1\nline 2");
+    expect(sumStderrRow?.truncationMode).toBe("tail");
+    expect(sumStderrRow?.truncationBanner).toContain("last 64 KiB");
+    expect(sumStderrRow?.truncationBanner).toContain("42 chars omitted");
+  });
+
   test("omits empty command streams and shows (no output) when both stdout and stderr are empty", () => {
     const run = makeRun([
       {

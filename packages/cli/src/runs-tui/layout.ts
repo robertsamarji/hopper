@@ -1,4 +1,6 @@
+import { formatDurationWithWait, formatOptionalDurationMs } from "@hopper/core";
 import type {
+  DurationFormatOptions,
   ParsedRunsListQuery,
   ResolvedRunsScope,
   RunHeader,
@@ -65,37 +67,19 @@ export const statusColor = (status: RunStatus): string =>
 
 const pad2 = (value: number): string => String(value).padStart(2, "0");
 
-export const formatRunDuration = (durationMs: number | null): string => {
-  if (durationMs === null) {
-    return "running";
-  }
-
-  if (durationMs < 1000) {
-    return `${durationMs}ms`;
-  }
-
-  const totalSeconds = Math.round(durationMs / 1000);
-
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
-  }
-
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-
-  return `${minutes}m${pad2(seconds)}s`;
+const COMPACT_DURATION_OPTIONS: DurationFormatOptions = {
+  style: "compact",
+  nullLabel: "running",
 };
+
+export const formatRunDuration = (durationMs: number | null): string =>
+  formatOptionalDurationMs(durationMs, COMPACT_DURATION_OPTIONS);
 
 export const formatRunDurationWithWait = (
   durationMs: number | null,
   humanWaitMs: number
-): string => {
-  const duration = formatRunDuration(durationMs);
-
-  return humanWaitMs > 0
-    ? `${duration} (${formatRunDuration(humanWaitMs)} wait)`
-    : duration;
-};
+): string =>
+  formatDurationWithWait(durationMs, humanWaitMs, COMPACT_DURATION_OPTIONS);
 
 export const formatShortLocalTimestamp = (isoTimestamp: string): string => {
   const date = new Date(isoTimestamp);
