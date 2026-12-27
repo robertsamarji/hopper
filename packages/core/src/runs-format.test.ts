@@ -42,6 +42,7 @@ const makeRunHeader = (overrides: Partial<RunHeader> = {}): RunHeader => ({
   startedAt: "2026-12-23T10:15:00.000Z",
   finishedAt: "2026-12-23T10:16:05.000Z",
   durationMs: 65_000,
+  humanWaitMs: 0,
   failure: null,
   ...overrides,
 });
@@ -188,8 +189,9 @@ describe("formatRunShowDocument", () => {
             conversationId: "conv-shared-1",
             response: captured("Main turn plan text", true, 120),
             stderr: captured("agent debug warning", true, 45),
-            durationSeconds: 18.5,
-            numTurns: 3,
+            humanWaitMs: 0,
+            activeExecutionMs: 20_000,
+            agentQuestions: [],
             failure: null,
             summarization: {
               status: "failed",
@@ -412,8 +414,9 @@ describe("formatRunShowDocument", () => {
             conversationId: null,
             response: null,
             stderr: null,
-            durationSeconds: null,
-            numTurns: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
             failure: {
               kind: "permission-denied",
               message:
@@ -450,8 +453,9 @@ describe("formatRunShowDocument", () => {
             conversationId: "conv-2",
             response: captured("Main turn output"),
             stderr: null,
-            durationSeconds: 8,
-            numTurns: 2,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
             failure: null,
             summarization: {
               status: "failed",
@@ -515,8 +519,9 @@ describe("formatRunShowDocument", () => {
                   durationMs: 5000,
                   response: null,
                   stderr: null,
-                  durationSeconds: null,
-                  numTurns: null,
+                  humanWaitMs: 0,
+                  activeExecutionMs: 5000,
+                  agentQuestions: [],
                   failure: {
                     kind: "permission-denied",
                     message: "Handler denied",
@@ -559,5 +564,330 @@ describe("formatRunShowDocument", () => {
     expect(doc).toContain(
       "        Details: exit=0 | status=SUCCESS | denied=write_file (WriteFile)"
     );
+  });
+
+  test("renders wait/active duration breakdowns only when humanWaitMs > 0, omits dead ACP Turns/Agent Duration while keeping summarization stats, and renders chronological Agent Questions", () => {
+    const run: RunWithSteps = {
+      ...makeRunHeader({
+        durationMs: 53_000,
+        humanWaitMs: 45_000,
+      }),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "implement",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:53.000Z",
+          durationMs: 53_000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-acp-1",
+            response: captured("Implemented with JWT auth."),
+            stderr: null,
+            humanWaitMs: 45_000,
+            activeExecutionMs: 8000,
+            agentQuestions: [
+              {
+                round: 1,
+                askedAt: "2026-12-23T10:15:05.000Z",
+                resolvedAt: "2026-12-23T10:15:50.000Z",
+                waitMs: 45_000,
+                precedingContext: captured("Checking auth options..."),
+                outcome: "answered",
+                questions: [
+                  {
+                    prompt: "Which auth strategy?",
+                    selectionMode: "single",
+                    options: ["JWT", "Session cookies"],
+                    allowOther: true,
+                    answer: {
+                      status: "answered",
+                      selectedOptions: ["JWT"],
+                      otherText: null,
+                    },
+                  },
+                  {
+                    prompt: "Which checks should run?",
+                    selectionMode: "multi",
+                    options: ["Lint", "Typecheck"],
+                    allowOther: true,
+                    answer: {
+                      status: "answered",
+                      selectedOptions: ["Lint"],
+                      otherText: "Custom check",
+                    },
+                  },
+                  {
+                    prompt: "Include rate limiting?",
+                    selectionMode: "single",
+                    options: ["Yes", "No"],
+                    allowOther: false,
+                    answer: { status: "skipped" },
+                  },
+                ],
+              },
+            ],
+            failure: null,
+            summarization: {
+              status: "succeeded",
+              model: "gemini-3-flash",
+              startedAt: "2026-12-23T10:15:53.000Z",
+              finishedAt: "2026-12-23T10:15:55.000Z",
+              summary: captured("Implemented JWT auth per user decision."),
+              stderr: captured(""),
+              durationSeconds: 2,
+              numTurns: 1,
+            },
+          },
+        },
+      ],
+    };
+
+    const doc = formatRunShowDocument(run, { useColor: false });
+
+    expect(doc).toContain("Duration: 53.0s (45.0s wait)");
+    expect(doc).toContain(
+      "  Status: succeeded | Type: prompt | Duration: 53.0s (8.0s active, 45.0s wait)"
+    );
+    expect(doc).not.toContain("Turns:");
+    expect(doc).not.toContain("Agent Duration:");
+    expect(doc).toContain("Summary (gemini-3-flash, 1 turns, 2s):");
+
+    const metaIdx = doc.indexOf("Model: claude-sonnet-4");
+    const questionsIdx = doc.indexOf("  Agent Questions:");
+    const summaryIdx = doc.indexOf("  Summary (gemini-3-flash, 1 turns, 2s):");
+    expect(questionsIdx).toBeGreaterThan(metaIdx);
+    expect(summaryIdx).toBeGreaterThan(questionsIdx);
+
+    expect(doc).toContain("    Round 1 (answered, 45.0s wait):");
+    expect(doc).toContain("      Context:");
+    expect(doc).toContain("        Checking auth options...");
+    expect(doc).toContain("      Q1 (single-select): Which auth strategy?");
+    expect(doc).toContain(
+      "        Options: JWT, Session cookies, Other (free text)"
+    );
+    expect(doc).toContain("        Answer: JWT");
+    expect(doc).toContain("      Q2 (multi-select): Which checks should run?");
+    expect(doc).toContain("        Answer: Lint, Other: Custom check");
+    expect(doc).toContain("      Q3 (single-select): Include rate limiting?");
+    expect(doc).toContain("        Answer: (skipped)");
+  });
+
+  test("omits Agent Questions when empty and renders unattended-agent-question failure cleanly", () => {
+    const zeroWaitRun: RunWithSteps = {
+      ...makeRunHeader({
+        durationMs: 12_000,
+        humanWaitMs: 0,
+        status: "failed",
+      }),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "plan",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:05.000Z",
+          durationMs: 5000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-1",
+            response: captured("Plan ready"),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 5000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+        {
+          sequence: 2,
+          stepName: "implement",
+          stepType: "prompt",
+          visit: 1,
+          status: "failed",
+          startedAt: "2026-12-23T10:15:05.000Z",
+          finishedAt: "2026-12-23T10:15:12.000Z",
+          durationMs: 7000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            includedPreamble: false,
+            conversationId: "conv-2",
+            response: null,
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 7000,
+            agentQuestions: [
+              {
+                round: 1,
+                askedAt: "2026-12-23T10:15:11.000Z",
+                resolvedAt: "2026-12-23T10:15:11.050Z",
+                precedingContext: null,
+                outcome: "unattended-rejected",
+                questions: [
+                  {
+                    prompt: "Should I overwrite existing migrations?",
+                    selectionMode: "single",
+                    options: ["Yes", "No"],
+                    allowOther: false,
+                    answer: { status: "unanswered" },
+                  },
+                ],
+              },
+            ],
+            failure: {
+              kind: "unattended-agent-question",
+              message:
+                "Agent asked a question in unattended mode. Re-run interactively with `hopper issue 42`.",
+              exitCode: 1,
+              status: null,
+              finishedReason: "cancelled",
+              agyError: null,
+              deniedActions: [{ action: "command", display_name: "Bash" }],
+              stdout: captured(""),
+              stderr: captured(""),
+            },
+            summarization: null,
+          },
+        },
+      ],
+    };
+
+    const doc = formatRunShowDocument(zeroWaitRun, { useColor: false });
+
+    // Zero wait omits breakdowns everywhere
+    expect(doc).toContain("Duration: 12.0s\n");
+    expect(doc).not.toContain("wait)");
+    expect(doc).not.toContain("active,");
+
+    // Step 1 omits Agent Questions; Step 2 renders Agent Questions before Failure
+    const step1Section = doc.slice(
+      doc.indexOf("Step: plan"),
+      doc.indexOf("Step: implement")
+    );
+
+    expect(step1Section).not.toContain("Agent Questions:");
+
+    const step2Section = doc.slice(doc.indexOf("Step: implement"));
+    const qIdx = step2Section.indexOf("  Agent Questions:");
+
+    const fIdx = step2Section.indexOf(
+      "  Failure (unattended-agent-question): Agent asked a question in unattended mode."
+    );
+
+    expect(qIdx).toBeGreaterThan(-1);
+    expect(fIdx).toBeGreaterThan(qIdx);
+    expect(step2Section).toContain("    Round 1 (unattended-rejected):");
+    expect(step2Section).toContain("        Answer: (unanswered)");
+    expect(step2Section).toContain("denied=command (Bash)");
+  });
+
+  test("renders wait/active breakdown and Agent Questions on prompt Outcome Handlers", () => {
+    const run: RunWithSteps = {
+      ...makeRunHeader({
+        durationMs: 30_000,
+        humanWaitMs: 12_000,
+      }),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "test",
+          stepType: "command",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:30.000Z",
+          durationMs: 30_000,
+          detail: {
+            stepType: "command",
+            maxRetries: 1,
+            attempts: [
+              {
+                attempt: 1,
+                maxAttempts: 2,
+                command: "bun test",
+                startedAt: "2026-12-23T10:15:00.000Z",
+                finishedAt: "2026-12-23T10:15:05.000Z",
+                durationMs: 5000,
+                outcome: {
+                  status: "failed",
+                  exitCode: 1,
+                  signal: null,
+                  stdout: captured(""),
+                  stderr: captured("test failed"),
+                },
+                outcomeHandler: {
+                  handlerAction: "prompt",
+                  branch: "onFail",
+                  model: "claude-sonnet-4",
+                  permissions: "accept-edits",
+                  promptSource: { source: "inline" },
+                  startedAt: "2026-12-23T10:15:05.000Z",
+                  finishedAt: "2026-12-23T10:15:25.000Z",
+                  durationMs: 20_000,
+                  status: "succeeded",
+                  includedPreamble: false,
+                  conversationId: "conv-handler-1",
+                  response: captured("Fixed failing assertion."),
+                  stderr: null,
+                  humanWaitMs: 12_000,
+                  activeExecutionMs: 8000,
+                  agentQuestions: [
+                    {
+                      round: 1,
+                      askedAt: "2026-12-23T10:15:08.000Z",
+                      resolvedAt: "2026-12-23T10:15:20.000Z",
+                      waitMs: 12_000,
+                      precedingContext: null,
+                      outcome: "declined",
+                      questions: [
+                        {
+                          prompt: "Update snapshot?",
+                          selectionMode: "single",
+                          options: ["Yes", "No"],
+                          allowOther: false,
+                          answer: { status: "skipped" },
+                        },
+                      ],
+                    },
+                  ],
+                  failure: null,
+                  nextAction: { action: "retry", maxRetries: 1 },
+                },
+              },
+            ],
+            transition: { action: "continue", branch: "onSuccess" },
+          },
+        },
+      ],
+    };
+
+    const doc = formatRunShowDocument(run, { useColor: false });
+
+    expect(doc).toContain("Duration: 30.0s (12.0s wait)");
+    expect(doc).toContain("Duration: 20.0s (8.0s active, 12.0s wait)");
+    const qIdx = doc.indexOf("      Agent Questions:");
+    const rIdx = doc.indexOf("      Response:");
+    expect(qIdx).toBeGreaterThan(-1);
+    expect(rIdx).toBeGreaterThan(qIdx);
+    expect(doc).toContain("        Round 1 (declined, 12.0s wait):");
+    expect(doc).toContain("          Q1 (single-select): Update snapshot?");
+    expect(doc).toContain("            Answer: (skipped)");
   });
 });

@@ -12,7 +12,7 @@ import type {
   RunWithSteps,
 } from "@hopper/core";
 
-import { statusGlyph } from "./layout.ts";
+import { formatRunDuration, statusGlyph } from "./layout.ts";
 
 export type NoticeTone = "success" | "warning" | "error";
 
@@ -264,6 +264,10 @@ export const formatPreviewMetadataLine = (run: RunHeader): string => {
 
   if (run.flowId !== null) {
     parts.push(`flow=${run.flowId}`);
+  }
+
+  if (run.humanWaitMs > 0) {
+    parts.push(`wait=${formatRunDuration(run.humanWaitMs)}`);
   }
 
   return parts.join(" · ");

@@ -36,6 +36,7 @@ const makeHeader = (
   startedAt: "2026-12-23T10:15:00.000Z",
   finishedAt: "2026-12-23T10:16:00.000Z",
   durationMs: 60_000,
+  humanWaitMs: 0,
   failure: null,
   ...overrides,
 });
@@ -55,6 +56,9 @@ const makeStubStore = (overrides: Partial<RunStore>): RunStore => ({
     throw new Error("not implemented");
   },
   setSharedConversationId: () => {
+    throw new Error("not implemented");
+  },
+  setHumanWaitMs: () => {
     throw new Error("not implemented");
   },
   upsertRunStep: () => {
@@ -276,6 +280,17 @@ describe("preview formatting helpers", () => {
     expect(line).toEndWith(" · flow=flow-20261224-100000-abc123");
   });
 
+  test("appends wait=<dur> to preview metadata line only when humanWaitMs > 0", () => {
+    const zeroWait = makeHeader("20261223-101500-abc123", { humanWaitMs: 0 });
+    expect(formatPreviewMetadataLine(zeroWait)).not.toContain("wait=");
+
+    const withWait = makeHeader("20261223-101500-abc123", {
+      humanWaitMs: 45_000,
+    });
+
+    expect(formatPreviewMetadataLine(withWait)).toEndWith(" · wait=45s");
+  });
+
   test("formats pipeline step strip with status glyphs and jump visit numbers", () => {
     const run = makeRunWithSteps("run-1", {
       steps: [
@@ -297,8 +312,9 @@ describe("preview formatting helpers", () => {
             conversationId: null,
             response: null,
             stderr: null,
-            durationSeconds: null,
-            numTurns: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
             failure: null,
             summarization: null,
           },

@@ -322,4 +322,179 @@ describe("hopper runs CLI surface", () => {
     },
     CLI_TEST_TIMEOUT_MS
   );
+
+  test(
+    "exposes humanWaitMs, activeExecutionMs, agentQuestions, and extended failure kinds via --format json and plain hopper runs show",
+    async () => {
+      const stateHome = makeTempDir();
+      const dbPath = path.join(stateHome, "hopper", "runs.db");
+      const store = createRunStore({ dbPath });
+
+      let runId: string;
+
+      try {
+        const created = store.createRun({
+          repo: "Acme/Hopper",
+          projectRoot: "/workspace/hopper",
+          pipelineName: "implement",
+          conversation: "isolated",
+          trigger: "issue",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          issue: {
+            number: 151,
+            title: "Agent Questions Run Store",
+            url: "https://github.com/Acme/Hopper/issues/151",
+            labels: ["cli"],
+            issueType: "Feature",
+            parentNumber: 148,
+          },
+        });
+
+        runId = created.id;
+
+        store.upsertRunStep(runId, {
+          sequence: 1,
+          stepName: "implement",
+          stepType: "prompt",
+          visit: 1,
+          status: "failed",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:53.000Z",
+          durationMs: 53_000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-151",
+            response: null,
+            stderr: null,
+            humanWaitMs: 45_000,
+            activeExecutionMs: 8000,
+            agentQuestions: [
+              {
+                round: 1,
+                askedAt: "2026-12-23T10:15:05.000Z",
+                resolvedAt: "2026-12-23T10:15:50.000Z",
+                waitMs: 45_000,
+                precedingContext: null,
+                outcome: "answered",
+                questions: [
+                  {
+                    prompt: "Which auth strategy?",
+                    selectionMode: "single",
+                    options: ["JWT", "Cookies"],
+                    allowOther: false,
+                    answer: {
+                      status: "answered",
+                      selectedOptions: ["JWT"],
+                      otherText: null,
+                    },
+                  },
+                ],
+              },
+              {
+                round: 2,
+                askedAt: "2026-12-23T10:15:52.000Z",
+                resolvedAt: "2026-12-23T10:15:52.100Z",
+                precedingContext: null,
+                outcome: "unattended-rejected",
+                questions: [
+                  {
+                    prompt: "Drop legacy table?",
+                    selectionMode: "single",
+                    options: ["Yes", "No"],
+                    allowOther: false,
+                    answer: { status: "unanswered" },
+                  },
+                ],
+              },
+            ],
+            failure: {
+              kind: "unattended-agent-question",
+              message: "Unattended agent question; re-run hopper issue 151.",
+              exitCode: 1,
+              status: null,
+              finishedReason: "cancelled",
+              agyError: null,
+              deniedActions: [],
+              stdout: { text: "", truncated: false, omittedChars: 0 },
+              stderr: { text: "", truncated: false, omittedChars: 0 },
+            },
+            summarization: null,
+          },
+        });
+
+        store.completeRun(runId, {
+          status: "failed",
+          finishedAt: "2026-12-23T10:15:53.000Z",
+          durationMs: 53_000,
+          humanWaitMs: 45_000,
+          failure: {
+            kind: "prompt-step-failed",
+            stepName: "implement",
+            message: "Unattended agent question",
+          },
+        });
+      } finally {
+        store.close();
+      }
+
+      const listJsonRes = await runCli(["runs", "--all", "--format", "json"], {
+        stateHome,
+      });
+
+      expect(listJsonRes.exitCode).toBe(0);
+      expect(JSON.parse(listJsonRes.stdout)).toEqual([
+        expect.objectContaining({
+          id: runId,
+          humanWaitMs: 45_000,
+        }),
+      ]);
+
+      const showJsonRes = await runCli(
+        ["runs", "show", runId, "--format", "json"],
+        { stateHome }
+      );
+
+      expect(showJsonRes.exitCode).toBe(0);
+      expect(JSON.parse(showJsonRes.stdout)).toMatchObject({
+        id: runId,
+        humanWaitMs: 45_000,
+        steps: [
+          {
+            detail: {
+              humanWaitMs: 45_000,
+              activeExecutionMs: 8000,
+              agentQuestions: [
+                { round: 1, outcome: "answered" },
+                { round: 2, outcome: "unattended-rejected" },
+              ],
+              failure: {
+                kind: "unattended-agent-question",
+              },
+            },
+          },
+        ],
+      });
+
+      const showPlainRes = await runCli(["runs", "show", runId], {
+        stateHome,
+      });
+
+      expect(showPlainRes.exitCode).toBe(0);
+      expect(showPlainRes.stdout).toContain("Duration: 53.0s (45.0s wait)");
+      expect(showPlainRes.stdout).toContain(
+        "Duration: 53.0s (8.0s active, 45.0s wait)"
+      );
+      expect(showPlainRes.stdout).toContain("Agent Questions:");
+      expect(showPlainRes.stdout).toContain("Round 1 (answered, 45.0s wait):");
+      expect(showPlainRes.stdout).toContain("Round 2 (unattended-rejected):");
+      expect(showPlainRes.stdout).toContain(
+        "Failure (unattended-agent-question):"
+      );
+    },
+    CLI_TEST_TIMEOUT_MS
+  );
 });

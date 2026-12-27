@@ -219,6 +219,7 @@ describe("formatScopeLabel and formatActiveFiltersSummary", () => {
       startedAt: "2026-12-23T10:15:00.000Z",
       finishedAt: "2026-12-23T10:16:00.000Z",
       durationMs: 60_000,
+      humanWaitMs: 0,
       failure: null,
     };
 
@@ -233,9 +234,10 @@ describe("formatScopeLabel and formatActiveFiltersSummary", () => {
         sharedConversationId: "conv-1",
         trigger: "flow",
         flowId: "flow-20261224-100000-abc123",
+        humanWaitMs: 45_000,
       })
     ).toBe(
-      "pipeline: implement · conv: shared (conv-1) · duration: 1m00s · started: 2026-12-23T10:15:00.000Z · flow: flow-20261224-100000-abc123"
+      "pipeline: implement · conv: shared (conv-1) · duration: 1m00s (45s wait) · started: 2026-12-23T10:15:00.000Z · flow: flow-20261224-100000-abc123"
     );
   });
 });

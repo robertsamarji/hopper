@@ -86,6 +86,17 @@ export const formatRunDuration = (durationMs: number | null): string => {
   return `${minutes}m${pad2(seconds)}s`;
 };
 
+export const formatRunDurationWithWait = (
+  durationMs: number | null,
+  humanWaitMs: number
+): string => {
+  const duration = formatRunDuration(durationMs);
+
+  return humanWaitMs > 0
+    ? `${duration} (${formatRunDuration(humanWaitMs)} wait)`
+    : duration;
+};
+
 export const formatShortLocalTimestamp = (isoTimestamp: string): string => {
   const date = new Date(isoTimestamp);
 
@@ -379,7 +390,7 @@ export const formatDetailHeaderMetaLine = (run: RunHeader): string => {
   const parts = [
     `pipeline: ${run.pipelineName}`,
     `conv: ${convLabel}`,
-    `duration: ${formatRunDuration(run.durationMs)}`,
+    `duration: ${formatRunDurationWithWait(run.durationMs, run.humanWaitMs)}`,
     `started: ${run.startedAt}`,
   ];
 

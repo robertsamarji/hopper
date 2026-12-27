@@ -194,8 +194,6 @@ const applyMainTurnToPromptDetail = (
   detail.conversationId = mainTurn.conversationId;
   detail.response = truncateHead(mainTurn.response);
   detail.stderr = truncateTail(mainTurn.stderr);
-  detail.durationSeconds = mainTurn.durationSeconds;
-  detail.numTurns = mainTurn.numTurns;
 };
 
 const mapSummarizationResult = (
@@ -282,6 +280,11 @@ const updateOutcomeHandlerFinished = (
   }
 
   if (event.handlerAction === "prompt" && existing.handlerAction === "prompt") {
+    const activeExecutionMs = Math.max(
+      0,
+      event.durationMs - existing.humanWaitMs
+    );
+
     if (event.result.ok) {
       return {
         ...existing,
@@ -292,8 +295,7 @@ const updateOutcomeHandlerFinished = (
         conversationId: event.result.conversationId,
         response: truncateHead(event.result.response),
         stderr: truncateTail(event.result.stderr),
-        durationSeconds: event.result.durationSeconds ?? null,
-        numTurns: event.result.numTurns ?? null,
+        activeExecutionMs,
         failure: null,
         nextAction: event.nextAction ?? null,
       };
@@ -308,6 +310,7 @@ const updateOutcomeHandlerFinished = (
       durationMs: event.durationMs,
       status,
       includedPreamble: event.includedPreamble,
+      activeExecutionMs,
       failure: mapPromptFailure(event.result),
       nextAction: event.nextAction ?? null,
     };
@@ -419,8 +422,9 @@ export const createRunRecorder = (
           conversationId: null,
           response: null,
           stderr: null,
-          durationSeconds: null,
-          numTurns: null,
+          humanWaitMs: 0,
+          activeExecutionMs: null,
+          agentQuestions: [],
           failure: null,
           summarization: null,
         },
@@ -556,8 +560,9 @@ export const createRunRecorder = (
             conversationId: null,
             response: null,
             stderr: null,
-            durationSeconds: null,
-            numTurns: null,
+            humanWaitMs: 0,
+            activeExecutionMs: null,
+            agentQuestions: [],
             failure: null,
             nextAction: null,
           };
@@ -602,6 +607,10 @@ export const createRunRecorder = (
 
     if (event.stepType === "prompt" && state.stepType === "prompt") {
       state.detail.includedPreamble = event.includedPreamble;
+      state.detail.activeExecutionMs = Math.max(
+        0,
+        event.durationMs - state.detail.humanWaitMs
+      );
 
       if (event.mainTurn !== null) {
         applyMainTurnToPromptDetail(state.detail, event.mainTurn);

@@ -124,7 +124,9 @@ export type AgyPromptTurnFailureKind =
   | "agy-error"
   | "permission-denied"
   | "empty-response"
-  | "interrupted";
+  | "interrupted"
+  | "unattended-agent-question"
+  | "timeout";
 
 export interface AgyPromptTurnFailure {
   ok: false;

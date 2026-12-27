@@ -520,6 +520,13 @@ export {
   createRunStore,
   generateFlowId,
   resolveRunStorePath,
+  RunAgentQuestionAnsweredSchema,
+  RunAgentQuestionAnswerSchema,
+  RunAgentQuestionItemSchema,
+  RunAgentQuestionRoundSchema,
+  RunAgentQuestionSelectionModeSchema,
+  RunAgentQuestionSkippedSchema,
+  RunAgentQuestionUnansweredSchema,
   RunAgyDeniedActionSchema,
   RunAgyStructuredErrorSchema,
   RunCommandAttemptSchema,
@@ -548,6 +555,10 @@ export type {
   DeleteRunsResult,
   GetRunHeadersResult,
   ListRunsFilter,
+  RunAgentQuestionAnswer,
+  RunAgentQuestionItem,
+  RunAgentQuestionRound,
+  RunAgentQuestionSelectionMode,
   RunAgyDeniedAction,
   RunCommandAttempt,
   RunCommandOutcome,
@@ -696,13 +707,19 @@ export type {
 } from "./runs-query.ts";
 
 export {
+  formatAgentQuestionAnswer,
+  formatAgentQuestionRoundsLines,
   formatLocalTimestamp,
   formatRunShowDocument,
   formatRunsTable,
   shouldUseAnsiColor,
 } from "./runs-format.ts";
 
-export type { AnsiColorOptions, FormatRunShowOptions } from "./runs-format.ts";
+export type {
+  AnsiColorOptions,
+  FormatAgentQuestionRoundsOptions,
+  FormatRunShowOptions,
+} from "./runs-format.ts";
 
 export {
   executeRunsDelete,
