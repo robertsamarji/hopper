@@ -9,6 +9,7 @@ import {
   formatRunContextXml,
   HOPPER_STEP_SUMMARIZATION_PROMPT,
 } from "./run-context.ts";
+import type { RunAgentQuestionRound } from "./run-store.ts";
 
 describe("run-context", () => {
   it("exports a non-empty built-in handoff summarization prompt with structured-handoff preservation", () => {
@@ -351,62 +352,64 @@ describe("run-context", () => {
     const secret = "sk-live-secret-999";
     const redactor = createSecretRedactor({ literals: [secret] });
 
+    const persistedRounds: readonly RunAgentQuestionRound[] = [
+      {
+        round: 1,
+        askedAt: "2026-12-27T00:00:00.000Z",
+        resolvedAt: "2026-12-27T00:00:05.000Z",
+        waitMs: 5000,
+        precedingContext: null,
+        outcome: "answered",
+        questions: [
+          {
+            prompt: `Which "auth" & <token> strategy for ${secret}?`,
+            selectionMode: "single",
+            options: ["JWT", "Session"],
+            allowOther: true,
+            answer: {
+              status: "answered",
+              selectedOptions: [],
+              otherText: `JWT <refresh> & ${secret}`,
+            },
+          },
+          {
+            prompt: "Include rate limiting?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "skipped" },
+          },
+        ],
+      },
+      {
+        round: 2,
+        askedAt: "2026-12-27T00:00:10.000Z",
+        resolvedAt: "2026-12-27T00:00:12.000Z",
+        waitMs: 2000,
+        precedingContext: null,
+        outcome: "answered",
+        questions: [
+          {
+            prompt: "Which targets?",
+            selectionMode: "multi",
+            options: ["API", "CLI"],
+            allowOther: true,
+            answer: {
+              status: "answered",
+              selectedOptions: ["API", "CLI"],
+              otherText: "Worker > 1",
+            },
+          },
+        ],
+      },
+    ];
+
     const entry = createPromptRunContextEntry({
       stepName: "plan",
       visit: 1,
       summary: "Planned auth implementation.",
       redactor,
-      agentQuestions: [
-        {
-          round: 1,
-          askedAt: "2026-12-27T00:00:00.000Z",
-          resolvedAt: "2026-12-27T00:00:05.000Z",
-          waitMs: 5000,
-          precedingContext: null,
-          outcome: "answered",
-          questions: [
-            {
-              prompt: `Which "auth" & <token> strategy for ${secret}?`,
-              selectionMode: "single",
-              options: ["JWT", "Session"],
-              allowOther: true,
-              answer: {
-                status: "answered",
-                selectedOptions: [],
-                otherText: `JWT <refresh> & ${secret}`,
-              },
-            },
-            {
-              prompt: "Include rate limiting?",
-              selectionMode: "single",
-              options: ["Yes", "No"],
-              allowOther: false,
-              answer: { status: "skipped" },
-            },
-          ],
-        },
-        {
-          round: 2,
-          askedAt: "2026-12-27T00:00:10.000Z",
-          resolvedAt: "2026-12-27T00:00:12.000Z",
-          waitMs: 2000,
-          precedingContext: null,
-          outcome: "answered",
-          questions: [
-            {
-              prompt: "Which targets?",
-              selectionMode: "multi",
-              options: ["API", "CLI"],
-              allowOther: true,
-              answer: {
-                status: "answered",
-                selectedOptions: ["API", "CLI"],
-                otherText: "Worker > 1",
-              },
-            },
-          ],
-        },
-      ],
+      agentQuestions: persistedRounds,
     });
 
     const xml = formatRunContextXml([entry]);
@@ -450,5 +453,48 @@ describe("run-context", () => {
         "</hopper-run-context>",
       ].join("\n")
     );
+  });
+
+  it("accepts narrow { round, questions } agentQuestions input without persisted round metadata", () => {
+    const entry = createPromptRunContextEntry({
+      stepName: "implement",
+      visit: 1,
+      summary: "Implemented per narrow question exchange.",
+      agentQuestions: [
+        {
+          round: 1,
+          questions: [
+            {
+              prompt: "Use strict mode?",
+              answer: {
+                status: "answered",
+                selectedOptions: ["Yes"],
+                otherText: null,
+              },
+            },
+            {
+              prompt: "Add telemetry?",
+              answer: { status: "skipped" },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(entry.agentQuestions).toEqual([
+      {
+        round: 1,
+        questions: [
+          {
+            prompt: "Use strict mode?",
+            answer: { status: "answered", value: "Yes" },
+          },
+          {
+            prompt: "Add telemetry?",
+            answer: { status: "skipped" },
+          },
+        ],
+      },
+    ]);
   });
 });

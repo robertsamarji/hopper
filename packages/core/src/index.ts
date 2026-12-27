@@ -333,7 +333,12 @@ export type {
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
 
-export { evaluateFlowFilter } from "./flow-filter.ts";
+export {
+  evaluateFlowFilter,
+  formatFlowFilterBreakdownLabel,
+  formatFlowFilterDriftReasons,
+  formatFlowFilterWarningReasons,
+} from "./flow-filter.ts";
 
 export type {
   FlowFilterEvaluation,
@@ -493,9 +498,11 @@ export type {
   CreateCommandRunContextEntryInput,
   CreatePromptRunContextEntryInput,
   FullCommandRunContextEntry,
+  PromptRunContextAgentQuestionRoundInput,
   PromptRunContextEntry,
   PromptRunContextExchange,
   PromptRunContextQuestion,
+  PromptRunContextQuestionInput,
   RunContextEntry,
 } from "./run-context.ts";
 
@@ -619,11 +626,7 @@ export type {
 
 export {
   createIssueProgressRenderer,
-  formatDurationMs,
   formatFailureExcerpt,
-  formatFlowFilterBreakdownLabel,
-  formatFlowFilterDriftReasons,
-  formatFlowFilterWarningReasons,
 } from "./issue-progress.ts";
 
 export type {
@@ -718,6 +721,7 @@ export type {
 export {
   formatAgentQuestionAnswer,
   formatAgentQuestionRoundsLines,
+  formatDurationMs,
   formatLocalTimestamp,
   formatRunShowDocument,
   formatRunsTable,

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { CapturedText, RunHeader, RunWithSteps } from "./run-store.ts";
 import {
+  formatDurationMs,
   formatLocalTimestamp,
   formatRunShowDocument,
   formatRunsTable,
@@ -45,6 +46,15 @@ const makeRunHeader = (overrides: Partial<RunHeader> = {}): RunHeader => ({
   humanWaitMs: 0,
   failure: null,
   ...overrides,
+});
+
+describe("formatDurationMs", () => {
+  test("formats milliseconds, seconds, and minutes cleanly", () => {
+    expect(formatDurationMs(0)).toBe("0ms");
+    expect(formatDurationMs(450)).toBe("450ms");
+    expect(formatDurationMs(1250)).toBe("1.3s");
+    expect(formatDurationMs(65_000)).toBe("1m 5s");
+  });
 });
 
 describe("shouldUseAnsiColor", () => {

@@ -3,7 +3,10 @@ import type { PromptSpinnerFactory } from "@bunli/core";
 import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
 import type { AgyPromptProcessRunner } from "./agy-runner.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
-import { evaluateFlowFilter } from "./flow-filter.ts";
+import {
+  evaluateFlowFilter,
+  formatFlowFilterDriftReasons,
+} from "./flow-filter.ts";
 import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import {
   formatFlowConfirmationPreview,
@@ -46,7 +49,6 @@ import type {
   PromptFilesystemAdapter,
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
-import { formatFlowFilterDriftReasons } from "./issue-progress.ts";
 import type {
   IssueProgressMode,
   IssueSpinnerFactory,

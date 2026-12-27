@@ -1,3 +1,4 @@
+import { formatFlowFilterBreakdownLabel } from "./flow-filter.ts";
 import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import type {
   FlowExclusionBreakdownEntry,
@@ -5,11 +6,8 @@ import type {
   FlowQueueSnapshot,
 } from "./flow-queue.ts";
 import type { FetchGitHubIssueContextErrorReason } from "./github-issue-preamble.ts";
-import {
-  formatDurationMs,
-  formatFlowFilterBreakdownLabel,
-} from "./issue-progress.ts";
 import type { RunConversationMode } from "./run-store.ts";
+import { formatDurationMs } from "./runs-format.ts";
 import type { TerminationSignal } from "./runtime.ts";
 
 const CONFIRMATION_PREVIEW_MAX_ISSUES = 10;

@@ -1,5 +1,4 @@
 import { formatDeniedActionsSummary } from "./agy-runner.ts";
-import { formatDurationMs } from "./issue-progress.ts";
 import type {
   CapturedText,
   RunAgentQuestionAnswer,
@@ -21,6 +20,8 @@ import type {
 } from "./run-store.ts";
 
 const LINE_SPLIT_PATTERN = /\r?\n/u;
+const MS_PER_SECOND = 1000;
+const SECONDS_PER_MINUTE = 60;
 
 const RUNS_TABLE_HEADERS = [
   "STATUS",
@@ -58,6 +59,29 @@ export const shouldUseAnsiColor = ({
 }: AnsiColorOptions): boolean => stdoutIsTTY && env.NO_COLOR === undefined;
 
 const pad2 = (value: number): string => String(value).padStart(2, "0");
+
+export const formatDurationMs = (durationMs: number): string => {
+  const safeMs = Math.max(0, durationMs);
+
+  if (safeMs < MS_PER_SECOND) {
+    return `${Math.round(safeMs)}ms`;
+  }
+
+  const totalSeconds = safeMs / MS_PER_SECOND;
+
+  if (totalSeconds < SECONDS_PER_MINUTE) {
+    return `${totalSeconds.toFixed(1)}s`;
+  }
+
+  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
+  const remainingSeconds = Math.round(totalSeconds % SECONDS_PER_MINUTE);
+
+  if (remainingSeconds === SECONDS_PER_MINUTE) {
+    return `${minutes + 1}m 0s`;
+  }
+
+  return `${minutes}m ${remainingSeconds}s`;
+};
 
 export const formatLocalTimestamp = (isoTimestamp: string): string => {
   const date = new Date(isoTimestamp);
