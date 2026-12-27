@@ -1,20 +1,23 @@
 import type { GitHubOriginRepo } from "./github-validation.ts";
-import { createRunStore, RunStoreError } from "./run-store.ts";
-import type { RunHeader, RunStore, RunWithSteps } from "./run-store.ts";
 import {
   formatRunShowDocument,
   formatRunsTable,
   shouldUseAnsiColor,
-} from "./runs-format.ts";
+} from "./run-presentation.ts";
+import { createRunStore, RunStoreError } from "./run-store.ts";
+import type { RunHeader, RunStore, RunWithSteps } from "./run-store.ts";
 import {
   buildListRunsFilter,
-  hasActiveRunsFilters,
   parseFlowFlag,
   parseRunsListFlags,
-  resolveRunsEmptyState,
+  resolveRunsEmptyStateFromStore,
   resolveRunsScope,
 } from "./runs-query.ts";
-import type { RunsListFlagInput } from "./runs-query.ts";
+import type {
+  ParsedRunsListQuery,
+  ResolvedRunsScope,
+  RunsListFlagInput,
+} from "./runs-query.ts";
 import {
   defaultStderr,
   defaultStdout,
@@ -51,8 +54,20 @@ export interface RunsCommandBaseOptions {
   runStore?: RunStore;
 }
 
+export interface RunsInteractiveSession {
+  store: RunStore;
+  scope: ResolvedRunsScope;
+  query: ParsedRunsListQuery;
+  initialRuns: RunHeader[];
+}
+
+export type RenderInteractiveRunsList = (
+  session: RunsInteractiveSession
+) => Promise<void> | void;
+
 export interface RunsListOptions extends RunsCommandBaseOptions {
   detectOriginRepo?: (cwd: string) => Promise<GitHubOriginRepo | null>;
+  renderInteractive?: RenderInteractiveRunsList;
 }
 
 export interface RunsShowOptions extends RunsCommandBaseOptions {
@@ -294,13 +309,28 @@ export const executeRunsList = async (
     detectOriginRepo: options.detectOriginRepo,
   });
 
-  if (scope.mode === "all-fallback") {
-    stderr(scope.fallbackNotice);
-  }
-
-  return withRunStore(options, stderr, (store) => {
+  return await withRunStoreAsync(options, stderr, async (store) => {
     const filter = buildListRunsFilter(scope, query);
     const runs = store.listRuns(filter);
+
+    if (
+      !formatExplicit &&
+      options.renderInteractive !== undefined &&
+      runs.length > 0
+    ) {
+      await options.renderInteractive({
+        store,
+        scope,
+        query,
+        initialRuns: runs,
+      });
+
+      return { exitCode: EXIT_OK };
+    }
+
+    if (scope.mode === "all-fallback") {
+      stderr(scope.fallbackNotice);
+    }
 
     if (formatExplicit) {
       emitStructuredOutput(runs, options);
@@ -309,19 +339,7 @@ export const executeRunsList = async (
     }
 
     if (runs.length === 0) {
-      const needsStoreCheck =
-        !hasActiveRunsFilters(query) && scope.mode === "current-repo";
-
-      const storeHasAnyRuns = needsStoreCheck
-        ? store.listRuns({ limit: 1 }).length > 0
-        : false;
-
-      const emptyState = resolveRunsEmptyState({
-        scope,
-        query,
-        storeHasAnyRuns,
-      });
-
+      const emptyState = resolveRunsEmptyStateFromStore(store, scope, query);
       writeLines(stdout, emptyState.lines);
 
       return { exitCode: EXIT_OK };

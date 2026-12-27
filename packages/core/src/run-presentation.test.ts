@@ -1,13 +1,27 @@
 import { describe, expect, test } from "bun:test";
 
-import type { CapturedText, RunHeader, RunWithSteps } from "./run-store.ts";
 import {
+  commandOutcomeToRunStatus,
+  formatAgentQuestionAnswer,
+  formatAgentQuestionRoundsLines,
+  formatCommandOutcomeBadge,
+  formatCommandTransition,
   formatDurationMs,
+  formatDurationWithActiveWait,
+  formatDurationWithWait,
   formatLocalTimestamp,
+  formatNextAction,
+  formatOptionalDurationMs,
+  formatPromptFailureDetails,
+  formatPromptSource,
   formatRunShowDocument,
   formatRunsTable,
+  formatTruncationBanner,
+  hasCapturedContent,
+  presentRunDetail,
   shouldUseAnsiColor,
-} from "./runs-format.ts";
+} from "./run-presentation.ts";
+import type { CapturedText, RunHeader, RunWithSteps } from "./run-store.ts";
 
 const hasAnsiEscape = (text: string): boolean => text.includes("\u001B[");
 
@@ -48,12 +62,462 @@ const makeRunHeader = (overrides: Partial<RunHeader> = {}): RunHeader => ({
   ...overrides,
 });
 
-describe("formatDurationMs", () => {
-  test("formats milliseconds, seconds, and minutes cleanly", () => {
+describe("unified duration policy", () => {
+  test("formats standard durations across ms, seconds, minutes, and boundary rounding", () => {
     expect(formatDurationMs(0)).toBe("0ms");
+    expect(formatDurationMs(-50)).toBe("0ms");
     expect(formatDurationMs(450)).toBe("450ms");
     expect(formatDurationMs(1250)).toBe("1.3s");
+    expect(formatDurationMs(59_940)).toBe("59.9s");
     expect(formatDurationMs(65_000)).toBe("1m 5s");
+    expect(formatDurationMs(119_600)).toBe("2m 0s");
+  });
+
+  test("formats compact durations across ms, seconds, minutes, and zero-padded seconds", () => {
+    expect(formatDurationMs(0, "compact")).toBe("0ms");
+    expect(formatDurationMs(-10, "compact")).toBe("0ms");
+    expect(formatDurationMs(450, "compact")).toBe("450ms");
+    expect(formatDurationMs(45_000, "compact")).toBe("45s");
+    expect(formatDurationMs(45_400, "compact")).toBe("45s");
+    expect(formatDurationMs(45_600, "compact")).toBe("46s");
+    expect(formatDurationMs(60_000, "compact")).toBe("1m00s");
+    expect(formatDurationMs(128_000, "compact")).toBe("2m08s");
+  });
+
+  test("formats nullable durations with configurable null labels", () => {
+    expect(formatOptionalDurationMs(null)).toBe("-");
+    expect(formatOptionalDurationMs(null, { nullLabel: "-" })).toBe("-");
+    expect(formatOptionalDurationMs(null, { nullLabel: "running" })).toBe(
+      "running"
+    );
+    expect(formatOptionalDurationMs(1250, { style: "standard" })).toBe("1.3s");
+    expect(formatOptionalDurationMs(128_000, { style: "compact" })).toBe(
+      "2m08s"
+    );
+  });
+
+  test("formats wall duration with wait breakdown only when humanWaitMs > 0", () => {
+    expect(formatDurationWithWait(53_000, 0)).toBe("53.0s");
+    expect(formatDurationWithWait(53_000, 45_000)).toBe("53.0s (45.0s wait)");
+    expect(
+      formatDurationWithWait(128_000, 45_000, {
+        style: "compact",
+        nullLabel: "running",
+      })
+    ).toBe("2m08s (45s wait)");
+    expect(
+      formatDurationWithWait(null, 12_000, {
+        style: "compact",
+        nullLabel: "running",
+      })
+    ).toBe("running (12s wait)");
+  });
+
+  test("formats active and wait breakdown only when humanWaitMs > 0", () => {
+    expect(formatDurationWithActiveWait(53_000, 53_000, 0)).toBe("53.0s");
+    expect(formatDurationWithActiveWait(53_000, 8000, 45_000)).toBe(
+      "53.0s (8.0s active, 45.0s wait)"
+    );
+    expect(
+      formatDurationWithActiveWait(null, null, 15_000, {
+        style: "compact",
+        nullLabel: "running",
+      })
+    ).toBe("running (running active, 15s wait)");
+  });
+});
+
+describe("shared leaf formatters", () => {
+  test("detects captured content and formats head/tail truncation banners", () => {
+    expect(hasCapturedContent(null)).toBe(false);
+    expect(hasCapturedContent(captured(""))).toBe(false);
+    expect(hasCapturedContent(captured("ok"))).toBe(true);
+    expect(hasCapturedContent(captured("", true, 12))).toBe(true);
+
+    expect(formatTruncationBanner(captured("x", true, 120), "head")).toBe(
+      "[truncated: showing first 64 KiB; 120 chars omitted from end]"
+    );
+    expect(formatTruncationBanner(captured("x", true, 45), "tail")).toBe(
+      "[truncated: showing last 64 KiB; 45 chars omitted from start]"
+    );
+  });
+
+  test("formats prompt source, command badges/status, next actions, transitions, failure details, and agent question answers", () => {
+    expect(formatPromptSource({ source: "inline" })).toBe("inline");
+    expect(formatPromptSource({ source: "file", path: "prompts/a.md" })).toBe(
+      "file:prompts/a.md"
+    );
+
+    expect(formatCommandOutcomeBadge({ status: "running" })).toBe("running");
+    expect(
+      formatCommandOutcomeBadge({
+        status: "succeeded",
+        exitCode: 0,
+        stdout: captured(""),
+        stderr: captured(""),
+      })
+    ).toBe("exit=0");
+    expect(
+      formatCommandOutcomeBadge({
+        status: "failed",
+        exitCode: 2,
+        signal: "SIGTERM",
+        stdout: captured(""),
+        stderr: captured(""),
+      })
+    ).toBe("signal=SIGTERM, exit=2");
+    expect(
+      commandOutcomeToRunStatus({
+        status: "timed_out",
+        timeoutSeconds: 10,
+        stdout: captured(""),
+        stderr: captured(""),
+      })
+    ).toBe("failed");
+
+    expect(formatNextAction({ action: "continue" })).toBe("continue");
+    expect(formatNextAction({ action: "retry", maxRetries: 2 })).toBe("retry");
+    expect(
+      formatNextAction({ action: "jump", target: "plan", maxJumps: 1 })
+    ).toBe("jump -> plan");
+    expect(formatNextAction({ action: "stop", outcome: "fail" })).toBe(
+      "stop (fail)"
+    );
+
+    expect(
+      formatCommandTransition({
+        action: "retry-exhausted",
+        maxRetries: 3,
+      })
+    ).toBe("retry-exhausted (maxRetries=3)");
+    expect(
+      formatCommandTransition({
+        action: "jump-limit-exceeded",
+        target: "plan",
+        branch: "onFail",
+        maxJumps: 2,
+      })
+    ).toBe("jump-limit-exceeded -> plan (onFail, maxJumps=2)");
+    expect(
+      formatCommandTransition({
+        action: "invalid-jump-target",
+        target: "missing",
+        branch: "onFail",
+      })
+    ).toBe("invalid-jump-target -> missing (onFail)");
+    expect(formatCommandTransition({ action: "interrupted" })).toBe(
+      "interrupted"
+    );
+
+    expect(
+      formatPromptFailureDetails({
+        kind: "agy-error",
+        message: "boom",
+        exitCode: 1,
+        status: "ERROR",
+        finishedReason: "ABORTED",
+        agyError: { short_error: "QUOTA" },
+        deniedActions: [{ action: "command", display_name: "Bash" }],
+        stdout: captured(""),
+        stderr: captured(""),
+      })
+    ).toEqual([
+      "exit=1",
+      "status=ERROR",
+      "reason=ABORTED",
+      "agy=QUOTA",
+      "denied=command (Bash)",
+    ]);
+
+    expect(formatAgentQuestionAnswer({ status: "skipped" })).toBe("(skipped)");
+    expect(formatAgentQuestionAnswer({ status: "unanswered" })).toBe(
+      "(unanswered)"
+    );
+    expect(
+      formatAgentQuestionAnswer({
+        status: "answered",
+        selectedOptions: [],
+        otherText: null,
+      })
+    ).toBe("(none)");
+    expect(
+      formatAgentQuestionAnswer({
+        status: "answered",
+        selectedOptions: ["A"],
+        otherText: "Custom",
+      })
+    ).toBe("A, Other: Custom");
+
+    const compactLines = formatAgentQuestionRoundsLines(
+      [
+        {
+          round: 1,
+          askedAt: "2026-12-23T10:15:00.000Z",
+          resolvedAt: "2026-12-23T10:17:08.000Z",
+          waitMs: 128_000,
+          precedingContext: null,
+          outcome: "answered",
+          questions: [
+            {
+              prompt: "Proceed?",
+              selectionMode: "single",
+              options: ["Yes"],
+              allowOther: false,
+              answer: {
+                status: "answered",
+                selectedOptions: ["Yes"],
+                otherText: null,
+              },
+            },
+          ],
+        },
+      ],
+      { formatDuration: (ms) => formatDurationMs(ms, "compact") }
+    );
+
+    expect(compactLines[0]).toBe("Round 1 (answered, 2m08s wait):");
+  });
+});
+
+describe("presentRunDetail", () => {
+  test("surfaces non-empty summarization.stderr and omits empty summarization.stderr", () => {
+    const run: RunWithSteps = {
+      ...makeRunHeader(),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "plan",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:10.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            promptSource: { source: "file", path: "prompts/plan.md" },
+            includedPreamble: true,
+            conversationId: "conv-1",
+            response: captured("Detailed plan"),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: {
+              status: "succeeded",
+              model: "gemini-3-flash",
+              startedAt: "2026-12-23T10:15:08.000Z",
+              finishedAt: "2026-12-23T10:15:10.000Z",
+              summary: captured("Concise summary\nline 2"),
+              stderr: captured("summarizer warning", true, 12),
+              durationSeconds: 2,
+              numTurns: 1,
+            },
+          },
+        },
+        {
+          sequence: 2,
+          stepName: "implement",
+          stepType: "prompt",
+          visit: 1,
+          status: "running",
+          startedAt: "2026-12-23T10:15:10.000Z",
+          finishedAt: null,
+          durationMs: null,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            includedPreamble: false,
+            conversationId: null,
+            response: null,
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: null,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+        {
+          sequence: 3,
+          stepName: "verify",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:20.000Z",
+          finishedAt: "2026-12-23T10:15:25.000Z",
+          durationMs: 5000,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            includedPreamble: false,
+            conversationId: "conv-3",
+            response: captured("Verified"),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 5000,
+            agentQuestions: [],
+            failure: null,
+            summarization: {
+              status: "succeeded",
+              model: "gemini-3-flash",
+              startedAt: "2026-12-23T10:15:24.000Z",
+              finishedAt: "2026-12-23T10:15:25.000Z",
+              summary: captured("Clean summary"),
+              stderr: captured(""),
+              durationSeconds: 1,
+              numTurns: 1,
+            },
+          },
+        },
+      ],
+    };
+
+    const presented = presentRunDetail(run);
+    expect(presented.steps).toHaveLength(3);
+
+    const [step1, step2, step3] = presented.steps;
+    expect(step1?.nodeId).toBe("step:1");
+    expect(step1?.detail.stepType).toBe("prompt");
+
+    if (step1?.detail.stepType === "prompt") {
+      expect(step1.detail.summarization?.status).toBe("succeeded");
+
+      if (step1.detail.summarization?.status === "succeeded") {
+        expect(step1.detail.summarization.summary.lineCount).toBe(2);
+        expect(step1.detail.summarization.stderr).not.toBeNull();
+        expect(step1.detail.summarization.stderr?.nodeId).toBe(
+          "step:1:summarization-stderr"
+        );
+        expect(step1.detail.summarization.stderr?.captured.text).toBe(
+          "summarizer warning"
+        );
+        expect(step1.detail.summarization.stderr?.truncationBanner).toBe(
+          "[truncated: showing last 64 KiB; 12 chars omitted from start]"
+        );
+      }
+    }
+
+    expect(step2?.detail.stepType).toBe("prompt");
+
+    if (step2?.detail.stepType === "prompt") {
+      expect(step2.detail.response).toEqual({
+        kind: "in-progress",
+        nodeId: "step:2:in-progress",
+      });
+    }
+
+    expect(step3?.detail.stepType).toBe("prompt");
+
+    if (step3?.detail.stepType === "prompt") {
+      expect(step3.detail.summarization?.status).toBe("succeeded");
+
+      if (step3.detail.summarization?.status === "succeeded") {
+        expect(step3.detail.summarization.stderr).toBeNull();
+      }
+    }
+
+    const doc = formatRunShowDocument(run, { useColor: false });
+    expect(doc).toContain("  Summarization Stderr:");
+    expect(doc).toContain(
+      "    [truncated: showing last 64 KiB; 12 chars omitted from start]"
+    );
+    expect(doc).toContain("    summarizer warning");
+    const step3Doc = doc.slice(doc.indexOf("Step: verify"));
+    expect(step3Doc).not.toContain("Summarization Stderr:");
+  });
+
+  test("marks preserved main-turn responses on failed or interrupted summarizations and classifies Agent Questions severity", () => {
+    const run: RunWithSteps = {
+      ...makeRunHeader({ status: "interrupted" }),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "plan",
+          stepType: "prompt",
+          visit: 1,
+          status: "interrupted",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:20.000Z",
+          durationMs: 20_000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-3-pro",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-1",
+            response: captured("Preserved main turn"),
+            stderr: null,
+            humanWaitMs: 5000,
+            activeExecutionMs: 15_000,
+            agentQuestions: [
+              {
+                round: 1,
+                askedAt: "2026-12-23T10:15:05.000Z",
+                resolvedAt: "2026-12-23T10:15:10.000Z",
+                waitMs: 5000,
+                precedingContext: null,
+                outcome: "interrupted",
+                questions: [
+                  {
+                    prompt: "Continue?",
+                    selectionMode: "single",
+                    options: ["Yes", "No"],
+                    allowOther: false,
+                    answer: { status: "unanswered" },
+                  },
+                ],
+              },
+            ],
+            failure: null,
+            summarization: {
+              status: "interrupted",
+              model: "gemini-3-flash",
+              startedAt: "2026-12-23T10:15:18.000Z",
+              finishedAt: "2026-12-23T10:15:20.000Z",
+              failure: {
+                kind: "interrupted",
+                message: "Cancelled by user",
+                exitCode: null,
+                status: null,
+                finishedReason: "cancelled",
+                agyError: null,
+                deniedActions: [],
+                stdout: captured(""),
+                stderr: captured(""),
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const presented = presentRunDetail(run);
+    const [step] = presented.steps;
+
+    expect(step?.detail.stepType).toBe("prompt");
+
+    if (step?.detail.stepType === "prompt") {
+      expect(step.detail.summarization?.status).toBe("interrupted");
+      expect(step.detail.response?.kind).toBe("captured");
+
+      if (step.detail.response?.kind === "captured") {
+        expect(step.detail.response.mainTurnPreserved).toBe(true);
+      }
+
+      expect(step.detail.agentQuestions?.severity).toBe("warning");
+      expect(step.detail.agentQuestions?.autoExpand).toBe(true);
+      expect(step.detail.agentQuestions?.roundCount).toBe(1);
+      expect(step.detail.agentQuestions?.questionCount).toBe(1);
+    }
   });
 });
 
@@ -104,7 +568,6 @@ describe("formatRunsTable", () => {
       /^STATUS\s+RUN ID\s+FLOW\s+REPO\s+ISSUE\s+PIPELINE\s+DURATION\s+STARTED\s+TITLE$/u
     );
 
-    // When all runs have flowId === null, FLOW column collapses to header width (4 chars) + 2-space gap.
     const flowIdx = header.indexOf("FLOW");
     const repoIdx = header.indexOf("REPO");
     expect(repoIdx - flowIdx).toBe("FLOW  ".length);
@@ -130,7 +593,6 @@ describe("formatRunsTable", () => {
     expect(lines[2]).toContain(expectedStarted2);
     expect(lines[2]).toEndWith("Fix flaky test");
 
-    // Columns should align across header and rows.
     expect(lines[0]?.indexOf("REPO")).toBe(lines[1]?.indexOf("Acme/Hopper"));
     expect(lines[0]?.indexOf("REPO")).toBe(lines[2]?.indexOf("Org/Other-Repo"));
     expect(lines[0]?.indexOf("TITLE")).toBe(lines[1]?.indexOf("Add runs CLI"));
@@ -325,7 +787,6 @@ describe("formatRunShowDocument", () => {
 
     expect(hasAnsiEscape(doc)).toBe(false);
 
-    // Header block
     expect(doc).toContain("Run: 20261223-101500-abc123");
     expect(doc).toContain("Status: failed");
     expect(doc).toContain("Repo: Acme/Hopper");
@@ -339,7 +800,6 @@ describe("formatRunShowDocument", () => {
       "Failure: prompt-summarization-failed (step: plan): Summarization timed out"
     );
 
-    // Prompt step canonical ordering & preserved main turn
     expect(doc).toContain("Step: plan");
     const sumFailedIdx = doc.indexOf("Summarization failed");
     const responseIdx = doc.indexOf("Response (main turn preserved):");
@@ -352,7 +812,6 @@ describe("formatRunShowDocument", () => {
     expect(responseIdx).toBeGreaterThan(sumFailedIdx);
     expect(stderrIdx).toBeGreaterThan(responseIdx);
 
-    // Explicit head vs tail 64 KiB truncation banners
     expect(doc).toContain(
       "[truncated: showing first 64 KiB; 120 chars omitted from end]"
     );
@@ -360,10 +819,8 @@ describe("formatRunShowDocument", () => {
       "[truncated: showing last 64 KiB; 45 chars omitted from start]"
     );
 
-    // Jump visit heading
     expect(doc).toContain("Step: test (visit #2 via jump)");
 
-    // Uniform Attempt k/N + non-exit-code badges + empty stream omission
     expect(doc).toContain("Attempt 1/4: $ bun test");
     expect(doc).toContain("signal=SIGTERM");
     expect(doc).toContain("(no output)");
@@ -781,12 +1238,10 @@ describe("formatRunShowDocument", () => {
 
     const doc = formatRunShowDocument(zeroWaitRun, { useColor: false });
 
-    // Zero wait omits breakdowns everywhere
     expect(doc).toContain("Duration: 12.0s\n");
     expect(doc).not.toContain("wait)");
     expect(doc).not.toContain("active,");
 
-    // Step 1 omits Agent Questions; Step 2 renders Agent Questions before Failure
     const step1Section = doc.slice(
       doc.indexOf("Step: plan"),
       doc.indexOf("Step: implement")

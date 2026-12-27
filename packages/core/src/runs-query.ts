@@ -1,7 +1,12 @@
 import { detectGitHubOriginRepo } from "./github-validation.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
 import { RunStatusSchema, RunTriggerSchema } from "./run-store.ts";
-import type { ListRunsFilter, RunStatus, RunTrigger } from "./run-store.ts";
+import type {
+  ListRunsFilter,
+  RunStatus,
+  RunStore,
+  RunTrigger,
+} from "./run-store.ts";
 
 const REPO_SLUG_PATTERN = /^(?<owner>[^/\s]+)\/(?<repo>[^/\s]+)$/u;
 const ISSUE_FLAG_PATTERN = /^#?(?<number>[1-9]\d*)$/u;
@@ -462,4 +467,22 @@ export const resolveRunsEmptyState = (
     kind: "empty-store",
     lines: ["No runs recorded yet."],
   };
+};
+
+export const resolveRunsEmptyStateFromStore = (
+  store: Pick<RunStore, "listRuns">,
+  scope: ResolvedRunsScope,
+  query: ParsedRunsListQuery
+): RunsEmptyState => {
+  let storeHasAnyRuns = false;
+
+  if (!hasActiveRunsFilters(query) && scope.mode === "current-repo") {
+    try {
+      storeHasAnyRuns = store.listRuns({ limit: 1 }).length > 0;
+    } catch {
+      storeHasAnyRuns = false;
+    }
+  }
+
+  return resolveRunsEmptyState({ scope, query, storeHasAnyRuns });
 };

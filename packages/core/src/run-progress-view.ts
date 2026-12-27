@@ -7,8 +7,8 @@ import type {
   RunPipelineResult,
 } from "./pipeline-runner.ts";
 import type { SecretRedactor } from "./redaction.ts";
+import { formatDurationMs } from "./run-presentation.ts";
 import type { RunConversationMode } from "./run-store.ts";
-import { formatDurationMs } from "./runs-format.ts";
 
 const FAILURE_EXCERPT_MAX_LINES = 15;
 const LINE_SPLIT_PATTERN = /\r?\n/u;
