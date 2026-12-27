@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { createAgyReadiness } from "./agy-readiness.ts";
 import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import { executeFlow, parseFlowLimitFlag } from "./flow.ts";
 import type { FlowPrompt, FlowRunOptions } from "./flow.ts";
@@ -12,6 +13,7 @@ import type { HopperConfig } from "./hopper-config-schema.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 
 const tempDirs: string[] = [];
@@ -414,17 +416,17 @@ describe("executeFlow confirmation gate", () => {
       PROMPT_PIPELINE_CONFIG,
       {
         prompt,
-        agy: {
-          runProcess: async () => {
+        agyReadiness: createFakeAgyReadiness({
+          discoverModels: () => {
             callOrder.push("agy");
 
-            return await Promise.resolve({
-              exitCode: 0,
-              stdout: "",
-              stderr: "",
-            });
+            return {
+              ok: true,
+              models: [],
+              slugs: new Set(),
+            };
           },
-        },
+        }).readiness,
       }
     );
 
@@ -498,24 +500,23 @@ describe("executeFlow confirmation gate", () => {
             return await Promise.resolve(true);
           },
         },
-        agy: {
-          detectAgy: async () => {
+        agyReadiness: createAgyReadiness({
+          which: () => {
             callOrder.push("agy:detect");
 
-            return await Promise.resolve({
-              status: "installed",
-              path: "/usr/local/bin/agy",
-            });
+            return "/usr/local/bin/agy";
           },
-          checkAuth: async () => {
-            callOrder.push("agy:auth");
+          runProcess: async (args) => {
+            if (args[1] === "login") {
+              callOrder.push("agy:auth");
 
-            return await Promise.resolve({
-              status: "authenticated",
-              detail: "signed in",
-            });
-          },
-          runProcess: async () => {
+              return await Promise.resolve({
+                exitCode: 0,
+                stdout: "signed in",
+                stderr: "",
+              });
+            }
+
             callOrder.push("agy:models");
 
             return await Promise.resolve({
@@ -524,7 +525,7 @@ describe("executeFlow confirmation gate", () => {
               stderr: "",
             });
           },
-        },
+        }),
         agyTransport: createFakeAgyTurnTransport({
           promptTurn: async (turnOptions) => {
             callOrder.push("run:agy-step");

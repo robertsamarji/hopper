@@ -1,5 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
+import type { AgyReadiness } from "./agy-readiness.ts";
 import type { AgyTurnTransport } from "./agy-turn-transport.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import {
@@ -44,10 +45,7 @@ import type {
   GhGraphqlProcessRunner,
 } from "./github-issues.ts";
 import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
-import type {
-  PromptFilesystemAdapter,
-  RunAgyPreflightOptions,
-} from "./hopper-config-preflight.ts";
+import type { PromptFilesystemAdapter } from "./hopper-config-preflight.ts";
 import {
   createRunExecutionSession,
   isPromptCancelledError,
@@ -114,7 +112,6 @@ export interface FlowRunOptions {
   signalTarget?: SignalEventTarget;
   cancelGracePeriodMs?: number;
   fs?: PromptFilesystemAdapter;
-  agy?: RunAgyPreflightOptions;
   detectOriginRepo?: (cwd: string) => Promise<GitHubOriginRepo | null>;
   resolveAuth?: (
     options?: ResolveGitHubAuthOptions
@@ -130,6 +127,7 @@ export interface FlowRunOptions {
   openRunStore?: (options: CreateRunStoreOptions) => RunStore;
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
+  agyReadiness?: AgyReadiness;
   agyTransport?: AgyTurnTransport;
   runCommandProcess?: ShellCommandProcessRunner;
 }
@@ -1020,11 +1018,10 @@ export const executeFlow = async (
 
     // 8. runAgyReadinessCheck
     const agyCheck = await runAgyReadinessCheck({
-      config: preflight.config,
       selectedPipelineName: preflight.selectedPipelineName,
       selectedPipeline: preflight.selectedPipeline,
       location: preflight.location,
-      agy: options.agy,
+      agyReadiness: options.agyReadiness,
       env,
       homeDir: options.homeDir,
       stdoutIsTTY,

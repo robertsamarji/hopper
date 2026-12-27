@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { createAgyReadiness } from "./agy-readiness.ts";
+import type { AgyReadiness } from "./agy-readiness.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { HopperConfig } from "./hopper-config-schema.ts";
 import { executeIssue } from "./issue.ts";
@@ -11,6 +13,7 @@ import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
 import { executeRunsShow } from "./runs.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 
 const tempDirs: string[] = [];
@@ -136,24 +139,14 @@ const createFakeSignalTarget = () => {
   };
 };
 
-const createReadyAgyPreflight = (): NonNullable<IssueRunOptions["agy"]> => ({
-  detectAgy: async () =>
-    await Promise.resolve({
-      status: "installed",
-      path: "/usr/local/bin/agy",
-    }),
-  checkAuth: async () =>
-    await Promise.resolve({
-      status: "authenticated",
-      detail: "signed in",
-    }),
-  runProcess: async () =>
-    await Promise.resolve({
-      exitCode: 0,
-      stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
-      stderr: "",
-    }),
-});
+const createReadyAgyReadiness = (): AgyReadiness =>
+  createFakeAgyReadiness({
+    discoverModels: {
+      ok: true,
+      models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+      slugs: new Set(["claude-sonnet-4"]),
+    },
+  }).readiness;
 
 const assertRunsShowJsonMatchesStore = (
   store: RunStore,
@@ -304,16 +297,17 @@ describe("executeIssue", () => {
               }),
             });
           },
-          agy: {
-            detectAgy: async () => {
+          agyReadiness: createFakeAgyReadiness({
+            discoverModels: () => {
               trace.push("agy-preflight");
 
-              return await Promise.resolve({
-                status: "installed",
-                path: "/usr/local/bin/agy",
-              });
+              return {
+                ok: true,
+                models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+                slugs: new Set(["claude-sonnet-4"]),
+              };
             },
-          },
+          }).readiness,
           stderr: (line) => {
             stderrLines.push(line);
           },
@@ -456,24 +450,23 @@ describe("executeIssue", () => {
               context: makeIssueContext(),
             });
           },
-          agy: {
-            detectAgy: async () => {
+          agyReadiness: createAgyReadiness({
+            which: () => {
               trace.push("agy-detect");
 
-              return await Promise.resolve({
-                status: "installed",
-                path: "/usr/local/bin/agy",
-              });
+              return "/usr/local/bin/agy";
             },
-            checkAuth: async () => {
-              trace.push("agy-auth");
+            runProcess: async (args) => {
+              if (args[1] === "login") {
+                trace.push("agy-auth");
 
-              return await Promise.resolve({
-                status: "authenticated",
-                detail: "signed in",
-              });
-            },
-            runProcess: async () => {
+                return await Promise.resolve({
+                  exitCode: 0,
+                  stdout: "signed in",
+                  stderr: "",
+                });
+              }
+
               trace.push("agy-models");
 
               return await Promise.resolve({
@@ -482,7 +475,7 @@ describe("executeIssue", () => {
                 stderr: "",
               });
             },
-          },
+          }),
           agyTransport: createFakeAgyTurnTransport({
             promptTurn: async (options) => {
               trace.push("run-agy");
@@ -845,20 +838,15 @@ describe("executeIssue", () => {
                 ok: true,
                 context: makeIssueContext(),
               }),
-            agy: {
-              detectAgy: async () =>
-                await Promise.resolve({
-                  status: "installed",
-                  path: "/usr/local/bin/agy",
-                }),
-              checkAuth: async (opts) => {
-                expect(opts?.signal).toBeDefined();
+            agyReadiness: createFakeAgyReadiness({
+              discoverModels: (opts) => {
+                expect(opts.signal).toBeDefined();
                 fakeSignals.emit(sig);
-                expect(opts?.signal?.aborted).toBe(true);
+                expect(opts.signal?.aborted).toBe(true);
 
-                return await Promise.resolve({ status: "interrupted" });
+                return { ok: false, interrupted: true };
               },
-            },
+            }).readiness,
             stderr: (line) => {
               stderrLines.push(line);
             },
@@ -921,7 +909,7 @@ describe("executeIssue", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           agyTransport: createFakeAgyTurnTransport({
             promptTurn: async () =>
               await Promise.resolve({
@@ -1039,7 +1027,7 @@ describe("executeIssue", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           runCommandProcess: async () => {
             commandCalls += 1;
 
@@ -1157,7 +1145,7 @@ describe("executeIssue", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           agyTransport: createFakeAgyTurnTransport({
             promptTurn: async (options) => {
               agyCallCount += 1;

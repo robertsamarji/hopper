@@ -4,23 +4,8 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import { parseAgyModelsOutput } from "./agy-readiness.ts";
-import {
-  checkAgyAuthStatus,
-  DEFAULT_AGY_TIMEOUT_MS,
-  defaultAgyProcessRunner,
-  detectAgyCli,
-} from "./external-cli.ts";
-import type {
-  AgyAuthStatus,
-  AgyCliStatus,
-  AgyProcessResult,
-  AgyProcessRunner,
-  BinaryLookup,
-  CheckAgyAuthStatusOptions,
-  DetectAgyCliOptions,
-  FileExistsCheck,
-} from "./external-cli.ts";
+import { createAgyReadiness } from "./agy-readiness.ts";
+import type { AgyReadiness, AgyReadinessFailure } from "./agy-readiness.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
 import {
   createHopperConfigValidationFailure,
@@ -32,10 +17,7 @@ import type {
   HopperConfigValidationFailure,
   HopperConfigValidationIssue,
 } from "./hopper-config.ts";
-import {
-  AbortableProcessInterruptedError,
-  isAnySignalAborted,
-} from "./process-group.ts";
+import { isAnySignalAborted } from "./process-group.ts";
 
 const AGY_MODELS_HINT = "Run `agy models` to see available model slugs";
 
@@ -411,23 +393,79 @@ export const runPromptFilesystemPreflight = async (
   };
 };
 
-export { parseAgyModelsOutput } from "./agy-readiness.ts";
+export interface LocalStartupPreflightOptions {
+  cwd?: string;
+  pipeline?: string;
+  fs?: PromptFilesystemAdapter;
+}
 
-export type {
-  AgyModelCatalogEntry,
-  ParseAgyModelsResult,
-} from "./agy-readiness.ts";
+export interface LocalStartupPreflightSuccess {
+  ok: true;
+  configPath: string;
+  projectRoot: string;
+  location: HopperConfigLocation;
+  config: HopperConfig;
+  selectedPipelineName: string;
+  selectedPipeline: Pipeline;
+  promptSnapshot: ReadonlyMap<string, string>;
+}
+
+export type LocalStartupPreflightResult =
+  | LocalStartupPreflightSuccess
+  | HopperConfigValidationFailure;
+
+export const runLocalStartupPreflight = async (
+  options: LocalStartupPreflightOptions = {}
+): Promise<LocalStartupPreflightResult> => {
+  const loaded = await loadHopperConfig({ cwd: options.cwd });
+
+  if (!loaded.ok) {
+    return loaded;
+  }
+
+  const location: HopperConfigLocation = {
+    projectRoot: loaded.projectRoot,
+    configPath: loaded.configPath,
+  };
+
+  const selection = selectHopperPipeline(
+    loaded.config,
+    location,
+    options.pipeline
+  );
+
+  if (!selection.ok) {
+    return selection;
+  }
+
+  const filesystem = await runPromptFilesystemPreflight(
+    loaded.config,
+    location,
+    { fs: options.fs }
+  );
+
+  if (!filesystem.ok) {
+    return filesystem;
+  }
+
+  return {
+    ok: true,
+    configPath: loaded.configPath,
+    projectRoot: loaded.projectRoot,
+    location,
+    config: loaded.config,
+    selectedPipelineName: selection.selectedPipelineName,
+    selectedPipeline: selection.selectedPipeline,
+    promptSnapshot: filesystem.promptSnapshot,
+  };
+};
 
 export interface RunAgyPreflightOptions {
-  detectAgy?: (options?: DetectAgyCliOptions) => Promise<AgyCliStatus>;
-  checkAuth?: (options?: CheckAgyAuthStatusOptions) => Promise<AgyAuthStatus>;
-  runProcess?: AgyProcessRunner;
+  agyReadiness?: AgyReadiness;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   signal?: AbortSignal;
-  which?: BinaryLookup;
   homeDir?: string;
-  fileExists?: FileExistsCheck;
 }
 
 export interface AgyPreflightSuccess {
@@ -442,28 +480,6 @@ export interface AgyPreflightInterrupted {
 
 export type AgyPreflightResult =
   | AgyPreflightSuccess
-  | AgyPreflightInterrupted
-  | HopperConfigValidationFailure;
-
-export interface HopperStartupValidationOptions {
-  cwd?: string;
-  pipeline?: string;
-  fs?: PromptFilesystemAdapter;
-  agy?: RunAgyPreflightOptions;
-}
-
-export interface HopperStartupValidationSuccess {
-  ok: true;
-  configPath: string;
-  projectRoot: string;
-  config: HopperConfig;
-  selectedPipelineName: string;
-  selectedPipeline: Pipeline;
-  promptSnapshot: ReadonlyMap<string, string>;
-}
-
-export type HopperStartupValidationResult =
-  | HopperStartupValidationSuccess
   | AgyPreflightInterrupted
   | HopperConfigValidationFailure;
 
@@ -544,209 +560,50 @@ const collectPipelineModelRefs = (
 export const pipelineUsesAgy = (pipeline: Pipeline): boolean =>
   collectPipelineModelRefs("", pipeline).length > 0;
 
-const checkAgyCliPresence = async (
-  location: HopperConfigLocation,
-  options: RunAgyPreflightOptions
-): Promise<HopperConfigValidationFailure | null> => {
-  const detectAgy = options.detectAgy ?? detectAgyCli;
-
-  const cliStatus = await detectAgy({
-    which: options.which,
-    homeDir: options.homeDir,
-    fileExists: options.fileExists,
-  });
-
-  if (cliStatus.status === "installed") {
-    return null;
+const resolveAgyFailureHint = (
+  failure: AgyReadinessFailure
+): string | undefined => {
+  if (failure.kind === "cli-missing") {
+    return failure.installHint;
   }
 
-  if (cliStatus.status === "off-path") {
-    return createHopperConfigValidationFailure(
-      "agy",
-      location,
-      [
-        {
-          path: "<root>",
-          message: `\`agy\` CLI was found at ${cliStatus.detectedPath} but is not on PATH.`,
-        },
-      ],
-      cliStatus.pathHint
-    );
+  if (failure.kind === "cli-off-path") {
+    return failure.pathHint;
   }
 
-  return createHopperConfigValidationFailure(
+  if (failure.kind === "cli-outdated") {
+    return failure.upgradeHint;
+  }
+
+  if (failure.kind === "unauthenticated") {
+    return failure.loginHint;
+  }
+
+  return undefined;
+};
+
+const mapAgyReadinessFailure = (
+  failure: AgyReadinessFailure,
+  location: HopperConfigLocation
+): HopperConfigValidationFailure =>
+  createHopperConfigValidationFailure(
     "agy",
     location,
     [
       {
         path: "<root>",
-        message: "`agy` CLI is not installed or not found on PATH.",
+        message: failure.message,
       },
     ],
-    cliStatus.installHint
+    resolveAgyFailureHint(failure)
   );
-};
-
-const checkAgyAuthentication = async (
-  location: HopperConfigLocation,
-  options: RunAgyPreflightOptions,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number
-): Promise<HopperConfigValidationFailure | AgyPreflightInterrupted | null> => {
-  if (isAnySignalAborted(options.signal)) {
-    return { ok: false, interrupted: true };
-  }
-
-  const checkAuth = options.checkAuth ?? checkAgyAuthStatus;
-
-  const authStatus = await checkAuth({
-    env,
-    timeoutMs,
-    signal: options.signal,
-    runProcess: options.runProcess,
-  });
-
-  if (
-    authStatus.status === "interrupted" ||
-    isAnySignalAborted(options.signal)
-  ) {
-    return { ok: false, interrupted: true };
-  }
-
-  if (authStatus.status === "authenticated") {
-    return null;
-  }
-
-  if (authStatus.status === "outdated") {
-    return createHopperConfigValidationFailure(
-      "agy",
-      location,
-      [
-        {
-          path: "<root>",
-          message: `\`agy\` CLI is outdated: ${authStatus.detail}`,
-        },
-      ],
-      authStatus.upgradeHint
-    );
-  }
-
-  if (authStatus.status === "unauthenticated") {
-    return createHopperConfigValidationFailure(
-      "agy",
-      location,
-      [
-        {
-          path: "<root>",
-          message: `\`agy\` CLI is not signed in: ${authStatus.detail}`,
-        },
-      ],
-      "Run `agy login` to sign in to agy."
-    );
-  }
-
-  return createHopperConfigValidationFailure("agy", location, [
-    {
-      path: "<root>",
-      message: `Failed to verify \`agy\` authentication: ${authStatus.detail}`,
-    },
-  ]);
-};
-
-const fetchAgyModelSlugs = async (
-  location: HopperConfigLocation,
-  options: RunAgyPreflightOptions,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number
-): Promise<
-  | { ok: true; slugs: ReadonlySet<string> }
-  | AgyPreflightInterrupted
-  | HopperConfigValidationFailure
-> => {
-  if (isAnySignalAborted(options.signal)) {
-    return { ok: false, interrupted: true };
-  }
-
-  const runProcess = options.runProcess ?? defaultAgyProcessRunner;
-  let modelsResult: AgyProcessResult;
-
-  try {
-    modelsResult = await runProcess(["agy", "models"], {
-      env,
-      timeoutMs,
-      signal: options.signal,
-    });
-  } catch (error) {
-    if (
-      isAnySignalAborted(options.signal) ||
-      error instanceof AbortableProcessInterruptedError
-    ) {
-      return { ok: false, interrupted: true };
-    }
-
-    const detail = error instanceof Error ? error.message : String(error);
-
-    return createHopperConfigValidationFailure("agy", location, [
-      {
-        path: "<root>",
-        message: `Failed to run \`agy models\`: ${detail}`,
-      },
-    ]);
-  }
-
-  if (isAnySignalAborted(options.signal)) {
-    return { ok: false, interrupted: true };
-  }
-
-  if (modelsResult.exitCode !== 0) {
-    const detail = [modelsResult.stderr.trim(), modelsResult.stdout.trim()]
-      .filter((part) => part.length > 0)
-      .join("\n");
-
-    return createHopperConfigValidationFailure("agy", location, [
-      {
-        path: "<root>",
-        message:
-          detail.length > 0
-            ? `\`agy models\` failed with exit code ${modelsResult.exitCode}: ${detail}`
-            : `\`agy models\` failed with exit code ${modelsResult.exitCode}.`,
-      },
-    ]);
-  }
-
-  const parsedModels = parseAgyModelsOutput(modelsResult.stdout);
-
-  if (!parsedModels.ok) {
-    return createHopperConfigValidationFailure("agy", location, [
-      {
-        path: "<root>",
-        message: parsedModels.reason,
-      },
-    ]);
-  }
-
-  return { ok: true, slugs: parsedModels.slugs };
-};
 
 export const runAgyPreflight = async (
-  config: HopperConfig,
   selectedPipelineName: string,
+  selectedPipeline: Pipeline,
   location: HopperConfigLocation,
   options: RunAgyPreflightOptions = {}
 ): Promise<AgyPreflightResult> => {
-  const selectedPipeline = Object.hasOwn(config.pipelines, selectedPipelineName)
-    ? config.pipelines[selectedPipelineName]
-    : undefined;
-
-  if (selectedPipeline === undefined) {
-    return createHopperConfigValidationFailure("agy", location, [
-      {
-        path: "<root>",
-        message: `Selected pipeline ${JSON.stringify(selectedPipelineName)} is not declared in \`pipelines\`.`,
-      },
-    ]);
-  }
-
   const modelRefs = collectPipelineModelRefs(
     selectedPipelineName,
     selectedPipeline
@@ -760,45 +617,31 @@ export const runAgyPreflight = async (
     return { ok: false, interrupted: true };
   }
 
-  const env = options.env ?? process.env;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_AGY_TIMEOUT_MS;
+  const agyReadiness = options.agyReadiness ?? createAgyReadiness();
 
-  const cliFailure = await checkAgyCliPresence(location, options);
+  const discovery = await agyReadiness.discoverModels({
+    env: options.env,
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    homeDir: options.homeDir,
+  });
+
+  if (!discovery.ok) {
+    if (discovery.interrupted || isAnySignalAborted(options.signal)) {
+      return { ok: false, interrupted: true };
+    }
+
+    return mapAgyReadinessFailure(discovery.failure, location);
+  }
 
   if (isAnySignalAborted(options.signal)) {
     return { ok: false, interrupted: true };
   }
 
-  if (cliFailure !== null) {
-    return cliFailure;
-  }
-
-  const authFailure = await checkAgyAuthentication(
-    location,
-    options,
-    env,
-    timeoutMs
-  );
-
-  if (authFailure !== null) {
-    return authFailure;
-  }
-
-  const modelsFetch = await fetchAgyModelSlugs(
-    location,
-    options,
-    env,
-    timeoutMs
-  );
-
-  if (!modelsFetch.ok) {
-    return modelsFetch;
-  }
-
   const issues: HopperConfigValidationIssue[] = [];
 
   for (const ref of modelRefs) {
-    if (!modelsFetch.slugs.has(ref.model)) {
+    if (!discovery.slugs.has(ref.model)) {
       issues.push({
         path: ref.jsonPath,
         message: `Unknown \`agy\` model slug ${JSON.stringify(ref.model)} (case-sensitive).`,
@@ -818,60 +661,4 @@ export const runAgyPreflight = async (
   }
 
   return { ok: true, skipped: false };
-};
-
-export const validateHopperStartup = async (
-  options: HopperStartupValidationOptions = {}
-): Promise<HopperStartupValidationResult> => {
-  const loaded = await loadHopperConfig({ cwd: options.cwd });
-
-  if (!loaded.ok) {
-    return loaded;
-  }
-
-  const location: HopperConfigLocation = {
-    projectRoot: loaded.projectRoot,
-    configPath: loaded.configPath,
-  };
-
-  const selection = selectHopperPipeline(
-    loaded.config,
-    location,
-    options.pipeline
-  );
-
-  if (!selection.ok) {
-    return selection;
-  }
-
-  const filesystem = await runPromptFilesystemPreflight(
-    loaded.config,
-    location,
-    { fs: options.fs }
-  );
-
-  if (!filesystem.ok) {
-    return filesystem;
-  }
-
-  const agy = await runAgyPreflight(
-    loaded.config,
-    selection.selectedPipelineName,
-    location,
-    options.agy
-  );
-
-  if (!agy.ok) {
-    return agy;
-  }
-
-  return {
-    ok: true,
-    configPath: loaded.configPath,
-    projectRoot: loaded.projectRoot,
-    config: loaded.config,
-    selectedPipelineName: selection.selectedPipelineName,
-    selectedPipeline: selection.selectedPipeline,
-    promptSnapshot: filesystem.promptSnapshot,
-  };
 };

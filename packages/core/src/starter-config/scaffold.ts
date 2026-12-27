@@ -1,3 +1,5 @@
+import { parseAgyModelsOutput } from "../agy-readiness.ts";
+import type { AgyModelCatalogEntry } from "../agy-readiness.ts";
 import {
   checkAgyAuthStatus,
   DEFAULT_AGY_TIMEOUT_MS,
@@ -14,8 +16,6 @@ import type {
   DetectAgyCliOptions,
   FileExistsCheck,
 } from "../external-cli.ts";
-import { parseAgyModelsOutput } from "../hopper-config-preflight.ts";
-import type { AgyModelCatalogEntry } from "../hopper-config-preflight.ts";
 import { HOPPER_CONFIG_FILENAME } from "../hopper-config-schema.ts";
 import { resolveHopperConfigLocation } from "../hopper-config.ts";
 import type { HopperConfigLocation } from "../hopper-config.ts";
