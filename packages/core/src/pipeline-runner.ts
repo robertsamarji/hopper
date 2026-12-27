@@ -63,9 +63,12 @@ import {
   createCommandRunContextEntry,
   createPromptRunContextEntry,
 } from "./run-context.ts";
-import type { RunContextEntry } from "./run-context.ts";
-import { truncateTail } from "./run-store.ts";
-import type { RunAgentQuestionRound } from "./run-store.ts";
+import type {
+  PromptRunContextAgentQuestionRoundInput,
+  RunContextEntry,
+} from "./run-context.ts";
+import { createNoopRunLifecycleObserver } from "./run-lifecycle.ts";
+import type { RunLifecycleObserver } from "./run-lifecycle.ts";
 import {
   assertPositiveIntegerIssueNumber,
   resolvePromptText,
@@ -98,15 +101,6 @@ export type AgentQuestionPolicy =
     };
 
 export type OutcomeHandlerBranch = "onSuccess" | "onFail";
-
-export type PipelineAgentQuestionTarget =
-  | { kind: "prompt-step" }
-  | {
-      kind: "outcome-handler";
-      attempt: number;
-      maxAttempts: number;
-      branch: OutcomeHandlerBranch;
-    };
 
 export type PipelinePromptSourceRef =
   | { source: "inline" }
@@ -169,171 +163,6 @@ export type PipelineCommandStepTransition =
 
 export type PipelineStepStatus = "succeeded" | "failed" | "interrupted";
 
-export type PipelineEvent =
-  | {
-      type: "step-started";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      stepType: "prompt";
-      model: string;
-      permissions: PromptPermissions;
-      promptSource: PipelinePromptSourceRef;
-    }
-  | {
-      type: "step-started";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      stepType: "command";
-      maxRetries: number;
-    }
-  | {
-      type: "shared-conversation-established";
-      at: string;
-      conversationId: string;
-    }
-  | {
-      type: "prompt-session-established";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      target: PipelineAgentQuestionTarget;
-      conversationId: string;
-    }
-  | {
-      type: "agent-question-asked";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      target: PipelineAgentQuestionTarget;
-      attended: boolean;
-      round: Extract<RunAgentQuestionRound, { outcome: "waiting" }>;
-    }
-  | {
-      type: "agent-question-resolved";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      target: PipelineAgentQuestionTarget;
-      round: Exclude<RunAgentQuestionRound, { outcome: "waiting" }>;
-    }
-  | {
-      type: "prompt-summarization-started";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      model: string;
-      mainTurn: PipelinePromptMainTurn;
-    }
-  | {
-      type: "command-attempt-started";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      attempt: number;
-      maxAttempts: number;
-      command: string;
-    }
-  | {
-      type: "command-attempt-finished";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      attempt: number;
-      result: CommandExecutionResult;
-      durationMs: number;
-    }
-  | {
-      type: "outcome-handler-started";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      attempt: number;
-      branch: OutcomeHandlerBranch;
-      handlerAction: "command";
-      command: string;
-    }
-  | {
-      type: "outcome-handler-started";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      attempt: number;
-      branch: OutcomeHandlerBranch;
-      handlerAction: "prompt";
-      model: string;
-      permissions: PromptPermissions;
-      promptSource: PipelinePromptSourceRef;
-    }
-  | {
-      type: "outcome-handler-finished";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      attempt: number;
-      branch: OutcomeHandlerBranch;
-      handlerAction: "command";
-      result: CommandExecutionResult;
-      durationMs: number;
-      nextAction?: OnSuccessThen | OnFailThen;
-    }
-  | {
-      type: "outcome-handler-finished";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      attempt: number;
-      branch: OutcomeHandlerBranch;
-      handlerAction: "prompt";
-      result: AgyPromptTurnResult;
-      includedPreamble: boolean;
-      durationMs: number;
-      humanWaitMs: number;
-      activeExecutionMs: number;
-      nextAction?: OnSuccessThen | OnFailThen;
-    }
-  | {
-      type: "step-finished";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      stepType: "prompt";
-      status: PipelineStepStatus;
-      durationMs: number;
-      humanWaitMs: number;
-      activeExecutionMs: number;
-      includedPreamble: boolean;
-      mainTurn: PipelinePromptMainTurn | null;
-      failure: AgyPromptTurnFailure | null;
-      summarization: PipelinePromptSummarizationResult | null;
-    }
-  | {
-      type: "step-finished";
-      at: string;
-      sequence: number;
-      stepName: string;
-      visit: number;
-      stepType: "command";
-      status: PipelineStepStatus;
-      durationMs: number;
-      attempts: number;
-      transition: PipelineCommandStepTransition;
-    };
-
 export interface CompletedPromptStepResult {
   stepName: string;
   type: "prompt";
@@ -382,8 +211,7 @@ export interface RunPipelineOptions {
     warning: string,
     context: { stepName: string }
   ) => void;
-  onEvent?: (event: PipelineEvent) => void;
-  now?: () => Date;
+  lifecycle?: RunLifecycleObserver;
 }
 
 export type RunPipelineSuccess =
@@ -529,11 +357,10 @@ export type RunPipelineResult = RunPipelineSuccess | RunPipelineFailure;
 interface PipelineExecutionContext {
   options: RunPipelineOptions;
   redactor: SecretRedactor;
-  now: () => Date;
+  lifecycle: RunLifecycleObserver;
   issueContext: GitHubIssueContext;
   issuePreamble: string;
   sharedConversationId: string | null;
-  sequenceCounter: number;
   jumpCounts: Map<string, number>;
   stepVisitCounts: Map<string, number>;
   runContext: RunContextEntry[];
@@ -542,10 +369,7 @@ interface PipelineExecutionContext {
 }
 
 interface PipelinePromptTurnInput {
-  sequence: number;
   stepName: string;
-  visit: number;
-  target: PipelineAgentQuestionTarget;
   model: string;
   permissions: PromptPermissions;
   timeoutSeconds: number;
@@ -556,7 +380,7 @@ interface PipelinePromptTurnInput {
 interface PipelinePromptTurnExecutionResult {
   result: AgyPromptTurnResult;
   includedPreamble: boolean;
-  resolvedRounds: RunAgentQuestionRound[];
+  resolvedRounds: PromptRunContextAgentQuestionRoundInput[];
   humanWaitMs: number;
   activeExecutionMs: number;
 }
@@ -566,10 +390,6 @@ type CommandStepVisitResolution =
   | { kind: "stop-success"; completed: CompletedCommandStepResult }
   | {
       kind: "jump";
-      sequence: number;
-      visit: number;
-      startedAtMs: number;
-      attempts: number;
       target: string;
       maxJumps: number;
       branch: OutcomeHandlerBranch;
@@ -589,8 +409,6 @@ type ResolvedOutcomeAction =
       handlerAction: "command" | "prompt";
       failure: RunPipelineFailure;
     };
-
-const defaultNow = (): Date => new Date();
 
 const toPromptSourceRef = (prompt: PromptSource): PipelinePromptSourceRef =>
   prompt.source === "file"
@@ -736,18 +554,6 @@ const formatUnattendedAgentQuestionMessage = (params: {
 const isCancelled = (ctx: PipelineExecutionContext): boolean =>
   isAnySignalAborted(ctx.options.signal, ctx.options.forceKillSignal);
 
-const elapsedMsSince = (
-  ctx: PipelineExecutionContext,
-  startMs: number
-): number => Math.max(0, ctx.now().getTime() - startMs);
-
-const emitEvent = (
-  ctx: PipelineExecutionContext,
-  event: PipelineEvent
-): void => {
-  ctx.options.onEvent?.(event);
-};
-
 const buildInterruptedResult = (
   ctx: PipelineExecutionContext,
   stepName: string | null
@@ -784,12 +590,6 @@ const buildAgyExecutionOptions = (
           ctx.options.onAgyStderr?.(stderr, { stepName });
         },
 });
-
-const nextStepSequence = (ctx: PipelineExecutionContext): number => {
-  ctx.sequenceCounter += 1;
-
-  return ctx.sequenceCounter;
-};
 
 const nextStepVisit = (
   ctx: PipelineExecutionContext,
@@ -930,96 +730,48 @@ const runPipelineShellCommand = async (
     runProcess: ctx.options.runCommandProcess,
   });
 
-const emitPromptSessionEstablished = (
+const recordPromptSessionEstablished = (
   ctx: PipelineExecutionContext,
-  input: PipelinePromptTurnInput,
   isShared: boolean,
   establishedSessionId: string
 ): void => {
   if (isShared && ctx.sharedConversationId === null) {
     ctx.sharedConversationId = establishedSessionId;
-    emitEvent(ctx, {
-      type: "shared-conversation-established",
-      at: ctx.now().toISOString(),
-      conversationId: establishedSessionId,
-    });
+    ctx.lifecycle.recordSharedConversation(establishedSessionId);
   }
 
-  emitEvent(ctx, {
-    type: "prompt-session-established",
-    at: ctx.now().toISOString(),
-    sequence: input.sequence,
-    stepName: input.stepName,
-    visit: input.visit,
-    target: input.target,
-    conversationId: establishedSessionId,
-  });
+  ctx.lifecycle.recordPromptSession(establishedSessionId);
 };
 
 const createAskQuestionHandler = (params: {
   ctx: PipelineExecutionContext;
-  input: PipelinePromptTurnInput;
   policy: AgentQuestionPolicy;
-  resolvedRounds: RunAgentQuestionRound[];
+  resolvedRounds: PromptRunContextAgentQuestionRoundInput[];
 }) => {
-  const { ctx, input, policy, resolvedRounds } = params;
-
-  const emitResolvedRound = (
-    resolvedAt: string,
-    round: Exclude<RunAgentQuestionRound, { outcome: "waiting" }>
-  ): void => {
-    emitEvent(ctx, {
-      type: "agent-question-resolved",
-      at: resolvedAt,
-      sequence: input.sequence,
-      stepName: input.stepName,
-      visit: input.visit,
-      target: input.target,
-      round,
-    });
-  };
+  const { ctx, policy, resolvedRounds } = params;
 
   return async (
     request: AgyAcpAgentQuestionRequest
   ): Promise<AgyAcpAgentQuestionDecision> => {
-    const askedAtDate = ctx.now();
-    const askedAt = askedAtDate.toISOString();
-    const askedAtMs = askedAtDate.getTime();
     const redactedContext = ctx.redactor.redact(request.precedingContext);
 
     const precedingContext =
-      redactedContext.length > 0 ? truncateTail(redactedContext) : null;
+      redactedContext.length > 0 ? redactedContext : null;
 
     const unansweredQuestions = buildRedactedUnansweredQuestionItems(
       request.questions,
       ctx.redactor
     );
 
-    emitEvent(ctx, {
-      type: "agent-question-asked",
-      at: askedAt,
-      sequence: input.sequence,
-      stepName: input.stepName,
-      visit: input.visit,
-      target: input.target,
+    ctx.lifecycle.askAgentQuestion({
+      round: request.round,
       attended: policy.mode === "attended",
-      round: {
-        round: request.round,
-        askedAt,
-        precedingContext,
-        outcome: "waiting",
-        questions: unansweredQuestions,
-      },
+      precedingContext,
+      questions: unansweredQuestions,
     });
 
     if (policy.mode === "unattended") {
-      const resolvedAt = ctx.now().toISOString();
-
-      emitResolvedRound(resolvedAt, {
-        round: request.round,
-        askedAt,
-        resolvedAt,
-        precedingContext,
+      ctx.lifecycle.resolveAgentQuestion({
         outcome: "unattended-rejected",
         questions: unansweredQuestions,
       });
@@ -1043,10 +795,6 @@ const createAskQuestionHandler = (params: {
       redactor: ctx.redactor,
     });
 
-    const resolvedDate = ctx.now();
-    const resolvedAt = resolvedDate.toISOString();
-    const waitMs = Math.max(0, resolvedDate.getTime() - askedAtMs);
-
     if (promptOutcome.status === "cancelled") {
       if (
         promptOutcome.reason === "ctrl-c" &&
@@ -1055,12 +803,7 @@ const createAskQuestionHandler = (params: {
         policy.onRawCtrlC?.();
       }
 
-      emitResolvedRound(resolvedAt, {
-        round: request.round,
-        askedAt,
-        resolvedAt,
-        waitMs,
-        precedingContext,
+      ctx.lifecycle.resolveAgentQuestion({
         outcome: "interrupted",
         questions: unansweredQuestions,
       });
@@ -1068,39 +811,38 @@ const createAskQuestionHandler = (params: {
       return { kind: "cancel" };
     }
 
-    const resolvedRound: Exclude<
-      RunAgentQuestionRound,
-      { outcome: "waiting" }
-    > =
-      promptOutcome.wireResponse.action === "decline"
-        ? {
-            round: request.round,
-            askedAt,
-            resolvedAt,
-            waitMs,
-            precedingContext,
-            outcome: "declined",
-            questions: buildRedactedSkippedQuestionItems(
-              request.questions,
-              ctx.redactor
-            ),
-          }
-        : {
-            round: request.round,
-            askedAt,
-            resolvedAt,
-            waitMs,
-            precedingContext,
-            outcome: "answered",
-            questions: buildRedactedResolvedQuestionItems(
-              request.questions,
-              promptOutcome.answers,
-              ctx.redactor
-            ),
-          };
+    if (promptOutcome.wireResponse.action === "decline") {
+      const skippedQuestions = buildRedactedSkippedQuestionItems(
+        request.questions,
+        ctx.redactor
+      );
 
-    resolvedRounds.push(resolvedRound);
-    emitResolvedRound(resolvedAt, resolvedRound);
+      resolvedRounds.push({
+        round: request.round,
+        questions: skippedQuestions,
+      });
+
+      ctx.lifecycle.resolveAgentQuestion({
+        outcome: "declined",
+        questions: skippedQuestions,
+      });
+    } else {
+      const resolvedQuestions = buildRedactedResolvedQuestionItems(
+        request.questions,
+        promptOutcome.answers,
+        ctx.redactor
+      );
+
+      resolvedRounds.push({
+        round: request.round,
+        questions: resolvedQuestions,
+      });
+
+      ctx.lifecycle.resolveAgentQuestion({
+        outcome: "answered",
+        questions: resolvedQuestions,
+      });
+    }
 
     return { kind: "respond", response: promptOutcome.wireResponse };
   };
@@ -1138,7 +880,7 @@ const runPipelinePromptTurn = async (
     context: "non-tty",
   };
 
-  const resolvedRounds: RunAgentQuestionRound[] = [];
+  const resolvedRounds: PromptRunContextAgentQuestionRoundInput[] = [];
   let sessionEstablishedEmitted = false;
 
   const acpResult = await acpTurnRunner({
@@ -1158,11 +900,10 @@ const runPipelinePromptTurn = async (
     spawnAcpProcess: ctx.options.spawnAcpProcess,
     onSessionEstablished: (establishedSessionId) => {
       sessionEstablishedEmitted = true;
-      emitPromptSessionEstablished(ctx, input, isShared, establishedSessionId);
+      recordPromptSessionEstablished(ctx, isShared, establishedSessionId);
     },
     onAskQuestion: createAskQuestionHandler({
       ctx,
-      input,
       policy,
       resolvedRounds,
     }),
@@ -1184,12 +925,7 @@ const runPipelinePromptTurn = async (
 
   if (acpResult.ok) {
     if (!sessionEstablishedEmitted) {
-      emitPromptSessionEstablished(
-        ctx,
-        input,
-        isShared,
-        acpResult.conversationId
-      );
+      recordPromptSessionEstablished(ctx, isShared, acpResult.conversationId);
     }
 
     if (isShared) {
@@ -1214,56 +950,15 @@ const runPipelinePromptTurn = async (
   };
 };
 
-const emitPromptStepFinished = (
-  ctx: PipelineExecutionContext,
-  details: {
-    sequence: number;
-    stepName: string;
-    visit: number;
-    startedAtMs: number;
-    humanWaitMs: number;
-    activeExecutionMs: number;
-    status: PipelineStepStatus;
-    includedPreamble: boolean;
-    mainTurn: PipelinePromptMainTurn | null;
-    failure: AgyPromptTurnFailure | null;
-    summarization: PipelinePromptSummarizationResult | null;
-  }
-): void => {
-  emitEvent(ctx, {
-    type: "step-finished",
-    at: ctx.now().toISOString(),
-    sequence: details.sequence,
-    stepName: details.stepName,
-    visit: details.visit,
-    stepType: "prompt",
-    status: details.status,
-    durationMs: elapsedMsSince(ctx, details.startedAtMs),
-    humanWaitMs: details.humanWaitMs,
-    activeExecutionMs: details.activeExecutionMs,
-    includedPreamble: details.includedPreamble,
-    mainTurn: details.mainTurn,
-    failure: details.failure,
-    summarization: details.summarization,
-  });
-};
-
 const executePromptStep = async (
   ctx: PipelineExecutionContext,
   step: IsolatedPromptStep | SharedPromptStep
 ): Promise<RunPipelineFailure | null> => {
-  const sequence = nextStepSequence(ctx);
   const visit = nextStepVisit(ctx, step.name);
-  const startedAt = ctx.now();
-  const startedAtMs = startedAt.getTime();
 
-  emitEvent(ctx, {
-    type: "step-started",
-    at: startedAt.toISOString(),
-    sequence,
+  ctx.lifecycle.startPromptStep({
     stepName: step.name,
     visit,
-    stepType: "prompt",
     model: step.model,
     permissions: step.permissions,
     promptSource: toPromptSourceRef(step.prompt),
@@ -1276,10 +971,7 @@ const executePromptStep = async (
     humanWaitMs,
     activeExecutionMs,
   } = await runPipelinePromptTurn(ctx, {
-    sequence,
     stepName: step.name,
-    visit,
-    target: { kind: "prompt-step" },
     model: step.model,
     permissions: step.permissions,
     timeoutSeconds: step.timeoutSeconds,
@@ -1292,15 +984,11 @@ const executePromptStep = async (
         ? "interrupted"
         : "failed";
 
-    emitPromptStepFinished(ctx, {
-      sequence,
-      stepName: step.name,
-      visit,
-      startedAtMs,
-      humanWaitMs,
-      activeExecutionMs,
+    ctx.lifecycle.finishPromptStep({
       status,
       includedPreamble,
+      humanWaitMs,
+      activeExecutionMs,
       mainTurn: null,
       failure: turnResult,
       summarization: null,
@@ -1331,15 +1019,11 @@ const executePromptStep = async (
 
   if ("addToContext" in step && step.addToContext.mode === "summarize") {
     if (isCancelled(ctx)) {
-      emitPromptStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
-        humanWaitMs,
-        activeExecutionMs,
+      ctx.lifecycle.finishPromptStep({
         status: "interrupted",
         includedPreamble,
+        humanWaitMs,
+        activeExecutionMs,
         mainTurn,
         failure: null,
         summarization: null,
@@ -1348,12 +1032,7 @@ const executePromptStep = async (
       return buildInterruptedResult(ctx, step.name);
     }
 
-    emitEvent(ctx, {
-      type: "prompt-summarization-started",
-      at: ctx.now().toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
+    ctx.lifecycle.startPromptSummarization({
       model: step.addToContext.model,
       mainTurn,
     });
@@ -1377,15 +1056,11 @@ const executePromptStep = async (
         failure: summaryResult,
       };
 
-      emitPromptStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
-        humanWaitMs,
-        activeExecutionMs,
+      ctx.lifecycle.finishPromptStep({
         status,
         includedPreamble,
+        humanWaitMs,
+        activeExecutionMs,
         mainTurn,
         failure: null,
         summarization: summarizationResult,
@@ -1448,15 +1123,11 @@ const executePromptStep = async (
 
   ctx.completedSteps.push(completedStep);
 
-  emitPromptStepFinished(ctx, {
-    sequence,
-    stepName: step.name,
-    visit,
-    startedAtMs,
-    humanWaitMs,
-    activeExecutionMs,
+  ctx.lifecycle.finishPromptStep({
     status: "succeeded",
     includedPreamble,
+    humanWaitMs,
+    activeExecutionMs,
     mainTurn,
     failure: null,
     summarization: summarizationResult,
@@ -1468,10 +1139,6 @@ const executePromptStep = async (
 const resolveOutcomeHandler = async (
   ctx: PipelineExecutionContext,
   step: CommandStep,
-  sequence: number,
-  visit: number,
-  attempt: number,
-  maxAttempts: number,
   branch: OutcomeHandlerBranch,
   handler: OnSuccessHandler | OnFailHandler,
   commandResult: CommandExecutionResult
@@ -1482,18 +1149,9 @@ const resolveOutcomeHandler = async (
       ctx.options.issueNumber
     );
 
-    const handlerStartedAt = ctx.now();
-    const handlerStartedAtMs = handlerStartedAt.getTime();
-
-    emitEvent(ctx, {
-      type: "outcome-handler-started",
-      at: handlerStartedAt.toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
-      attempt,
-      branch,
+    ctx.lifecycle.startOutcomeHandler({
       handlerAction: "command",
+      branch,
       command: ctx.redactor.redact(rawCommand),
     });
 
@@ -1503,23 +1161,13 @@ const resolveOutcomeHandler = async (
       handler.timeoutSeconds
     );
 
-    const durationMs = elapsedMsSince(ctx, handlerStartedAtMs);
-
     if (!handlerResult.ok) {
       const interrupted =
         handlerResult.status === "interrupted" || isCancelled(ctx);
 
-      emitEvent(ctx, {
-        type: "outcome-handler-finished",
-        at: ctx.now().toISOString(),
-        sequence,
-        stepName: step.name,
-        visit,
-        attempt,
-        branch,
+      ctx.lifecycle.finishOutcomeHandler({
         handlerAction: "command",
         result: handlerResult,
-        durationMs,
       });
 
       if (interrupted) {
@@ -1553,17 +1201,9 @@ const resolveOutcomeHandler = async (
       };
     }
 
-    emitEvent(ctx, {
-      type: "outcome-handler-finished",
-      at: ctx.now().toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
-      attempt,
-      branch,
+    ctx.lifecycle.finishOutcomeHandler({
       handlerAction: "command",
       result: handlerResult,
-      durationMs,
       nextAction: handler.then,
     });
 
@@ -1580,18 +1220,9 @@ const resolveOutcomeHandler = async (
       handler.maxOutputChars
     );
 
-    const handlerStartedAt = ctx.now();
-    const handlerStartedAtMs = handlerStartedAt.getTime();
-
-    emitEvent(ctx, {
-      type: "outcome-handler-started",
-      at: handlerStartedAt.toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
-      attempt,
-      branch,
+    ctx.lifecycle.startOutcomeHandler({
       handlerAction: "prompt",
+      branch,
       model: handler.model,
       permissions: handler.permissions,
       promptSource: toPromptSourceRef(handler.prompt),
@@ -1603,15 +1234,7 @@ const resolveOutcomeHandler = async (
       humanWaitMs,
       activeExecutionMs,
     } = await runPipelinePromptTurn(ctx, {
-      sequence,
       stepName: step.name,
-      visit,
-      target: {
-        kind: "outcome-handler",
-        attempt,
-        maxAttempts,
-        branch,
-      },
       model: handler.model,
       permissions: handler.permissions,
       timeoutSeconds: handler.timeoutSeconds,
@@ -1619,23 +1242,13 @@ const resolveOutcomeHandler = async (
       triggerCommandXml,
     });
 
-    const durationMs = elapsedMsSince(ctx, handlerStartedAtMs);
-
     if (!turnResult.ok) {
       const interrupted = turnResult.kind === "interrupted" || isCancelled(ctx);
 
-      emitEvent(ctx, {
-        type: "outcome-handler-finished",
-        at: ctx.now().toISOString(),
-        sequence,
-        stepName: step.name,
-        visit,
-        attempt,
-        branch,
+      ctx.lifecycle.finishOutcomeHandler({
         handlerAction: "prompt",
         result: turnResult,
         includedPreamble,
-        durationMs,
         humanWaitMs,
         activeExecutionMs,
       });
@@ -1671,18 +1284,10 @@ const resolveOutcomeHandler = async (
       };
     }
 
-    emitEvent(ctx, {
-      type: "outcome-handler-finished",
-      at: ctx.now().toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
-      attempt,
-      branch,
+    ctx.lifecycle.finishOutcomeHandler({
       handlerAction: "prompt",
       result: turnResult,
       includedPreamble,
-      durationMs,
       humanWaitMs,
       activeExecutionMs,
       nextAction: handler.then,
@@ -1703,51 +1308,18 @@ const resolveOutcomeHandler = async (
   };
 };
 
-const emitCommandStepFinished = (
-  ctx: PipelineExecutionContext,
-  details: {
-    sequence: number;
-    stepName: string;
-    visit: number;
-    startedAtMs: number;
-    status: PipelineStepStatus;
-    attempts: number;
-    transition: PipelineCommandStepTransition;
-  }
-): void => {
-  emitEvent(ctx, {
-    type: "step-finished",
-    at: ctx.now().toISOString(),
-    sequence: details.sequence,
-    stepName: details.stepName,
-    visit: details.visit,
-    stepType: "command",
-    status: details.status,
-    durationMs: elapsedMsSince(ctx, details.startedAtMs),
-    attempts: details.attempts,
-    transition: details.transition,
-  });
-};
-
 const executeCommandStepVisit = async (
   ctx: PipelineExecutionContext,
   step: CommandStep
 ): Promise<CommandStepVisitResolution> => {
-  const sequence = nextStepSequence(ctx);
   const visit = nextStepVisit(ctx, step.name);
   const retryBudget = getRetryBudgetFromOnFail(step.onFail);
   const maxRetries = retryBudget ?? 0;
   const maxAttempts = maxRetries + 1;
-  const startedAt = ctx.now();
-  const startedAtMs = startedAt.getTime();
 
-  emitEvent(ctx, {
-    type: "step-started",
-    at: startedAt.toISOString(),
-    sequence,
+  ctx.lifecycle.startCommandStep({
     stepName: step.name,
     visit,
-    stepType: "command",
     maxRetries,
   });
 
@@ -1762,13 +1334,8 @@ const executeCommandStepVisit = async (
 
   while (true) {
     if (isCancelled(ctx)) {
-      emitCommandStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "interrupted",
-        attempts: retriesUsed,
         transition: { action: "interrupted" },
       });
 
@@ -1779,15 +1346,8 @@ const executeCommandStepVisit = async (
     }
 
     const attempts = retriesUsed + 1;
-    const attemptStartedAt = ctx.now();
-    const attemptStartedAtMs = attemptStartedAt.getTime();
 
-    emitEvent(ctx, {
-      type: "command-attempt-started",
-      at: attemptStartedAt.toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
+    ctx.lifecycle.startCommandAttempt({
       attempt: attempts,
       maxAttempts,
       command: redactedCommand,
@@ -1800,25 +1360,13 @@ const executeCommandStepVisit = async (
       step.timeoutSeconds
     );
 
-    emitEvent(ctx, {
-      type: "command-attempt-finished",
-      at: ctx.now().toISOString(),
-      sequence,
-      stepName: step.name,
-      visit,
-      attempt: attempts,
+    ctx.lifecycle.finishCommandAttempt({
       result: commandResult,
-      durationMs: elapsedMsSince(ctx, attemptStartedAtMs),
     });
 
     if (commandResult.status === "interrupted" || isCancelled(ctx)) {
-      emitCommandStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "interrupted",
-        attempts,
         transition: { action: "interrupted" },
       });
 
@@ -1833,13 +1381,8 @@ const executeCommandStepVisit = async (
       retryBudget !== null &&
       retriesUsed >= retryBudget
     ) {
-      emitCommandStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "failed",
-        attempts,
         transition: { action: "retry-exhausted", maxRetries: retryBudget },
       });
 
@@ -1873,23 +1416,14 @@ const executeCommandStepVisit = async (
     const resolved = await resolveOutcomeHandler(
       ctx,
       step,
-      sequence,
-      visit,
-      attempts,
-      maxAttempts,
       branch,
       handler,
       commandResult
     );
 
     if (!resolved.ok) {
-      emitCommandStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: resolved.interrupted ? "interrupted" : "failed",
-        attempts,
         transition: resolved.interrupted
           ? { action: "interrupted" }
           : {
@@ -1930,13 +1464,8 @@ const executeCommandStepVisit = async (
     };
 
     if (nextAction.action === "continue") {
-      emitCommandStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "succeeded",
-        attempts,
         transition: { action: "continue", branch },
       });
 
@@ -1946,10 +1475,6 @@ const executeCommandStepVisit = async (
     if (nextAction.action === "jump") {
       return {
         kind: "jump",
-        sequence,
-        visit,
-        startedAtMs,
-        attempts,
         target: nextAction.target,
         maxJumps: nextAction.maxJumps,
         branch,
@@ -1958,26 +1483,16 @@ const executeCommandStepVisit = async (
     }
 
     if (nextAction.outcome === "success") {
-      emitCommandStepFinished(ctx, {
-        sequence,
-        stepName: step.name,
-        visit,
-        startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "succeeded",
-        attempts,
         transition: { action: "stop", outcome: "success", branch },
       });
 
       return { kind: "stop-success", completed };
     }
 
-    emitCommandStepFinished(ctx, {
-      sequence,
-      stepName: step.name,
-      visit,
-      startedAtMs,
+    ctx.lifecycle.finishCommandStep({
       status: "failed",
-      attempts,
       transition: { action: "stop", outcome: "fail", branch },
     });
 
@@ -2010,7 +1525,7 @@ export const runPipeline = async (
   const redactor =
     options.redactor ?? createFallbackSecretRedactor(options.auth, options.env);
 
-  const now = options.now ?? defaultNow;
+  const lifecycle = options.lifecycle ?? createNoopRunLifecycleObserver();
 
   const { issueContext: preloadedIssueContext } = options;
   let issueContext: GitHubIssueContext;
@@ -2052,11 +1567,10 @@ export const runPipeline = async (
   const ctx: PipelineExecutionContext = {
     options,
     redactor,
-    now,
+    lifecycle,
     issueContext,
     issuePreamble: formatGitHubIssuePreamble(issueContext),
     sharedConversationId: null,
-    sequenceCounter: 0,
     jumpCounts: new Map<string, number>(),
     stepVisitCounts: new Map<string, number>(),
     runContext: [],
@@ -2119,13 +1633,8 @@ export const runPipeline = async (
     if (usedJumps >= visitResult.maxJumps) {
       ctx.completedSteps.push(visitResult.completed);
 
-      emitCommandStepFinished(ctx, {
-        sequence: visitResult.sequence,
-        stepName: step.name,
-        visit: visitResult.visit,
-        startedAtMs: visitResult.startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "failed",
-        attempts: visitResult.attempts,
         transition: {
           action: "jump-limit-exceeded",
           target: visitResult.target,
@@ -2156,13 +1665,8 @@ export const runPipeline = async (
     if (targetIndex === undefined) {
       ctx.completedSteps.push(visitResult.completed);
 
-      emitCommandStepFinished(ctx, {
-        sequence: visitResult.sequence,
-        stepName: step.name,
-        visit: visitResult.visit,
-        startedAtMs: visitResult.startedAtMs,
+      ctx.lifecycle.finishCommandStep({
         status: "failed",
-        attempts: visitResult.attempts,
         transition: {
           action: "invalid-jump-target",
           target: visitResult.target,
@@ -2188,13 +1692,8 @@ export const runPipeline = async (
 
     ctx.completedSteps.push(visitResult.completed);
 
-    emitCommandStepFinished(ctx, {
-      sequence: visitResult.sequence,
-      stepName: step.name,
-      visit: visitResult.visit,
-      startedAtMs: visitResult.startedAtMs,
+    ctx.lifecycle.finishCommandStep({
       status: "succeeded",
-      attempts: visitResult.attempts,
       transition: {
         action: "jump",
         target: visitResult.target,

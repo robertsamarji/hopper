@@ -5,7 +5,6 @@ import path from "node:path";
 
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
-import type { IssueSpinner, IssueSpinnerFactory } from "./issue-progress.ts";
 import {
   createRunExecutionSession,
   isPromptCancelledError,
@@ -15,6 +14,10 @@ import {
   runProjectPreflight,
   withTtySpinner,
 } from "./run-orchestration.ts";
+import type {
+  RunProgressSpinner,
+  RunProgressSpinnerFactory,
+} from "./run-progress-view.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
 
@@ -126,7 +129,9 @@ const makeIssueContext = (number: number): GitHubIssueContext => ({
 const createFakeSpinnerFactory = () => {
   const events: string[] = [];
 
-  const factory: IssueSpinnerFactory = (initialText?: string): IssueSpinner => {
+  const factory: RunProgressSpinnerFactory = (
+    initialText?: string
+  ): RunProgressSpinner => {
     events.push(`create:${initialText ?? ""}`);
 
     return {
@@ -696,5 +701,69 @@ describe("createRunExecutionSession", () => {
     } finally {
       backingStore.close();
     }
+  });
+
+  it("reports identical Run duration in the returned result, persisted Run Store row, and printed completion footer", async () => {
+    const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
+    using store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
+
+    const stdoutLines: string[] = [];
+    const controller = new AbortController();
+
+    // Advance by 1.5s on each clock tick so any duplicate timing measurement would diverge.
+    let tickMs = Date.parse("2026-12-27T10:00:00.000Z");
+
+    const now = (): Date => {
+      const current = new Date(tickMs);
+      tickMs += 1500;
+
+      return current;
+    };
+
+    using session = await createRunExecutionSession({
+      originRepo: { owner: "acme", repo: "hopper" },
+      projectRoot,
+      selectedPipelineName: "ci",
+      selectedPipeline: CI_PIPELINE,
+      promptSnapshot: new Map(),
+      auth: { kind: "gh-cli" },
+      trigger: "issue",
+      env: {},
+      stdout: (line) => {
+        stdoutLines.push(line);
+      },
+      stderr: () => {},
+      stdoutIsTTY: false,
+      now,
+      signal: controller.signal,
+      forceKillSignal: controller.signal,
+      runStore: store,
+      runCommandProcess: async () =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          signal: null,
+          stdout: "ok",
+          stderr: "",
+        }),
+    });
+
+    const outcome = await session.runIssue({
+      issueContext: makeIssueContext(7),
+    });
+
+    expect(outcome.runId).not.toBeNull();
+    const persisted = store.getRun(outcome.runId ?? "");
+
+    expect(persisted?.durationMs).toBe(outcome.durationMs);
+    expect(outcome.durationMs).toBeGreaterThan(0);
+
+    const durationLine = stdoutLines.find((line) =>
+      line.startsWith("Duration: ")
+    );
+
+    expect(durationLine).toBe(
+      `Duration: ${(outcome.durationMs / 1000).toFixed(1)}s`
+    );
   });
 });

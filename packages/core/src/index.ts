@@ -517,9 +517,7 @@ export type {
   CompletedStepResult,
   GitHubIssueContextFetcher,
   OutcomeHandlerBranch,
-  PipelineAgentQuestionTarget,
   PipelineCommandStepTransition,
-  PipelineEvent,
   PipelinePromptMainTurn,
   PipelinePromptSourceRef,
   PipelinePromptSummarizationResult,
@@ -536,6 +534,7 @@ export {
   createRunStore,
   generateFlowId,
   resolveRunStorePath,
+  RUN_CAPTURE_MAX_CHARS,
   RunAgentQuestionAnsweredSchema,
   RunAgentQuestionAnswerSchema,
   RunAgentQuestionItemSchema,
@@ -561,6 +560,8 @@ export {
   RunStepStatusSchema,
   RunStoreError,
   RunTriggerSchema,
+  truncateHead,
+  truncateTail,
 } from "./run-store.ts";
 
 export type {
@@ -603,16 +604,6 @@ export type {
 } from "./run-store.ts";
 
 export {
-  createRunIssueSnapshot,
-  createRunRecorder,
-  RUN_CAPTURE_MAX_CHARS,
-  truncateHead,
-  truncateTail,
-} from "./run-recorder.ts";
-
-export type { CreateRunRecorderOptions, RunRecorder } from "./run-recorder.ts";
-
-export {
   parseIssueCommandArgs,
   parseIssueTarget,
   verifyIssueTargetRepo,
@@ -623,21 +614,6 @@ export type {
   ParseIssueTargetResult,
   VerifyIssueTargetRepoResult,
 } from "./issue-target.ts";
-
-export {
-  createIssueProgressRenderer,
-  formatFailureExcerpt,
-} from "./issue-progress.ts";
-
-export type {
-  CreateIssueProgressRendererOptions,
-  IssueCompletionFooterMeta,
-  IssueProgressMode,
-  IssueProgressRenderer,
-  IssueSpinner,
-  IssueSpinnerFactory,
-  IssueStartHeader,
-} from "./issue-progress.ts";
 
 export { executeIssue } from "./issue.ts";
 

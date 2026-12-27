@@ -20,9 +20,10 @@ import type {
   SharedPipeline,
 } from "./hopper-config-schema.ts";
 import { runPipeline } from "./pipeline-runner.ts";
-import type { AgyAcpTurnRunner, PipelineEvent } from "./pipeline-runner.ts";
+import type { AgyAcpTurnRunner } from "./pipeline-runner.ts";
 import { createSecretRedactor } from "./redaction.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
+import { createLifecycleSpy } from "./testing/run-lifecycle-spy.ts";
 
 const TEST_REPO = { owner: "robertsamarji", repo: "hopper" };
 
@@ -2093,22 +2094,11 @@ describe("runPipeline (Run Context, Summarization & XML stdin)", () => {
   });
 });
 
-const createDeterministicClock = (startIso: string, stepMs = 100) => {
-  let currentMs = Date.parse(startIso);
-
-  return (): Date => {
-    const date = new Date(currentMs);
-    currentMs += stepMs;
-
-    return date;
-  };
-};
-
-describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Cancellation)", () => {
-  it("emits all 8 PipelineEvent variants in exact order across shared Outcome Handlers, retries, and prompt steps", async () => {
+describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Cancellation)", () => {
+  it("reports lifecycle transitions in exact order across shared Outcome Handlers, retries, and prompt steps", async () => {
     const secret = "pipeline_custom_secret_77777";
     const redactor = createSecretRedactor({ literals: [secret] });
-    const events: PipelineEvent[] = [];
+    const { observer, calls } = createLifecycleSpy();
     const preloadedContext = makeIssueContext(false);
     let fetchCalled = false;
 
@@ -2163,10 +2153,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       ]),
       issueContext: preloadedContext,
       redactor,
-      now: createDeterministicClock("2026-12-23T12:00:00.000Z", 50),
-      onEvent: (event) => {
-        events.push(event);
-      },
+      lifecycle: observer,
       fetchIssueContext: async () => {
         fetchCalled = true;
 
@@ -2203,63 +2190,57 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
     expect(fetchCalled).toBe(false);
     expect(result.ok).toBe(true);
 
-    expect(events.map((event) => event.type)).toEqual([
-      "step-started",
-      "command-attempt-started",
-      "command-attempt-finished",
-      "outcome-handler-started",
-      "shared-conversation-established",
-      "prompt-session-established",
-      "outcome-handler-finished",
-      "command-attempt-started",
-      "command-attempt-finished",
-      "outcome-handler-started",
-      "outcome-handler-finished",
-      "step-finished",
-      "step-started",
-      "prompt-session-established",
-      "step-finished",
+    expect(calls.map((call) => call.method)).toEqual([
+      "startCommandStep",
+      "startCommandAttempt",
+      "finishCommandAttempt",
+      "startOutcomeHandler",
+      "recordSharedConversation",
+      "recordPromptSession",
+      "finishOutcomeHandler",
+      "startCommandAttempt",
+      "finishCommandAttempt",
+      "startOutcomeHandler",
+      "finishOutcomeHandler",
+      "finishCommandStep",
+      "startPromptStep",
+      "recordPromptSession",
+      "finishPromptStep",
     ]);
 
-    // All events carry ISO-8601 UTC timestamps from injected clock
-    expect(events[0]?.at).toBe("2026-12-23T12:00:00.000Z");
+    // Redacted command in startCommandAttempt and startOutcomeHandler
+    const attempt1Start = calls.at(1);
+    const onSuccessStart = calls.at(9);
+    const reviewStart = calls.at(12);
 
-    // Redacted command in command-attempt-started and outcome-handler-started
-    const attempt1Start = events.at(1);
-    const onSuccessStart = events.at(9);
-    const reviewStart = events.at(12);
+    expect(attempt1Start?.method).toBe("startCommandAttempt");
 
-    expect(attempt1Start?.type).toBe("command-attempt-started");
-
-    if (attempt1Start?.type === "command-attempt-started") {
-      expect(attempt1Start.command).toBe('echo "run [REDACTED] #44"');
-      expect(attempt1Start.maxAttempts).toBe(2);
+    if (attempt1Start?.method === "startCommandAttempt") {
+      expect(attempt1Start.input.command).toBe('echo "run [REDACTED] #44"');
+      expect(attempt1Start.input.maxAttempts).toBe(2);
     }
 
-    expect(onSuccessStart?.type).toBe("outcome-handler-started");
+    expect(onSuccessStart?.method).toBe("startOutcomeHandler");
 
     if (
-      onSuccessStart?.type === "outcome-handler-started" &&
-      onSuccessStart.handlerAction === "command"
+      onSuccessStart?.method === "startOutcomeHandler" &&
+      onSuccessStart.input.handlerAction === "command"
     ) {
-      expect(onSuccessStart.command).toBe('echo "cleanup [REDACTED]"');
+      expect(onSuccessStart.input.command).toBe('echo "cleanup [REDACTED]"');
     }
 
-    expect(reviewStart?.type).toBe("step-started");
+    expect(reviewStart?.method).toBe("startPromptStep");
 
-    if (
-      reviewStart?.type === "step-started" &&
-      reviewStart.stepType === "prompt"
-    ) {
-      expect(reviewStart.promptSource).toEqual({
+    if (reviewStart?.method === "startPromptStep") {
+      expect(reviewStart.input.promptSource).toEqual({
         source: "file",
         path: ".hopper/prompts/review.md",
       });
     }
   });
 
-  it("preserves succeeded mainTurn on prompt-summarization-failed and emits prompt-summarization-started", async () => {
-    const events: PipelineEvent[] = [];
+  it("preserves succeeded mainTurn on prompt-summarization-failed and calls startPromptSummarization", async () => {
+    const { observer, calls } = createLifecycleSpy();
     const preloadedContext = makeIssueContext(false);
 
     const pipeline: IsolatedPipeline = {
@@ -2289,10 +2270,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
-      now: createDeterministicClock("2026-12-23T12:00:00.000Z"),
-      onEvent: (event) => {
-        events.push(event);
-      },
+      lifecycle: observer,
       runAgyAcpTurn: async (options) =>
         await succeedAcpTurn(options, {
           conversationId: "conv-main-1",
@@ -2325,40 +2303,37 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       throw new Error("Expected prompt-summarization-failed");
     }
 
-    expect(events.map((event) => event.type)).toEqual([
-      "step-started",
-      "prompt-session-established",
-      "prompt-summarization-started",
-      "step-finished",
+    expect(calls.map((call) => call.method)).toEqual([
+      "startPromptStep",
+      "recordPromptSession",
+      "startPromptSummarization",
+      "finishPromptStep",
     ]);
 
-    const sumStarted = events.at(2);
-    const stepFinished = events.at(3);
+    const sumStarted = calls.at(2);
+    const stepFinished = calls.at(3);
 
-    if (sumStarted?.type === "prompt-summarization-started") {
-      expect(sumStarted.mainTurn.conversationId).toBe("conv-main-1");
-      expect(sumStarted.mainTurn.response).toBe(
+    if (sumStarted?.method === "startPromptSummarization") {
+      expect(sumStarted.input.mainTurn.conversationId).toBe("conv-main-1");
+      expect(sumStarted.input.mainTurn.response).toBe(
         "Implemented feature completely."
       );
     }
 
-    if (
-      stepFinished?.type === "step-finished" &&
-      stepFinished.stepType === "prompt"
-    ) {
-      expect(stepFinished.status).toBe("failed");
-      expect(stepFinished.mainTurn?.response).toBe(
+    if (stepFinished?.method === "finishPromptStep") {
+      expect(stepFinished.input.status).toBe("failed");
+      expect(stepFinished.input.mainTurn?.response).toBe(
         "Implemented feature completely."
       );
-      expect(stepFinished.summarization?.status).toBe("failed");
+      expect(stepFinished.input.summarization?.status).toBe("failed");
     }
   });
 
-  it("emits step-finished AFTER jump-limit-exceeded and invalid-jump-target checks with status failed", async () => {
+  it("calls finishCommandStep AFTER jump-limit-exceeded and invalid-jump-target checks with status failed", async () => {
     const preloadedContext = makeIssueContext(false);
 
     // 1. jump-limit-exceeded
-    const jumpLimitEvents: PipelineEvent[] = [];
+    const jumpLimitSpy = createLifecycleSpy();
 
     const jumpLimitPipeline: IsolatedPipeline = {
       conversation: "isolated",
@@ -2383,9 +2358,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
-      onEvent: (event) => {
-        jumpLimitEvents.push(event);
-      },
+      lifecycle: jumpLimitSpy.observer,
       runCommandProcess: async () =>
         await Promise.resolve({
           status: "exited",
@@ -2406,32 +2379,28 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       }
     }
 
-    const finishedEvents = jumpLimitEvents.filter(
-      (event) => event.type === "step-finished"
+    const finishedCalls = jumpLimitSpy.calls.filter(
+      (call) => call.method === "finishCommandStep"
     );
 
-    expect(finishedEvents).toHaveLength(2);
+    expect(finishedCalls).toHaveLength(2);
 
-    const [visit1Finished, visit2Finished] = finishedEvents;
+    const [visit1Finished, visit2Finished] = finishedCalls;
 
-    if (
-      visit1Finished?.type === "step-finished" &&
-      visit1Finished.stepType === "command"
-    ) {
-      expect(visit1Finished.status).toBe("succeeded");
-      expect(visit1Finished.transition.action).toBe("jump");
+    if (visit1Finished?.method === "finishCommandStep") {
+      expect(visit1Finished.input.status).toBe("succeeded");
+      expect(visit1Finished.input.transition.action).toBe("jump");
     }
 
-    if (
-      visit2Finished?.type === "step-finished" &&
-      visit2Finished.stepType === "command"
-    ) {
-      expect(visit2Finished.status).toBe("failed");
-      expect(visit2Finished.transition.action).toBe("jump-limit-exceeded");
+    if (visit2Finished?.method === "finishCommandStep") {
+      expect(visit2Finished.input.status).toBe("failed");
+      expect(visit2Finished.input.transition.action).toBe(
+        "jump-limit-exceeded"
+      );
     }
 
     // 2. invalid-jump-target
-    const invalidTargetEvents: PipelineEvent[] = [];
+    const invalidTargetSpy = createLifecycleSpy();
 
     const invalidTargetPipeline: IsolatedPipeline = {
       conversation: "isolated",
@@ -2456,9 +2425,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       projectRoot: "/repo",
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
-      onEvent: (event) => {
-        invalidTargetEvents.push(event);
-      },
+      lifecycle: invalidTargetSpy.observer,
       runCommandProcess: async () =>
         await Promise.resolve({
           status: "exited",
@@ -2474,15 +2441,12 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       expect(invalidTargetResult.kind).toBe("invalid-jump-target");
     }
 
-    const lastEvent = invalidTargetEvents.at(-1);
-    expect(lastEvent?.type).toBe("step-finished");
+    const lastCall = invalidTargetSpy.calls.at(-1);
+    expect(lastCall?.method).toBe("finishCommandStep");
 
-    if (
-      lastEvent?.type === "step-finished" &&
-      lastEvent.stepType === "command"
-    ) {
-      expect(lastEvent.status).toBe("failed");
-      expect(lastEvent.transition.action).toBe("invalid-jump-target");
+    if (lastCall?.method === "finishCommandStep") {
+      expect(lastCall.input.status).toBe("failed");
+      expect(lastCall.input.transition.action).toBe("invalid-jump-target");
     }
   });
 
@@ -2491,8 +2455,13 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
 
     // 1. Abort before starting step 2 (between steps)
     const betweenStepsController = new AbortController();
-    const betweenStepsEvents: PipelineEvent[] = [];
     let step2Called = false;
+
+    const betweenStepsSpy = createLifecycleSpy((call) => {
+      if (call.method === "finishCommandStep") {
+        betweenStepsController.abort();
+      }
+    });
 
     const twoStepPipeline: IsolatedPipeline = {
       conversation: "isolated",
@@ -2527,13 +2496,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
       signal: betweenStepsController.signal,
-      onEvent: (event) => {
-        betweenStepsEvents.push(event);
-
-        if (event.type === "step-finished" && event.stepName === "Step1") {
-          betweenStepsController.abort();
-        }
-      },
+      lifecycle: betweenStepsSpy.observer,
       runCommandProcess: async (command) => {
         if (command === "echo 2") {
           step2Called = true;
@@ -2560,14 +2523,15 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
     }
 
     expect(
-      betweenStepsEvents.some(
-        (event) => event.type === "step-started" && event.stepName === "Step2"
+      betweenStepsSpy.calls.some(
+        (call) =>
+          call.method === "startCommandStep" && call.input.stepName === "Step2"
       )
     ).toBe(false);
 
     // 2. Abort after main turn succeeds, before summarization turn starts
     const beforeSumController = new AbortController();
-    const beforeSumEvents: PipelineEvent[] = [];
+    const beforeSumSpy = createLifecycleSpy();
     let agyCalls = 0;
 
     const sumPipeline: IsolatedPipeline = {
@@ -2598,9 +2562,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
       signal: beforeSumController.signal,
-      onEvent: (event) => {
-        beforeSumEvents.push(event);
-      },
+      lifecycle: beforeSumSpy.observer,
       onAgyStderr: () => {
         // Triggered on exit 0 after main turn completes, before summarization begins
         beforeSumController.abort();
@@ -2637,24 +2599,27 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
     }
 
     expect(
-      beforeSumEvents.some(
-        (event) => event.type === "prompt-summarization-started"
+      beforeSumSpy.calls.some(
+        (call) => call.method === "startPromptSummarization"
       )
     ).toBe(false);
-    const sumFinished = beforeSumEvents.at(-1);
-    expect(sumFinished?.type).toBe("step-finished");
+    const sumFinished = beforeSumSpy.calls.at(-1);
+    expect(sumFinished?.method).toBe("finishPromptStep");
 
-    if (
-      sumFinished?.type === "step-finished" &&
-      sumFinished.stepType === "prompt"
-    ) {
-      expect(sumFinished.status).toBe("interrupted");
-      expect(sumFinished.mainTurn?.response).toBe("Plan done");
+    if (sumFinished?.method === "finishPromptStep") {
+      expect(sumFinished.input.status).toBe("interrupted");
+      expect(sumFinished.input.mainTurn?.response).toBe("Plan done");
     }
 
     // 3. Abort before Outcome Handler
     const beforeHandlerController = new AbortController();
     let handlerCalled = false;
+
+    const beforeHandlerSpy = createLifecycleSpy((call) => {
+      if (call.method === "finishCommandAttempt") {
+        beforeHandlerController.abort();
+      }
+    });
 
     const retryPipeline: IsolatedPipeline = {
       conversation: "isolated",
@@ -2686,11 +2651,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
       signal: beforeHandlerController.signal,
-      onEvent: (event) => {
-        if (event.type === "command-attempt-finished") {
-          beforeHandlerController.abort();
-        }
-      },
+      lifecycle: beforeHandlerSpy.observer,
       runCommandProcess: async (command) => {
         if (command === "echo fix") {
           handlerCalled = true;
@@ -2718,6 +2679,12 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
     const beforeRetryController = new AbortController();
     let checkAttemptCount = 0;
 
+    const beforeRetrySpy = createLifecycleSpy((call) => {
+      if (call.method === "finishOutcomeHandler") {
+        beforeRetryController.abort();
+      }
+    });
+
     const retryInterrupted = await runPipeline({
       pipeline: retryPipeline,
       issueNumber: 44,
@@ -2727,11 +2694,7 @@ describe("runPipeline (PipelineEvent Observer, Preloaded Context, Redaction & Ca
       promptSnapshot: new Map(),
       issueContext: preloadedContext,
       signal: beforeRetryController.signal,
-      onEvent: (event) => {
-        if (event.type === "outcome-handler-finished") {
-          beforeRetryController.abort();
-        }
-      },
+      lifecycle: beforeRetrySpy.observer,
       runCommandProcess: async (command) => {
         if (command === "echo check") {
           checkAttemptCount += 1;

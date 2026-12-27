@@ -24,26 +24,19 @@ import {
   loadHopperConfig,
 } from "./hopper-config.ts";
 import type { HopperConfigLocation } from "./hopper-config.ts";
-import { createIssueProgressRenderer } from "./issue-progress.ts";
-import type {
-  IssueProgressMode,
-  IssueSpinnerFactory,
-} from "./issue-progress.ts";
 import type { PauseableTimerClock } from "./pauseable-timer.ts";
 import { runPipeline } from "./pipeline-runner.ts";
 import type {
   AgentQuestionPolicy,
   AgyAcpTurnRunner,
-  PipelineEvent,
   RunPipelineResult,
 } from "./pipeline-runner.ts";
 import { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
-import {
-  createRunRecorder,
-  formatRunStoreDegradationWarning,
-} from "./run-recorder.ts";
-import type { RunRecorder } from "./run-recorder.ts";
-import { createRunStore, RunStoreError } from "./run-store.ts";
+import { createRunLifecycleSession } from "./run-lifecycle.ts";
+import type {
+  RunProgressMode,
+  RunProgressSpinnerFactory,
+} from "./run-progress-view.ts";
 import type {
   CreateRunStoreOptions,
   RunStore,
@@ -84,7 +77,7 @@ export interface RunAgyReadinessCheckOptions {
   env: NodeJS.ProcessEnv;
   homeDir?: string;
   stdoutIsTTY: boolean;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   stderr: (line: string) => void;
   signal: AbortSignal;
   getTerminationSignal: () => TerminationSignal | null;
@@ -107,7 +100,7 @@ interface CreateRunExecutionSessionBaseOptions {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   stdoutIsTTY: boolean;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   now?: () => Date;
   signal: AbortSignal;
   forceKillSignal: AbortSignal;
@@ -129,7 +122,7 @@ export type CreateRunExecutionSessionOptions =
 
 export interface ExecuteIssueRunInput {
   issueContext: GitHubIssueContext;
-  progressMode?: IssueProgressMode;
+  progressMode?: RunProgressMode;
 }
 
 export interface ExecuteIssueRunResult {
@@ -149,8 +142,6 @@ export interface RunExecutionSession {
   readonly [Symbol.dispose]: () => void;
 }
 
-const defaultNow = (): Date => new Date();
-
 export const resolveInterruptedExitCode = (
   terminationSignal: TerminationSignal | null
 ): number =>
@@ -160,8 +151,8 @@ export const isPromptCancelledError = (error: Error): boolean =>
   error.name === "PromptCancelledError";
 
 export const normalizeSpinnerFactory = (
-  spinner?: IssueSpinnerFactory | PromptSpinnerFactory
-): IssueSpinnerFactory | undefined => {
+  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory
+): RunProgressSpinnerFactory | undefined => {
   if (spinner === undefined) {
     return undefined;
   }
@@ -171,7 +162,7 @@ export const normalizeSpinnerFactory = (
 
 export const withTtySpinner = async <T>(
   enabled: boolean,
-  spinnerFactory: IssueSpinnerFactory | undefined,
+  spinnerFactory: RunProgressSpinnerFactory | undefined,
   label: string,
   task: () => Promise<T>
 ): Promise<T> => {
@@ -303,7 +294,6 @@ export const runAgyReadinessCheck = async (
 export const createRunExecutionSession = async (
   options: CreateRunExecutionSessionOptions
 ): Promise<RunExecutionSession> => {
-  const now = options.now ?? defaultNow;
   const repoDisplayName = `${options.originRepo.owner}/${options.originRepo.repo}`;
 
   const triggerInput: RunTriggerInput =
@@ -321,91 +311,31 @@ export const createRunExecutionSession = async (
 
   const redactor = createSecretRedactor({ literals: secretLiterals });
 
-  let ownedStore: RunStore | null = null;
-  let activeStore: RunStore | null = null;
-  let degraded = false;
-  let persistedRunCount = 0;
-
-  if (options.runStore === undefined) {
-    const openStore = options.openRunStore ?? createRunStore;
-
-    try {
-      ownedStore = openStore({
-        env: options.env,
-        homeDir: options.homeDir,
-        now,
-      });
-      activeStore = ownedStore;
-    } catch (error) {
-      if (error instanceof RunStoreError) {
-        degraded = true;
-        options.stderr(
-          formatRunStoreDegradationWarning(options.trigger, error)
-        );
-      } else {
-        throw error;
-      }
-    }
-  } else {
-    activeStore = options.runStore;
-  }
+  const lifecycleSession = createRunLifecycleSession({
+    repo: repoDisplayName,
+    projectRoot: options.projectRoot,
+    pipelineName: options.selectedPipelineName,
+    conversation: options.selectedPipeline.conversation,
+    ...triggerInput,
+    env: options.env,
+    homeDir: options.homeDir,
+    stdout: options.stdout,
+    stderr: options.stderr,
+    stdoutIsTTY: options.stdoutIsTTY,
+    spinnerFactory: options.spinnerFactory,
+    redactor,
+    now: options.now,
+    runStore: options.runStore,
+    openRunStore: options.openRunStore,
+  });
 
   const runIssue = async (
     input: ExecuteIssueRunInput
   ): Promise<ExecuteIssueRunResult> => {
-    const startedAtMs = now().getTime();
-    let recorder: RunRecorder | null = null;
-
-    if (!degraded && activeStore !== null) {
-      recorder = createRunRecorder({
-        store: activeStore,
-        repo: repoDisplayName,
-        projectRoot: options.projectRoot,
-        pipelineName: options.selectedPipelineName,
-        conversation: options.selectedPipeline.conversation,
-        ...triggerInput,
-        issueContext: input.issueContext,
-        now,
-        onWarning: options.stderr,
-      });
-
-      if (recorder.isDegraded()) {
-        degraded = true;
-      } else if (recorder.runId !== null) {
-        persistedRunCount += 1;
-      }
-    }
-
-    const renderer = createIssueProgressRenderer({
-      stdout: options.stdout,
-      isTTY: options.stdoutIsTTY,
-      spinner: options.spinnerFactory,
-      redactor,
-      mode: input.progressMode,
+    using lifecycle = lifecycleSession.beginRun({
+      issueContext: input.issueContext,
+      progressMode: input.progressMode,
     });
-
-    renderer.printStartHeader({
-      issueNumber: input.issueContext.issue.number,
-      issueTitle: input.issueContext.issue.title,
-      issueUrl: input.issueContext.issue.url,
-      parentNumber: input.issueContext.parent?.number ?? null,
-      parentTitle: input.issueContext.parent?.title ?? null,
-      pipelineName: options.selectedPipelineName,
-      conversation: options.selectedPipeline.conversation,
-      runId: recorder?.runId ?? null,
-    });
-
-    const onEvent = (event: PipelineEvent): void => {
-      if (recorder !== null) {
-        recorder.onEvent(event);
-
-        if (recorder.isDegraded()) {
-          degraded = true;
-        }
-      }
-
-      renderer.onEvent(event);
-    };
 
     const pipelineResult = await runPipeline({
       pipeline: options.selectedPipeline,
@@ -431,48 +361,28 @@ export const createRunExecutionSession = async (
       onNonAskQuestionDeclined: (warning) => {
         options.stderr(warning);
       },
-      onEvent,
-      now,
+      lifecycle,
     });
 
-    if (recorder !== null) {
-      recorder.complete(pipelineResult);
-
-      if (recorder.isDegraded()) {
-        degraded = true;
-      }
-    }
-
-    const durationMs = Math.max(0, now().getTime() - startedAtMs);
-    const runId = recorder?.runId ?? null;
-
-    renderer.printCompletionFooter(pipelineResult, {
-      totalDurationMs: durationMs,
-      runId,
-      isDegraded: degraded,
-    });
+    const completion = lifecycle.complete(pipelineResult);
 
     return {
       pipelineResult,
-      durationMs,
-      runId,
-      isDegraded: degraded,
+      durationMs: completion.durationMs,
+      runId: completion.runId,
+      isDegraded: completion.isDegraded,
     };
   };
 
   const close = (): void => {
-    if (ownedStore !== null) {
-      ownedStore.close();
-      ownedStore = null;
-      activeStore = null;
-    }
+    lifecycleSession.close();
   };
 
   return {
     runIssue,
-    isRunStoreDegraded: () => degraded,
+    isRunStoreDegraded: lifecycleSession.isDegraded,
     get persistedRunCount(): number {
-      return persistedRunCount;
+      return lifecycleSession.persistedRunCount;
     },
     close,
     [Symbol.dispose]: close,
