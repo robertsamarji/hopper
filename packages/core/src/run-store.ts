@@ -103,6 +103,113 @@ export const RunAgyDeniedActionSchema = z.looseObject({
 
 export type RunAgyDeniedAction = z.infer<typeof RunAgyDeniedActionSchema>;
 
+export const RunAgentQuestionSelectionModeSchema = z.enum(["single", "multi"]);
+
+export type RunAgentQuestionSelectionMode = z.infer<
+  typeof RunAgentQuestionSelectionModeSchema
+>;
+
+export const RunAgentQuestionAnsweredSchema = z.strictObject({
+  status: z.literal("answered"),
+  selectedOptions: z.array(z.string()),
+  otherText: z.string().nullable(),
+});
+
+export const RunAgentQuestionSkippedSchema = z.strictObject({
+  status: z.literal("skipped"),
+});
+
+export const RunAgentQuestionUnansweredSchema = z.strictObject({
+  status: z.literal("unanswered"),
+});
+
+export const RunAgentQuestionAnswerSchema = z.discriminatedUnion("status", [
+  RunAgentQuestionAnsweredSchema,
+  RunAgentQuestionSkippedSchema,
+  RunAgentQuestionUnansweredSchema,
+]);
+
+export type RunAgentQuestionAnswer = z.infer<
+  typeof RunAgentQuestionAnswerSchema
+>;
+
+const RunAgentQuestionResolvedAnswerSchema = z.discriminatedUnion("status", [
+  RunAgentQuestionAnsweredSchema,
+  RunAgentQuestionSkippedSchema,
+]);
+
+const runAgentQuestionBaseFields = {
+  prompt: z.string(),
+  selectionMode: RunAgentQuestionSelectionModeSchema,
+  options: z.array(z.string()),
+  allowOther: z.boolean(),
+};
+
+export const RunAgentQuestionItemSchema = z.strictObject({
+  ...runAgentQuestionBaseFields,
+  answer: RunAgentQuestionAnswerSchema,
+});
+
+export type RunAgentQuestionItem = z.infer<typeof RunAgentQuestionItemSchema>;
+
+const RunAgentQuestionUnansweredItemSchema = z.strictObject({
+  ...runAgentQuestionBaseFields,
+  answer: RunAgentQuestionUnansweredSchema,
+});
+
+const RunAgentQuestionSkippedItemSchema = z.strictObject({
+  ...runAgentQuestionBaseFields,
+  answer: RunAgentQuestionSkippedSchema,
+});
+
+const RunAgentQuestionAnsweredOrSkippedItemSchema = z.strictObject({
+  ...runAgentQuestionBaseFields,
+  answer: RunAgentQuestionResolvedAnswerSchema,
+});
+
+const runAgentQuestionRoundBaseFields = {
+  round: z.number().int().positive(),
+  askedAt: z.string(),
+  precedingContext: CapturedTextSchema.nullable(),
+};
+
+export const RunAgentQuestionRoundSchema = z.discriminatedUnion("outcome", [
+  z.strictObject({
+    ...runAgentQuestionRoundBaseFields,
+    outcome: z.literal("waiting"),
+    questions: z.array(RunAgentQuestionUnansweredItemSchema),
+  }),
+  z.strictObject({
+    ...runAgentQuestionRoundBaseFields,
+    outcome: z.literal("answered"),
+    resolvedAt: z.string(),
+    waitMs: z.number().int().nonnegative(),
+    questions: z.array(RunAgentQuestionAnsweredOrSkippedItemSchema),
+  }),
+  z.strictObject({
+    ...runAgentQuestionRoundBaseFields,
+    outcome: z.literal("declined"),
+    resolvedAt: z.string(),
+    waitMs: z.number().int().nonnegative(),
+    questions: z.array(RunAgentQuestionSkippedItemSchema),
+  }),
+  z.strictObject({
+    ...runAgentQuestionRoundBaseFields,
+    outcome: z.literal("unattended-rejected"),
+    resolvedAt: z.string(),
+    questions: z.array(RunAgentQuestionUnansweredItemSchema),
+  }),
+  z.strictObject({
+    ...runAgentQuestionRoundBaseFields,
+    outcome: z.literal("interrupted"),
+    resolvedAt: z.string(),
+    waitMs: z.number().int().nonnegative(),
+    questions: z.array(RunAgentQuestionUnansweredItemSchema),
+  }),
+]);
+
+export type RunAgentQuestionRound = z.infer<typeof RunAgentQuestionRoundSchema>;
+
 export const RunPromptFailureSchema = z.strictObject({
   kind: z.enum([
     "spawn-error",
@@ -111,6 +218,8 @@ export const RunPromptFailureSchema = z.strictObject({
     "permission-denied",
     "empty-response",
     "interrupted",
+    "unattended-agent-question",
+    "timeout",
   ]),
   message: z.string(),
   exitCode: z.number().int().nullable(),
@@ -209,37 +318,52 @@ export type RunOutcomeHandlerNextAction = z.infer<
 
 const OutcomeHandlerBranchSchema = z.enum(["onSuccess", "onFail"]);
 
-export const RunOutcomeHandlerSchema = z.discriminatedUnion("handlerAction", [
-  z.strictObject({
-    handlerAction: z.literal("command"),
-    branch: OutcomeHandlerBranchSchema,
-    command: z.string(),
-    startedAt: z.string(),
-    finishedAt: z.string().nullable(),
-    durationMs: z.number().int().nonnegative().nullable(),
-    outcome: RunCommandOutcomeSchema,
-    nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
-  }),
-  z.strictObject({
-    handlerAction: z.literal("prompt"),
-    branch: OutcomeHandlerBranchSchema,
-    model: z.string(),
-    permissions: PromptPermissionsSchema,
-    promptSource: RunPromptSourceSchema,
-    startedAt: z.string(),
-    finishedAt: z.string().nullable(),
-    durationMs: z.number().int().nonnegative().nullable(),
-    status: RunStepStatusSchema,
-    includedPreamble: z.boolean().nullable(),
-    conversationId: z.string().nullable(),
-    response: CapturedTextSchema.nullable(),
-    stderr: CapturedTextSchema.nullable(),
-    durationSeconds: z.number().nullable(),
-    numTurns: z.number().int().nullable(),
-    failure: RunPromptFailureSchema.nullable(),
-    nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
-  }),
-]);
+export const RunOutcomeHandlerSchema = z
+  .discriminatedUnion("handlerAction", [
+    z.strictObject({
+      handlerAction: z.literal("command"),
+      branch: OutcomeHandlerBranchSchema,
+      command: z.string(),
+      startedAt: z.string(),
+      finishedAt: z.string().nullable(),
+      durationMs: z.number().int().nonnegative().nullable(),
+      outcome: RunCommandOutcomeSchema,
+      nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
+    }),
+    z.strictObject({
+      handlerAction: z.literal("prompt"),
+      branch: OutcomeHandlerBranchSchema,
+      model: z.string(),
+      permissions: PromptPermissionsSchema,
+      promptSource: RunPromptSourceSchema,
+      startedAt: z.string(),
+      finishedAt: z.string().nullable(),
+      durationMs: z.number().int().nonnegative().nullable(),
+      status: RunStepStatusSchema,
+      includedPreamble: z.boolean().nullable(),
+      conversationId: z.string().nullable(),
+      response: CapturedTextSchema.nullable(),
+      stderr: CapturedTextSchema.nullable(),
+      humanWaitMs: z.number().int().nonnegative(),
+      activeExecutionMs: z.number().int().nonnegative().nullable(),
+      agentQuestions: z.array(RunAgentQuestionRoundSchema),
+      failure: RunPromptFailureSchema.nullable(),
+      nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
+    }),
+  ])
+  .superRefine((handler, ctx) => {
+    if (
+      handler.handlerAction === "prompt" &&
+      (handler.status === "running") !== (handler.activeExecutionMs === null)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["activeExecutionMs"],
+        message:
+          "activeExecutionMs must be null if and only if status is 'running'.",
+      });
+    }
+  });
 
 export type RunOutcomeHandler = z.infer<typeof RunOutcomeHandlerSchema>;
 
@@ -309,8 +433,9 @@ export const RunStepDetailSchema = z.discriminatedUnion("stepType", [
     conversationId: z.string().nullable(),
     response: CapturedTextSchema.nullable(),
     stderr: CapturedTextSchema.nullable(),
-    durationSeconds: z.number().nullable(),
-    numTurns: z.number().int().nullable(),
+    humanWaitMs: z.number().int().nonnegative(),
+    activeExecutionMs: z.number().int().nonnegative().nullable(),
+    agentQuestions: z.array(RunAgentQuestionRoundSchema),
     failure: RunPromptFailureSchema.nullable(),
     summarization: RunPromptSummarizationSchema.nullable(),
   }),
@@ -361,6 +486,7 @@ export interface RunHeader {
   startedAt: string;
   finishedAt: string | null;
   durationMs: number | null;
+  humanWaitMs: number;
   failure: RunFailure | null;
 }
 
@@ -390,11 +516,13 @@ export type CompleteRunInput =
       status: "succeeded" | "interrupted";
       finishedAt: string;
       durationMs: number;
+      humanWaitMs?: number;
     }
   | {
       status: "failed";
       finishedAt: string;
       durationMs: number;
+      humanWaitMs?: number;
       failure: RunFailure;
     };
 
@@ -451,6 +579,7 @@ export interface RunStore {
   readonly dbPath: string;
   createRun: (input: CreateRunInput) => RunHeader;
   setSharedConversationId: (runId: string, conversationId: string) => void;
+  setHumanWaitMs: (runId: string, humanWaitMs: number) => void;
   upsertRunStep: (runId: string, step: UpsertRunStepInput) => void;
   completeRun: (runId: string, input: CompleteRunInput) => void;
   listRuns: (filter?: ListRunsFilter) => RunHeader[];
@@ -481,6 +610,7 @@ interface RunRow {
   started_at: string;
   finished_at: string | null;
   duration_ms: number | null;
+  human_wait_ms: number;
   failure_json: string | null;
 }
 
@@ -641,6 +771,7 @@ const applyMigrationV1 = (db: Database): void => {
       started_at TEXT NOT NULL,
       finished_at TEXT,
       duration_ms INTEGER,
+      human_wait_ms INTEGER NOT NULL DEFAULT 0 CHECK (human_wait_ms >= 0),
       failure_json TEXT
     )
   `);
@@ -772,6 +903,7 @@ const mapRunRow = (dbPath: string, row: RunRow): RunHeader => {
     startedAt: row.started_at,
     finishedAt: row.finished_at,
     durationMs: row.duration_ms,
+    humanWaitMs: row.human_wait_ms,
     failure,
   };
 };
@@ -799,6 +931,17 @@ const mapRunStepRow = (dbPath: string, row: RunStepRow): RunStep => {
       dbPath,
       "invalid-record",
       `Run Store at ${dbPath} has mismatched step_type for run ${row.run_id} step #${row.sequence}.`
+    );
+  }
+
+  if (
+    detail.stepType === "prompt" &&
+    (status.data === "running") !== (detail.activeExecutionMs === null)
+  ) {
+    throw new RunStoreError(
+      dbPath,
+      "invalid-record",
+      `Run Store at ${dbPath} has invalid activeExecutionMs for run ${row.run_id} step #${row.sequence} with status ${status.data}.`
     );
   }
 
@@ -977,6 +1120,7 @@ export const createRunStore = (
         string,
         string | null,
         number | null,
+        number,
         string | null,
       ]
     >(`
@@ -1000,8 +1144,9 @@ export const createRunStore = (
         started_at,
         finished_at,
         duration_ms,
+        human_wait_ms,
         failure_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (
@@ -1032,6 +1177,7 @@ export const createRunStore = (
           startedAt,
           null,
           null,
+          0,
           null
         );
 
@@ -1057,6 +1203,7 @@ export const createRunStore = (
           startedAt,
           finishedAt: null,
           durationMs: null,
+          humanWaitMs: 0,
           failure: null,
         };
       } catch (error) {
@@ -1101,6 +1248,31 @@ export const createRunStore = (
       throw wrapSqliteError(
         dbPath,
         "setSharedConversationId",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const setHumanWaitMs = (runId: string, humanWaitMs: number): void => {
+    const db = getDbForWrite();
+
+    try {
+      const result = db.run("UPDATE runs SET human_wait_ms = ? WHERE id = ?", [
+        humanWaitMs,
+        runId,
+      ]);
+
+      if (result.changes === 0) {
+        throw new RunStoreError(
+          dbPath,
+          "run-not-found",
+          `Run ${runId} was not found in Run Store at ${dbPath}.`
+        );
+      }
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "setHumanWaitMs",
         error instanceof Error ? error : new Error(String(error))
       );
     }
@@ -1172,14 +1344,37 @@ export const createRunStore = (
       input.status === "failed" ? JSON.stringify(input.failure) : null;
 
     try {
-      const result = db.run(
-        `
-        UPDATE runs
-        SET status = ?, finished_at = ?, duration_ms = ?, failure_json = ?
-        WHERE id = ?
-        `,
-        [input.status, input.finishedAt, input.durationMs, failureJson, runId]
-      );
+      const result =
+        input.humanWaitMs === undefined
+          ? db.run(
+              `
+              UPDATE runs
+              SET status = ?, finished_at = ?, duration_ms = ?, failure_json = ?
+              WHERE id = ?
+              `,
+              [
+                input.status,
+                input.finishedAt,
+                input.durationMs,
+                failureJson,
+                runId,
+              ]
+            )
+          : db.run(
+              `
+              UPDATE runs
+              SET status = ?, finished_at = ?, duration_ms = ?, human_wait_ms = ?, failure_json = ?
+              WHERE id = ?
+              `,
+              [
+                input.status,
+                input.finishedAt,
+                input.durationMs,
+                input.humanWaitMs,
+                failureJson,
+                runId,
+              ]
+            );
 
       if (result.changes === 0) {
         throw new RunStoreError(
@@ -1417,6 +1612,7 @@ export const createRunStore = (
     },
     createRun,
     setSharedConversationId,
+    setHumanWaitMs,
     upsertRunStep,
     completeRun,
     listRuns,

@@ -1,6 +1,10 @@
-import { formatDeniedActionsSummary } from "@hopper/core";
+import {
+  formatAgentQuestionRoundsLines,
+  formatDeniedActionsSummary,
+} from "@hopper/core";
 import type {
   CapturedText,
+  RunAgentQuestionRound,
   RunCommandAttempt,
   RunCommandOutcome,
   RunCommandStepDetail,
@@ -16,6 +20,7 @@ import type {
 
 import {
   formatRunDuration,
+  formatRunDurationWithWait,
   PALETTE,
   statusColor,
   statusGlyph,
@@ -287,12 +292,105 @@ const formatPromptFailureBody = (failure: RunPromptFailure): string => {
   return lines.join("\n");
 };
 
+const formatAgentQuestionsBody = (
+  rounds: readonly RunAgentQuestionRound[]
+): string =>
+  formatAgentQuestionRoundsLines(rounds, {
+    formatDuration: formatRunDuration,
+  }).join("\n");
+
+const resolveAgentQuestionsColor = (
+  rounds: readonly RunAgentQuestionRound[]
+): string => {
+  if (rounds.some((round) => round.outcome === "unattended-rejected")) {
+    return PALETTE.failed;
+  }
+
+  if (
+    rounds.some(
+      (round) => round.outcome === "interrupted" || round.outcome === "waiting"
+    )
+  ) {
+    return PALETTE.warning;
+  }
+
+  return PALETTE.accent;
+};
+
+const shouldAutoExpandAgentQuestions = (
+  status: RunStep["status"],
+  failure: RunPromptFailure | null,
+  rounds: readonly RunAgentQuestionRound[]
+): boolean => {
+  if (rounds.length === 0) {
+    return false;
+  }
+
+  if (failure?.kind === "unattended-agent-question") {
+    return true;
+  }
+
+  return (
+    status === "interrupted" &&
+    rounds.some(
+      (round) => round.outcome === "waiting" || round.outcome === "interrupted"
+    )
+  );
+};
+
+const pushAgentQuestionsRow = (
+  rows: AccordionRow[],
+  expanded: ReadonlySet<string>,
+  parentId: string,
+  depth: number,
+  rounds: readonly RunAgentQuestionRound[]
+): void => {
+  if (rounds.length === 0) {
+    return;
+  }
+
+  const questionsId = `${parentId}:questions`;
+  const isOpen = expanded.has(questionsId);
+
+  let questionCount = 0;
+
+  for (const round of rounds) {
+    questionCount += round.questions.length;
+  }
+
+  const roundWord = rounds.length === 1 ? "round" : "rounds";
+  const questionWord = questionCount === 1 ? "question" : "questions";
+
+  rows.push({
+    id: questionsId,
+    parentId,
+    depth,
+    collapsible: true,
+    expanded: isOpen,
+    label: `Agent Questions (${rounds.length} ${roundWord}, ${questionCount} ${questionWord})`,
+    color: resolveAgentQuestionsColor(rounds),
+    bodyText: isOpen ? formatAgentQuestionsBody(rounds) : undefined,
+    bodyColor: PALETTE.text,
+  });
+};
+
 const expandDefaultPromptStep = (
   expanded: Set<string>,
   id: string,
+  step: RunStep,
   detail: RunPromptStepDetail
 ): void => {
   const sum = detail.summarization;
+
+  if (
+    shouldAutoExpandAgentQuestions(
+      step.status,
+      detail.failure,
+      detail.agentQuestions
+    )
+  ) {
+    expanded.add(`${id}:questions`);
+  }
 
   if (
     sum !== null &&
@@ -346,6 +444,16 @@ const expandDefaultOutcomeHandler = (
     return;
   }
 
+  if (
+    shouldAutoExpandAgentQuestions(
+      handler.status,
+      handler.failure,
+      handler.agentQuestions
+    )
+  ) {
+    expanded.add(`${handlerId}:questions`);
+  }
+
   if (handler.failure !== null) {
     expanded.add(`${handlerId}:failure`);
   } else if (handler.response !== null) {
@@ -365,7 +473,13 @@ const expandDefaultCommandStep = (
   let expandedAnyAttempt = false;
 
   for (const attempt of detail.attempts) {
-    if (attempt.outcome.status !== "succeeded") {
+    const handlerNeedsAttention =
+      attempt.outcomeHandler !== null &&
+      (attempt.outcomeHandler.handlerAction === "command"
+        ? attempt.outcomeHandler.outcome.status !== "succeeded"
+        : attempt.outcomeHandler.status !== "succeeded");
+
+    if (attempt.outcome.status !== "succeeded" || handlerNeedsAttention) {
       expandedAnyAttempt = true;
       const attId = attemptNodeId(step, attempt.attempt);
       expanded.add(attId);
@@ -407,7 +521,7 @@ export const buildDefaultExpandedNodes = (run: RunWithSteps): Set<string> => {
     expanded.add(id);
 
     if (step.detail.stepType === "prompt") {
-      expandDefaultPromptStep(expanded, id, step.detail);
+      expandDefaultPromptStep(expanded, id, step, step.detail);
     } else {
       expandDefaultCommandStep(expanded, step, step.detail);
     }
@@ -424,6 +538,7 @@ export const buildAllExpandedNodes = (run: RunWithSteps): Set<string> => {
     all.add(id);
 
     if (step.detail.stepType === "prompt") {
+      all.add(`${id}:questions`);
       all.add(`${id}:summary`);
       all.add(`${id}:summarization`);
       all.add(`${id}:response`);
@@ -439,6 +554,7 @@ export const buildAllExpandedNodes = (run: RunWithSteps): Set<string> => {
         if (attempt.outcomeHandler !== null) {
           const handlerId = `${attId}:handler`;
           all.add(handlerId);
+          all.add(`${handlerId}:questions`);
           all.add(`${handlerId}:stdout`);
           all.add(`${handlerId}:stderr`);
           all.add(`${handlerId}:response`);
@@ -619,7 +735,10 @@ const pushOutcomeHandlerRows = (
     return;
   }
 
-  const duration = formatRunDuration(handler.durationMs);
+  const durationWithWait = formatRunDurationWithWait(
+    handler.durationMs,
+    handler.humanWaitMs
+  );
 
   rows.push({
     id: handlerId,
@@ -628,7 +747,7 @@ const pushOutcomeHandlerRows = (
     collapsible: true,
     expanded: isOpen,
     label: `${handler.branch} [prompt]: ${handler.model}${nextSuffix}`,
-    meta: `${statusGlyph(handler.status)} ${duration}`,
+    meta: `${statusGlyph(handler.status)} ${durationWithWait}`,
     color: statusColor(handler.status),
   });
 
@@ -645,8 +764,11 @@ const pushOutcomeHandlerRows = (
     metaParts.push(`conv=${handler.conversationId}`);
   }
 
-  if (handler.numTurns !== null) {
-    metaParts.push(`turns=${handler.numTurns}`);
+  if (handler.humanWaitMs > 0) {
+    metaParts.push(
+      `active=${formatRunDuration(handler.activeExecutionMs)}`,
+      `wait=${formatRunDuration(handler.humanWaitMs)}`
+    );
   }
 
   rows.push({
@@ -658,6 +780,8 @@ const pushOutcomeHandlerRows = (
     label: `meta: ${metaParts.join(" · ")}`,
     color: PALETTE.textMuted,
   });
+
+  pushAgentQuestionsRow(rows, expanded, handlerId, 3, handler.agentQuestions);
 
   if (handler.response !== null) {
     pushCapturedTextRow(rows, expanded, {
@@ -722,12 +846,11 @@ const pushPromptMetadataRow = (
     metaParts.push(`preamble=${detail.includedPreamble ? "yes" : "no"}`);
   }
 
-  if (detail.numTurns !== null) {
-    metaParts.push(`turns=${detail.numTurns}`);
-  }
-
-  if (detail.durationSeconds !== null) {
-    metaParts.push(`agent=${detail.durationSeconds}s`);
+  if (detail.humanWaitMs > 0) {
+    metaParts.push(
+      `active=${formatRunDuration(detail.activeExecutionMs)}`,
+      `wait=${formatRunDuration(detail.humanWaitMs)}`
+    );
   }
 
   rows.push({
@@ -853,6 +976,7 @@ const pushPromptStepChildren = (
   const parentId = stepNodeId(step);
 
   pushPromptMetadataRow(rows, parentId, detail);
+  pushAgentQuestionsRow(rows, expanded, parentId, 1, detail.agentQuestions);
   pushPromptSummarizationRow(rows, expanded, parentId, detail);
   pushPromptResponseRow(rows, expanded, parentId, step, detail);
 
@@ -972,12 +1096,19 @@ export const buildAccordionRows = (
     const visitSuffix =
       step.visit > 1 ? ` (visit #${step.visit} via jump)` : "";
 
-    const duration = formatRunDuration(step.durationMs);
+    let meta: string;
 
-    const meta =
-      step.detail.stepType === "prompt"
-        ? `${statusGlyph(step.status)} prompt · ${step.detail.model} · ${duration}`
-        : `${statusGlyph(step.status)} command · ${step.detail.attempts.length} attempt${step.detail.attempts.length === 1 ? "" : "s"} · ${duration}`;
+    if (step.detail.stepType === "prompt") {
+      const durationWithWait = formatRunDurationWithWait(
+        step.durationMs,
+        step.detail.humanWaitMs
+      );
+
+      meta = `${statusGlyph(step.status)} prompt · ${step.detail.model} · ${durationWithWait}`;
+    } else {
+      const duration = formatRunDuration(step.durationMs);
+      meta = `${statusGlyph(step.status)} command · ${step.detail.attempts.length} attempt${step.detail.attempts.length === 1 ? "" : "s"} · ${duration}`;
+    }
 
     rows.push({
       id,

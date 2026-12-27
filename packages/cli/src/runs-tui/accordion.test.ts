@@ -13,6 +13,7 @@ import {
   hopDetailNodeCursor,
   moveDetailLineCursor,
 } from "./accordion.ts";
+import { PALETTE } from "./layout.ts";
 
 const makeText = (
   text: string,
@@ -49,6 +50,7 @@ const makeRun = (
   startedAt: "2026-12-23T10:15:00.000Z",
   finishedAt: status === "running" ? null : "2026-12-23T10:16:30.000Z",
   durationMs: status === "running" ? null : 90_000,
+  humanWaitMs: 0,
   failure:
     status === "failed"
       ? {
@@ -81,8 +83,9 @@ describe("buildDefaultExpandedNodes", () => {
           conversationId: "conv-1",
           response: makeText("Plan done"),
           stderr: makeText("minor warning"),
-          durationSeconds: 20,
-          numTurns: 2,
+          humanWaitMs: 0,
+          activeExecutionMs: 20_000,
+          agentQuestions: [],
           failure: null,
           summarization: null,
         },
@@ -273,8 +276,9 @@ describe("buildDefaultExpandedNodes", () => {
           conversationId: "conv-1",
           response: makeText("Implemented feature cleanly."),
           stderr: makeText(""),
-          durationSeconds: 25,
-          numTurns: 4,
+          humanWaitMs: 0,
+          activeExecutionMs: 30_000,
+          agentQuestions: [],
           failure: null,
           summarization: {
             status: "failed",
@@ -334,8 +338,9 @@ describe("buildAccordionRows", () => {
           conversationId: "conv-2",
           response: makeText("Full response", true, 500),
           stderr: makeText("stderr warning", true, 120),
-          durationSeconds: 18,
-          numTurns: 3,
+          humanWaitMs: 0,
+          activeExecutionMs: 30_000,
+          agentQuestions: [],
           failure: {
             kind: "agy-error",
             message: "Turn failed",
@@ -645,8 +650,9 @@ describe("detail display lines and scroll-through navigation", () => {
           conversationId: null,
           response: null,
           stderr: null,
-          durationSeconds: null,
-          numTurns: null,
+          humanWaitMs: 0,
+          activeExecutionMs: 10_000,
+          agentQuestions: [],
           failure: {
             kind: "permission-denied",
             message: "Denied command",
@@ -682,8 +688,9 @@ describe("detail display lines and scroll-through navigation", () => {
           conversationId: "conv-2",
           response: makeText("Main turn preserved"),
           stderr: null,
-          durationSeconds: 8,
-          numTurns: 2,
+          humanWaitMs: 0,
+          activeExecutionMs: 10_000,
+          agentQuestions: [],
           failure: null,
           summarization: {
             status: "failed",
@@ -747,8 +754,9 @@ describe("detail display lines and scroll-through navigation", () => {
                 durationMs: 5000,
                 response: null,
                 stderr: null,
-                durationSeconds: null,
-                numTurns: null,
+                humanWaitMs: 0,
+                activeExecutionMs: 5000,
+                agentQuestions: [],
                 failure: {
                   kind: "permission-denied",
                   message: "Handler denied",
@@ -797,5 +805,496 @@ describe("detail display lines and scroll-through navigation", () => {
     expect(handlerFailureRow?.bodyText).toContain(
       "details: exit=0 | status=SUCCESS | denied=write_file (WriteFile)"
     );
+  });
+});
+
+describe("Agent Questions and wait/active duration accordion rendering", () => {
+  test("renders prompt badge wait breakdown, ACP meta active/wait (without turns/agent), Depth 1 and Depth 3 :questions nodes, expand-all registration, and severity tinting", () => {
+    const run = makeRun([
+      {
+        sequence: 1,
+        stepName: "implement",
+        stepType: "prompt",
+        visit: 1,
+        status: "succeeded",
+        startedAt: "2026-12-23T10:15:00.000Z",
+        finishedAt: "2026-12-23T10:15:53.000Z",
+        durationMs: 53_000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "accept-edits",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: "conv-1",
+          response: makeText("Done"),
+          stderr: null,
+          humanWaitMs: 45_000,
+          activeExecutionMs: 8000,
+          agentQuestions: [
+            {
+              round: 1,
+              askedAt: "2026-12-23T10:15:05.000Z",
+              resolvedAt: "2026-12-23T10:15:50.000Z",
+              waitMs: 45_000,
+              precedingContext: makeText("Considering options..."),
+              outcome: "answered",
+              questions: [
+                {
+                  prompt: "Which strategy?",
+                  selectionMode: "single",
+                  options: ["A", "B"],
+                  allowOther: true,
+                  answer: {
+                    status: "answered",
+                    selectedOptions: ["B"],
+                    otherText: null,
+                  },
+                },
+              ],
+            },
+          ],
+          failure: null,
+          summarization: null,
+        },
+      },
+      {
+        sequence: 2,
+        stepName: "test",
+        stepType: "command",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:53.000Z",
+        finishedAt: "2026-12-23T10:16:15.000Z",
+        durationMs: 22_000,
+        detail: {
+          stepType: "command",
+          maxRetries: 0,
+          attempts: [
+            {
+              attempt: 1,
+              maxAttempts: 1,
+              command: "bun test",
+              startedAt: "2026-12-23T10:15:53.000Z",
+              finishedAt: "2026-12-23T10:15:55.000Z",
+              durationMs: 2000,
+              outcome: {
+                status: "failed",
+                exitCode: 1,
+                signal: null,
+                stdout: makeText(""),
+                stderr: makeText("failed"),
+              },
+              outcomeHandler: {
+                handlerAction: "prompt",
+                branch: "onFail",
+                model: "claude-sonnet-4",
+                permissions: "accept-edits",
+                promptSource: { source: "inline" },
+                includedPreamble: false,
+                conversationId: "conv-2",
+                status: "failed",
+                startedAt: "2026-12-23T10:15:55.000Z",
+                finishedAt: "2026-12-23T10:16:15.000Z",
+                durationMs: 20_000,
+                response: null,
+                stderr: null,
+                humanWaitMs: 12_000,
+                activeExecutionMs: 8000,
+                agentQuestions: [
+                  {
+                    round: 1,
+                    askedAt: "2026-12-23T10:16:00.000Z",
+                    resolvedAt: "2026-12-23T10:16:12.000Z",
+                    waitMs: 12_000,
+                    precedingContext: null,
+                    outcome: "interrupted",
+                    questions: [
+                      {
+                        prompt: "Should I update snapshots?",
+                        selectionMode: "single",
+                        options: ["Yes", "No"],
+                        allowOther: false,
+                        answer: { status: "unanswered" },
+                      },
+                    ],
+                  },
+                ],
+                failure: {
+                  kind: "interrupted",
+                  message: "Interrupted while waiting",
+                  exitCode: null,
+                  status: null,
+                  finishedReason: "cancelled",
+                  agyError: null,
+                  deniedActions: [],
+                  stdout: makeText(""),
+                  stderr: makeText(""),
+                },
+                nextAction: null,
+              },
+            },
+          ],
+          transition: {
+            action: "outcome-handler-failed",
+            branch: "onFail",
+            handlerAction: "prompt",
+          },
+        },
+      },
+    ]);
+
+    const allExpanded = buildAllExpandedNodes(run);
+    expect(allExpanded.has("step:1:questions")).toBe(true);
+    expect(allExpanded.has("step:2:att:1:handler:questions")).toBe(true);
+
+    const rows = buildAccordionRows(run, allExpanded);
+
+    // Step 1 badge and meta
+    const step1 = rows.find((r) => r.id === "step:1");
+    expect(step1?.meta).toBe("✓ prompt · claude-sonnet-4 · 53s (45s wait)");
+
+    const step1Meta = rows.find((r) => r.id === "step:1:meta");
+    expect(step1Meta?.label).toContain("active=8s · wait=45s");
+    expect(step1Meta?.label).not.toContain("turns=");
+    expect(step1Meta?.label).not.toContain("agent=");
+
+    // Step 1 Depth 1 :questions node (accent tint for answered)
+    const step1Questions = rows.find((r) => r.id === "step:1:questions");
+    expect(step1Questions?.depth).toBe(1);
+    expect(step1Questions?.color).toBe(PALETTE.accent);
+    expect(step1Questions?.bodyText).toContain("Round 1 (answered, 45s wait):");
+    expect(step1Questions?.bodyText).toContain("Context:");
+    expect(step1Questions?.bodyText).toContain("Considering options...");
+    expect(step1Questions?.bodyText).toContain(
+      "Q1 (single-select): Which strategy?"
+    );
+    expect(step1Questions?.bodyText).toContain("Answer: B");
+
+    // Step 2 prompt outcome handler badge, meta, and Depth 3 :questions node (warning tint for interrupted)
+    const handlerRow = rows.find((r) => r.id === "step:2:att:1:handler");
+    expect(handlerRow?.meta).toBe("✗ 20s (12s wait)");
+
+    const handlerMeta = rows.find((r) => r.id === "step:2:att:1:handler:meta");
+    expect(handlerMeta?.label).toContain("active=8s · wait=12s");
+    expect(handlerMeta?.label).not.toContain("turns=");
+
+    const handlerQuestions = rows.find(
+      (r) => r.id === "step:2:att:1:handler:questions"
+    );
+
+    expect(handlerQuestions?.depth).toBe(3);
+    expect(handlerQuestions?.color).toBe(PALETTE.warning);
+    expect(handlerQuestions?.bodyText).toContain(
+      "Round 1 (interrupted, 12s wait):"
+    );
+    expect(handlerQuestions?.bodyText).toContain("Answer: (unanswered)");
+  });
+
+  test("auto-expands :questions on unattended-agent-question failure and interrupted waiting/interrupted rounds across prompt Steps and prompt Outcome Handlers", () => {
+    const run = makeRun([
+      {
+        sequence: 1,
+        stepName: "unattended-step",
+        stepType: "prompt",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:00.000Z",
+        finishedAt: "2026-12-23T10:15:05.000Z",
+        durationMs: 5000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "accept-edits",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: "conv-1",
+          response: null,
+          stderr: null,
+          humanWaitMs: 0,
+          activeExecutionMs: 5000,
+          agentQuestions: [
+            {
+              round: 1,
+              askedAt: "2026-12-23T10:15:04.000Z",
+              resolvedAt: "2026-12-23T10:15:04.050Z",
+              precedingContext: null,
+              outcome: "unattended-rejected",
+              questions: [
+                {
+                  prompt: "Confirm destructive change?",
+                  selectionMode: "single",
+                  options: ["Yes", "No"],
+                  allowOther: false,
+                  answer: { status: "unanswered" },
+                },
+              ],
+            },
+          ],
+          failure: {
+            kind: "unattended-agent-question",
+            message: "Unattended agent question",
+            exitCode: 1,
+            status: null,
+            finishedReason: "cancelled",
+            agyError: null,
+            deniedActions: [],
+            stdout: makeText(""),
+            stderr: makeText(""),
+          },
+          summarization: null,
+        },
+      },
+      {
+        sequence: 2,
+        stepName: "interrupted-step",
+        stepType: "prompt",
+        visit: 1,
+        status: "interrupted",
+        startedAt: "2026-12-23T10:15:05.000Z",
+        finishedAt: "2026-12-23T10:15:15.000Z",
+        durationMs: 10_000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "accept-edits",
+          promptSource: { source: "inline" },
+          includedPreamble: false,
+          conversationId: "conv-2",
+          response: null,
+          stderr: null,
+          humanWaitMs: 4000,
+          activeExecutionMs: 6000,
+          agentQuestions: [
+            {
+              round: 1,
+              askedAt: "2026-12-23T10:15:11.000Z",
+              precedingContext: null,
+              outcome: "waiting",
+              questions: [
+                {
+                  prompt: "Pick target branch?",
+                  selectionMode: "single",
+                  options: ["main", "develop"],
+                  allowOther: false,
+                  answer: { status: "unanswered" },
+                },
+              ],
+            },
+          ],
+          failure: null,
+          summarization: null,
+        },
+      },
+      {
+        sequence: 3,
+        stepName: "test",
+        stepType: "command",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:15.000Z",
+        finishedAt: "2026-12-23T10:15:25.000Z",
+        durationMs: 10_000,
+        detail: {
+          stepType: "command",
+          maxRetries: 0,
+          attempts: [
+            {
+              attempt: 1,
+              maxAttempts: 1,
+              command: "bun test",
+              startedAt: "2026-12-23T10:15:15.000Z",
+              finishedAt: "2026-12-23T10:15:20.000Z",
+              durationMs: 5000,
+              outcome: {
+                status: "failed",
+                exitCode: 1,
+                signal: null,
+                stdout: makeText(""),
+                stderr: makeText("boom"),
+              },
+              outcomeHandler: {
+                handlerAction: "prompt",
+                branch: "onFail",
+                model: "claude-sonnet-4",
+                permissions: "accept-edits",
+                promptSource: { source: "inline" },
+                includedPreamble: false,
+                conversationId: "conv-3",
+                status: "failed",
+                startedAt: "2026-12-23T10:15:20.000Z",
+                finishedAt: "2026-12-23T10:15:25.000Z",
+                durationMs: 5000,
+                response: null,
+                stderr: null,
+                humanWaitMs: 0,
+                activeExecutionMs: 5000,
+                agentQuestions: [
+                  {
+                    round: 1,
+                    askedAt: "2026-12-23T10:15:24.000Z",
+                    resolvedAt: "2026-12-23T10:15:24.050Z",
+                    precedingContext: null,
+                    outcome: "unattended-rejected",
+                    questions: [
+                      {
+                        prompt: "Reset fixtures?",
+                        selectionMode: "single",
+                        options: ["Yes", "No"],
+                        allowOther: false,
+                        answer: { status: "unanswered" },
+                      },
+                    ],
+                  },
+                ],
+                failure: {
+                  kind: "unattended-agent-question",
+                  message: "Unattended handler question",
+                  exitCode: 1,
+                  status: null,
+                  finishedReason: "cancelled",
+                  agyError: null,
+                  deniedActions: [],
+                  stdout: makeText(""),
+                  stderr: makeText(""),
+                },
+                nextAction: null,
+              },
+            },
+          ],
+          transition: {
+            action: "outcome-handler-failed",
+            branch: "onFail",
+            handlerAction: "prompt",
+          },
+        },
+      },
+    ]);
+
+    const expanded = buildDefaultExpandedNodes(run);
+
+    expect(expanded.has("step:1:questions")).toBe(true);
+    expect(expanded.has("step:1:failure")).toBe(true);
+    expect(expanded.has("step:2:questions")).toBe(true);
+    expect(expanded.has("step:3:att:1:handler:questions")).toBe(true);
+    expect(expanded.has("step:3:att:1:handler:failure")).toBe(true);
+
+    const rows = buildAccordionRows(run, expanded);
+    const step1Questions = rows.find((r) => r.id === "step:1:questions");
+    expect(step1Questions?.color).toBe(PALETTE.failed);
+
+    const step2Questions = rows.find((r) => r.id === "step:2:questions");
+    expect(step2Questions?.color).toBe(PALETTE.warning);
+  });
+
+  test("auto-expands :questions on a multi-attempt command Step when attempt 1 failed and attempt 2's onSuccess prompt Outcome Handler failed with unattended-agent-question", () => {
+    const run = makeRun([
+      {
+        sequence: 1,
+        stepName: "test",
+        stepType: "command",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-12-23T10:15:00.000Z",
+        finishedAt: "2026-12-23T10:15:20.000Z",
+        durationMs: 20_000,
+        detail: {
+          stepType: "command",
+          maxRetries: 1,
+          attempts: [
+            {
+              attempt: 1,
+              maxAttempts: 2,
+              command: "bun test",
+              startedAt: "2026-12-23T10:15:00.000Z",
+              finishedAt: "2026-12-23T10:15:05.000Z",
+              durationMs: 5000,
+              outcome: {
+                status: "failed",
+                exitCode: 1,
+                signal: null,
+                stdout: makeText(""),
+                stderr: makeText("flaky failure"),
+              },
+              outcomeHandler: null,
+            },
+            {
+              attempt: 2,
+              maxAttempts: 2,
+              command: "bun test",
+              startedAt: "2026-12-23T10:15:05.000Z",
+              finishedAt: "2026-12-23T10:15:10.000Z",
+              durationMs: 5000,
+              outcome: {
+                status: "succeeded",
+                exitCode: 0,
+                stdout: makeText("all passed"),
+                stderr: makeText(""),
+              },
+              outcomeHandler: {
+                handlerAction: "prompt",
+                branch: "onSuccess",
+                model: "claude-sonnet-4",
+                permissions: "accept-edits",
+                promptSource: { source: "inline" },
+                includedPreamble: false,
+                conversationId: "conv-on-success",
+                status: "failed",
+                startedAt: "2026-12-23T10:15:10.000Z",
+                finishedAt: "2026-12-23T10:15:20.000Z",
+                durationMs: 10_000,
+                response: null,
+                stderr: null,
+                humanWaitMs: 0,
+                activeExecutionMs: 10_000,
+                agentQuestions: [
+                  {
+                    round: 1,
+                    askedAt: "2026-12-23T10:15:15.000Z",
+                    resolvedAt: "2026-12-23T10:15:15.050Z",
+                    precedingContext: null,
+                    outcome: "unattended-rejected",
+                    questions: [
+                      {
+                        prompt: "Deploy now?",
+                        selectionMode: "single",
+                        options: ["Yes", "No"],
+                        allowOther: false,
+                        answer: { status: "unanswered" },
+                      },
+                    ],
+                  },
+                ],
+                failure: {
+                  kind: "unattended-agent-question",
+                  message: "Unattended onSuccess question",
+                  exitCode: 1,
+                  status: null,
+                  finishedReason: "cancelled",
+                  agyError: null,
+                  deniedActions: [],
+                  stdout: makeText(""),
+                  stderr: makeText(""),
+                },
+                nextAction: null,
+              },
+            },
+          ],
+          transition: {
+            action: "outcome-handler-failed",
+            branch: "onSuccess",
+            handlerAction: "prompt",
+          },
+        },
+      },
+    ]);
+
+    const expanded = buildDefaultExpandedNodes(run);
+
+    expect(expanded.has("step:1:att:1")).toBe(true);
+    expect(expanded.has("step:1:att:2")).toBe(true);
+    expect(expanded.has("step:1:att:2:handler")).toBe(true);
+    expect(expanded.has("step:1:att:2:handler:questions")).toBe(true);
+    expect(expanded.has("step:1:att:2:handler:failure")).toBe(true);
   });
 });

@@ -2,6 +2,8 @@ import { formatDeniedActionsSummary } from "./agy-runner.ts";
 import { formatDurationMs } from "./issue-progress.ts";
 import type {
   CapturedText,
+  RunAgentQuestionAnswer,
+  RunAgentQuestionRound,
   RunCommandAttempt,
   RunCommandOutcome,
   RunCommandStepDetail,
@@ -75,6 +77,130 @@ export const formatLocalTimestamp = (isoTimestamp: string): string => {
 
 const formatOptionalDuration = (durationMs: number | null): string =>
   durationMs === null ? "-" : formatDurationMs(durationMs);
+
+const formatRunDurationWithWait = (
+  durationMs: number | null,
+  humanWaitMs: number
+): string => {
+  const wall = formatOptionalDuration(durationMs);
+
+  if (humanWaitMs > 0) {
+    return `${wall} (${formatDurationMs(humanWaitMs)} wait)`;
+  }
+
+  return wall;
+};
+
+const formatPromptDurationWithBreakdown = (
+  durationMs: number | null,
+  activeExecutionMs: number | null,
+  humanWaitMs: number
+): string => {
+  const wall = formatOptionalDuration(durationMs);
+
+  if (humanWaitMs > 0) {
+    return `${wall} (${formatOptionalDuration(activeExecutionMs)} active, ${formatDurationMs(humanWaitMs)} wait)`;
+  }
+
+  return wall;
+};
+
+export const formatAgentQuestionAnswer = (
+  answer: RunAgentQuestionAnswer
+): string => {
+  if (answer.status === "skipped") {
+    return "(skipped)";
+  }
+
+  if (answer.status === "unanswered") {
+    return "(unanswered)";
+  }
+
+  const parts = [...answer.selectedOptions];
+
+  if (answer.otherText !== null && answer.otherText.length > 0) {
+    parts.push(`Other: ${answer.otherText}`);
+  }
+
+  return parts.length > 0 ? parts.join(", ") : "(none)";
+};
+
+export interface FormatAgentQuestionRoundsOptions {
+  indent?: string;
+  formatDuration?: (durationMs: number) => string;
+}
+
+export const formatAgentQuestionRoundsLines = (
+  rounds: readonly RunAgentQuestionRound[],
+  options: FormatAgentQuestionRoundsOptions = {}
+): string[] => {
+  const indent = options.indent ?? "";
+  const formatWaitDuration = options.formatDuration ?? formatDurationMs;
+  const lines: string[] = [];
+  const roundBodyIndent = `${indent}  `;
+  const questionBodyIndent = `${roundBodyIndent}  `;
+
+  for (const round of rounds) {
+    const waitSuffix =
+      "waitMs" in round && round.waitMs > 0
+        ? `, ${formatWaitDuration(round.waitMs)} wait`
+        : "";
+
+    lines.push(
+      `${indent}Round ${round.round} (${round.outcome}${waitSuffix}):`
+    );
+
+    if (hasCapturedContent(round.precedingContext)) {
+      appendCapturedBlock(
+        lines,
+        "Context:",
+        round.precedingContext,
+        "tail",
+        roundBodyIndent
+      );
+    }
+
+    for (const [index, question] of round.questions.entries()) {
+      const modeLabel =
+        question.selectionMode === "single" ? "single-select" : "multi-select";
+
+      lines.push(
+        `${roundBodyIndent}Q${index + 1} (${modeLabel}): ${question.prompt}`
+      );
+
+      const displayOptions = question.allowOther
+        ? [...question.options, "Other (free text)"]
+        : question.options;
+
+      if (displayOptions.length > 0) {
+        lines.push(
+          `${questionBodyIndent}Options: ${displayOptions.join(", ")}`
+        );
+      }
+
+      lines.push(
+        `${questionBodyIndent}Answer: ${formatAgentQuestionAnswer(question.answer)}`
+      );
+    }
+  }
+
+  return lines;
+};
+
+const appendAgentQuestions = (
+  lines: string[],
+  rounds: readonly RunAgentQuestionRound[],
+  indent: string
+): void => {
+  if (rounds.length === 0) {
+    return;
+  }
+
+  lines.push(
+    `${indent}Agent Questions:`,
+    ...formatAgentQuestionRoundsLines(rounds, { indent: `${indent}  ` })
+  );
+};
 
 const colorizeStatus = (status: RunStatus, useColor: boolean): string => {
   if (!useColor) {
@@ -314,15 +440,9 @@ const appendPromptStepDetail = (
     metaParts.push(`Preamble: ${detail.includedPreamble ? "yes" : "no"}`);
   }
 
-  if (detail.numTurns !== null) {
-    metaParts.push(`Turns: ${detail.numTurns}`);
-  }
-
-  if (detail.durationSeconds !== null) {
-    metaParts.push(`Agent Duration: ${detail.durationSeconds}s`);
-  }
-
   lines.push(`${indent}${metaParts.join(" | ")}`);
+
+  appendAgentQuestions(lines, detail.agentQuestions, indent);
 
   if (detail.summarization !== null) {
     appendPromptSummarization(lines, detail.summarization, indent);
@@ -462,7 +582,12 @@ const appendOutcomeHandler = (
     appendCommandStreams(lines, handler.outcome, innerIndent);
   } else {
     const statusText = colorizeStatus(handler.status, useColor);
-    const duration = formatOptionalDuration(handler.durationMs);
+
+    const duration = formatPromptDurationWithBreakdown(
+      handler.durationMs,
+      handler.activeExecutionMs,
+      handler.humanWaitMs
+    );
 
     lines.push(
       `${innerIndent}Status: ${statusText} | Model: ${handler.model} | Permissions: ${handler.permissions} | Prompt: ${formatPromptSource(handler.promptSource)} | Duration: ${duration}`
@@ -471,6 +596,8 @@ const appendOutcomeHandler = (
     if (handler.conversationId !== null) {
       lines.push(`${innerIndent}Conversation: ${handler.conversationId}`);
     }
+
+    appendAgentQuestions(lines, handler.agentQuestions, innerIndent);
 
     if (handler.response !== null) {
       appendCapturedBlock(
@@ -628,7 +755,9 @@ const appendRunHeader = (
     lines.push(`Finished: ${run.finishedAt}`);
   }
 
-  lines.push(`Duration: ${formatOptionalDuration(run.durationMs)}`);
+  lines.push(
+    `Duration: ${formatRunDurationWithWait(run.durationMs, run.humanWaitMs)}`
+  );
 
   if (run.failure !== null) {
     const stepSuffix =
@@ -650,9 +779,18 @@ const appendRunStep = (
       ? `Step: ${step.stepName} (visit #${step.visit} via jump)`
       : `Step: ${step.stepName}`;
 
+  const stepDuration =
+    step.detail.stepType === "prompt"
+      ? formatPromptDurationWithBreakdown(
+          step.durationMs,
+          step.detail.activeExecutionMs,
+          step.detail.humanWaitMs
+        )
+      : formatOptionalDuration(step.durationMs);
+
   lines.push(
     heading,
-    `  Status: ${colorizeStatus(step.status, useColor)} | Type: ${step.stepType} | Duration: ${formatOptionalDuration(step.durationMs)}`
+    `  Status: ${colorizeStatus(step.status, useColor)} | Type: ${step.stepType} | Duration: ${stepDuration}`
   );
 
   if (step.detail.stepType === "prompt") {

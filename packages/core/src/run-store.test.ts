@@ -16,10 +16,15 @@ import {
   createRunStore,
   generateFlowId,
   resolveRunStorePath,
+  RunAgentQuestionRoundSchema,
+  RunOutcomeHandlerSchema,
+  RunPromptFailureSchema,
+  RunStepDetailSchema,
   RunStoreError,
 } from "./run-store.ts";
 import type {
   CreateRunInput,
+  RunAgentQuestionRound,
   RunIssueSnapshot,
   RunStoreErrorReason,
   UpsertRunStepInput,
@@ -131,8 +136,9 @@ const makePromptStepInput = (
     conversationId: "conv-123",
     response: { text: "Looks good", truncated: false, omittedChars: 0 },
     stderr: { text: "", truncated: false, omittedChars: 0 },
-    durationSeconds: 2,
-    numTurns: 1,
+    humanWaitMs: 0,
+    activeExecutionMs: 2000,
+    agentQuestions: [],
     failure: null,
     summarization: null,
   },
@@ -216,6 +222,7 @@ describe("createRunStore", () => {
       expect(first.startedAt).toBe("2026-05-01T09:08:07.123Z");
       expect(first.finishedAt).toBeNull();
       expect(first.durationMs).toBeNull();
+      expect(first.humanWaitMs).toBe(0);
       expect(first.failure).toBeNull();
 
       const second = store.createRun(makeCreateRunInput());
@@ -278,6 +285,8 @@ describe("createRunStore", () => {
     const run = store.createRun(makeCreateRunInput({ conversation: "shared" }));
 
     store.setSharedConversationId(run.id, "shared-conv-1");
+    store.setHumanWaitMs(run.id, 1500);
+    expect(store.getRun(run.id)?.humanWaitMs).toBe(1500);
 
     store.upsertRunStep(
       run.id,
@@ -286,6 +295,21 @@ describe("createRunStore", () => {
         status: "running",
         finishedAt: null,
         durationMs: null,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet",
+          permissions: "plan",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: "conv-123",
+          response: null,
+          stderr: null,
+          humanWaitMs: 1500,
+          activeExecutionMs: null,
+          agentQuestions: [],
+          failure: null,
+          summarization: null,
+        },
       })
     );
 
@@ -295,6 +319,7 @@ describe("createRunStore", () => {
       status: "failed",
       finishedAt: "2026-05-01T12:00:05.000Z",
       durationMs: 5000,
+      humanWaitMs: 2500,
       failure: {
         kind: "prompt-step-failed",
         stepName: "plan",
@@ -308,6 +333,7 @@ describe("createRunStore", () => {
     expect(loaded?.status).toBe("failed");
     expect(loaded?.finishedAt).toBe("2026-05-01T12:00:05.000Z");
     expect(loaded?.durationMs).toBe(5000);
+    expect(loaded?.humanWaitMs).toBe(2500);
     expect(loaded?.failure).toEqual({
       kind: "prompt-step-failed",
       stepName: "plan",
@@ -318,6 +344,10 @@ describe("createRunStore", () => {
 
     expectRunStoreError(() => {
       store.setSharedConversationId("missing-id", "conv");
+    }, "run-not-found");
+
+    expectRunStoreError(() => {
+      store.setHumanWaitMs("missing-id", 100);
     }, "run-not-found");
 
     expectRunStoreError(() => {
@@ -677,8 +707,9 @@ describe("createRunStore", () => {
           conversationId: null,
           response: null,
           stderr: null,
-          durationSeconds: null,
-          numTurns: null,
+          humanWaitMs: 0,
+          activeExecutionMs: 500,
+          agentQuestions: [],
           failure: {
             kind: "permission-denied",
             message:
@@ -724,8 +755,9 @@ describe("createRunStore", () => {
       conversationId: null,
       response: null,
       stderr: null,
-      durationSeconds: null,
-      numTurns: null,
+      humanWaitMs: 0,
+      activeExecutionMs: 500,
+      agentQuestions: [],
       failure: {
         kind: "agy-error",
         message: "legacy failure without deniedActions key",
@@ -773,6 +805,341 @@ describe("createRunStore", () => {
       expect(step2.detail.failure?.kind).toBe("agy-error");
       expect(step2.detail.failure?.deniedActions).toEqual([]);
     }
+  });
+
+  it("validates all 5 strict RunAgentQuestionRound variants, extended failure kinds, and removes dead ACP durationSeconds/numTurns while keeping them on summarization", async () => {
+    const baseQuestion = {
+      prompt: "Which auth strategy?",
+      selectionMode: "single" as const,
+      options: ["JWT", "Session cookies"],
+      allowOther: true,
+    };
+
+    const rounds: RunAgentQuestionRound[] = [
+      {
+        round: 1,
+        askedAt: "2026-05-01T12:00:01.000Z",
+        precedingContext: {
+          text: "Reviewing auth options...",
+          truncated: false,
+          omittedChars: 0,
+        },
+        outcome: "waiting",
+        questions: [{ ...baseQuestion, answer: { status: "unanswered" } }],
+      },
+      {
+        round: 2,
+        askedAt: "2026-05-01T12:00:02.000Z",
+        resolvedAt: "2026-05-01T12:00:10.000Z",
+        waitMs: 8000,
+        precedingContext: null,
+        outcome: "answered",
+        questions: [
+          {
+            ...baseQuestion,
+            answer: {
+              status: "answered",
+              selectedOptions: ["JWT"],
+              otherText: null,
+            },
+          },
+          {
+            prompt: "Include rate limiting?",
+            selectionMode: "multi",
+            options: ["Per-IP", "Per-user"],
+            allowOther: false,
+            answer: { status: "skipped" },
+          },
+        ],
+      },
+      {
+        round: 3,
+        askedAt: "2026-05-01T12:00:12.000Z",
+        resolvedAt: "2026-05-01T12:00:15.000Z",
+        waitMs: 3000,
+        precedingContext: null,
+        outcome: "declined",
+        questions: [{ ...baseQuestion, answer: { status: "skipped" } }],
+      },
+      {
+        round: 4,
+        askedAt: "2026-05-01T12:00:16.000Z",
+        resolvedAt: "2026-05-01T12:00:16.050Z",
+        precedingContext: null,
+        outcome: "unattended-rejected",
+        questions: [{ ...baseQuestion, answer: { status: "unanswered" } }],
+      },
+      {
+        round: 5,
+        askedAt: "2026-05-01T12:00:20.000Z",
+        resolvedAt: "2026-05-01T12:00:25.000Z",
+        waitMs: 5000,
+        precedingContext: null,
+        outcome: "interrupted",
+        questions: [{ ...baseQuestion, answer: { status: "unanswered" } }],
+      },
+    ];
+
+    for (const round of rounds) {
+      expect(RunAgentQuestionRoundSchema.safeParse(round).success).toBe(true);
+    }
+
+    // Strict rejections across variants
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[0],
+        resolvedAt: "2026-05-01T12:00:05.000Z",
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[0],
+        waitMs: 1000,
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[0],
+        questions: [{ ...baseQuestion, answer: { status: "skipped" } }],
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[1],
+        questions: [{ ...baseQuestion, answer: { status: "unanswered" } }],
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[2],
+        questions: [
+          {
+            ...baseQuestion,
+            answer: {
+              status: "answered",
+              selectedOptions: ["JWT"],
+              otherText: null,
+            },
+          },
+        ],
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[3],
+        waitMs: 0,
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[4],
+        questions: [{ ...baseQuestion, answer: { status: "skipped" } }],
+      }).success
+    ).toBe(false);
+    expect(
+      RunAgentQuestionRoundSchema.safeParse({
+        ...rounds[0],
+        round: 0,
+      }).success
+    ).toBe(false);
+
+    // Extended failure kinds
+    for (const kind of ["unattended-agent-question", "timeout"] as const) {
+      expect(
+        RunPromptFailureSchema.safeParse({
+          kind,
+          message: `Failed with ${kind}`,
+          exitCode: 1,
+          status: null,
+          finishedReason: "cancelled",
+          agyError: null,
+          deniedActions: [],
+          stdout: { text: "", truncated: false, omittedChars: 0 },
+          stderr: { text: "", truncated: false, omittedChars: 0 },
+        }).success
+      ).toBe(true);
+    }
+
+    // Dead print-mode fields rejected on prompt step and prompt outcome handler
+    expect(
+      RunStepDetailSchema.safeParse({
+        stepType: "prompt",
+        model: "claude-sonnet",
+        permissions: "plan",
+        promptSource: { source: "inline" },
+        includedPreamble: true,
+        conversationId: "conv-1",
+        response: null,
+        stderr: null,
+        durationSeconds: 10,
+        numTurns: 2,
+        humanWaitMs: 0,
+        activeExecutionMs: 10_000,
+        agentQuestions: [],
+        failure: null,
+        summarization: null,
+      }).success
+    ).toBe(false);
+
+    expect(
+      RunOutcomeHandlerSchema.safeParse({
+        handlerAction: "prompt",
+        branch: "onFail",
+        model: "claude-sonnet",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+        startedAt: "2026-05-01T12:00:00.000Z",
+        finishedAt: "2026-05-01T12:00:05.000Z",
+        durationMs: 5000,
+        status: "succeeded",
+        includedPreamble: false,
+        conversationId: "conv-1",
+        response: null,
+        stderr: null,
+        durationSeconds: 5,
+        numTurns: 1,
+        humanWaitMs: 0,
+        activeExecutionMs: 5000,
+        agentQuestions: [],
+        failure: null,
+        nextAction: null,
+      }).success
+    ).toBe(false);
+
+    // Round-trip persistence with all 5 variants + summarization retaining durationSeconds/numTurns
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    using store = createRunStore({ dbPath });
+    const run = store.createRun(makeCreateRunInput());
+
+    store.upsertRunStep(
+      run.id,
+      makePromptStepInput({
+        sequence: 1,
+        durationMs: 24_000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet",
+          permissions: "accept-edits",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: "conv-1",
+          response: { text: "Done", truncated: false, omittedChars: 0 },
+          stderr: { text: "", truncated: false, omittedChars: 0 },
+          humanWaitMs: 16_000,
+          activeExecutionMs: 8000,
+          agentQuestions: rounds,
+          failure: null,
+          summarization: {
+            status: "succeeded",
+            model: "gemini-flash",
+            startedAt: "2026-05-01T12:00:25.000Z",
+            finishedAt: "2026-05-01T12:00:28.000Z",
+            summary: { text: "Summary", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+            durationSeconds: 3,
+            numTurns: 1,
+          },
+        },
+      })
+    );
+    store.completeRun(run.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T12:00:28.000Z",
+      durationMs: 28_000,
+      humanWaitMs: 16_000,
+    });
+
+    const loaded = store.getRun(run.id);
+    expect(loaded?.humanWaitMs).toBe(16_000);
+    expect(loaded?.steps[0]?.detail.stepType).toBe("prompt");
+
+    if (loaded?.steps[0]?.detail.stepType === "prompt") {
+      expect(loaded.steps[0].detail.humanWaitMs).toBe(16_000);
+      expect(loaded.steps[0].detail.activeExecutionMs).toBe(8000);
+      expect(loaded.steps[0].detail.agentQuestions).toEqual(rounds);
+      expect(loaded.steps[0].detail.summarization?.status).toBe("succeeded");
+
+      if (loaded.steps[0].detail.summarization?.status === "succeeded") {
+        expect(loaded.steps[0].detail.summarization.durationSeconds).toBe(3);
+        expect(loaded.steps[0].detail.summarization.numTurns).toBe(1);
+      }
+    }
+
+    // activeExecutionMs nullability invariant on prompt Outcome Handler and prompt Step
+    expect(
+      RunOutcomeHandlerSchema.safeParse({
+        handlerAction: "prompt",
+        branch: "onFail",
+        model: "claude-sonnet",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+        startedAt: "2026-05-01T12:00:00.000Z",
+        finishedAt: "2026-05-01T12:00:05.000Z",
+        durationMs: 5000,
+        status: "succeeded",
+        includedPreamble: false,
+        conversationId: "conv-1",
+        response: null,
+        stderr: null,
+        humanWaitMs: 0,
+        activeExecutionMs: null,
+        agentQuestions: [],
+        failure: null,
+        nextAction: null,
+      }).success
+    ).toBe(false);
+
+    expect(
+      RunOutcomeHandlerSchema.safeParse({
+        handlerAction: "prompt",
+        branch: "onFail",
+        model: "claude-sonnet",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+        startedAt: "2026-05-01T12:00:00.000Z",
+        finishedAt: null,
+        durationMs: null,
+        status: "running",
+        includedPreamble: null,
+        conversationId: null,
+        response: null,
+        stderr: null,
+        humanWaitMs: 0,
+        activeExecutionMs: 1000,
+        agentQuestions: [],
+        failure: null,
+        nextAction: null,
+      }).success
+    ).toBe(false);
+
+    const invalidStepRun = store.createRun(makeCreateRunInput());
+    store.upsertRunStep(
+      invalidStepRun.id,
+      makePromptStepInput({
+        sequence: 1,
+        status: "succeeded",
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet",
+          permissions: "plan",
+          promptSource: { source: "inline" },
+          includedPreamble: true,
+          conversationId: "conv-1",
+          response: null,
+          stderr: null,
+          humanWaitMs: 0,
+          activeExecutionMs: null,
+          agentQuestions: [],
+          failure: null,
+          summarization: null,
+        },
+      })
+    );
+
+    expectRunStoreError(() => {
+      store.getRun(invalidStepRun.id);
+    }, "invalid-record");
   });
 
   it("reports io-error when parent path is not writable", async () => {

@@ -533,6 +533,7 @@ describe("executeIssue", () => {
         throw new RunStoreError("/tmp/broken-runs.db", "io-error", "disk full");
       },
       setSharedConversationId: () => {},
+      setHumanWaitMs: () => {},
       upsertRunStep: () => {},
       completeRun: () => {},
       listRuns: () => [],
