@@ -8,13 +8,14 @@ import type { AgyReadiness } from "./agy-readiness.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { HopperConfig } from "./hopper-config-schema.ts";
 import { executeIssue } from "./issue.ts";
-import type { IssuePrompt, IssueRunOptions } from "./issue.ts";
+import type { RunConfirmPrompt, RunHostOverrides } from "./run-host.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
 import { executeRunsShow } from "./runs.ts";
-import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
+import type { TerminationSignal } from "./runtime.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
+import { createFakeRunHost } from "./testing/fake-run-host.ts";
 
 const tempDirs: string[] = [];
 
@@ -108,37 +109,6 @@ const makeIssueContext = (
   parent: null,
 });
 
-const createFakeSignalTarget = () => {
-  const listeners = new Map<TerminationSignal, Set<() => void>>([
-    ["SIGINT", new Set()],
-    ["SIGTERM", new Set()],
-  ]);
-
-  const target: SignalEventTarget = {
-    on: (event, listener) => {
-      listeners.get(event)?.add(listener);
-    },
-    off: (event, listener) => {
-      listeners.get(event)?.delete(listener);
-    },
-  };
-
-  return {
-    target,
-    emit: (signal: TerminationSignal) => {
-      const registered = listeners.get(signal);
-
-      if (registered === undefined) {
-        return;
-      }
-
-      for (const listener of registered) {
-        listener();
-      }
-    },
-  };
-};
-
 const createReadyAgyReadiness = (): AgyReadiness =>
   createFakeAgyReadiness({
     discoverModels: {
@@ -173,84 +143,58 @@ const assertRunsShowJsonMatchesStore = (
 describe("executeIssue", () => {
   it("fails with exit 1 on missing, extra, /pull/, and cross-repo targets", async () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
-    const stderrLines: string[] = [];
 
-    const missing = await executeIssue(
-      [],
-      {},
-      {
-        cwd: projectRoot,
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-      }
-    );
+    const missingFake = createFakeRunHost({ cwd: projectRoot });
+    const missing = await executeIssue([], {}, missingFake.host);
 
     expect(missing.exitCode).toBe(1);
-    expect(stderrLines.join("\n")).toContain("Missing");
+    expect(missingFake.stderrLines.join("\n")).toContain("Missing");
 
-    stderrLines.length = 0;
-
-    const extra = await executeIssue(
-      ["42", "43"],
-      {},
-      {
-        cwd: projectRoot,
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-      }
-    );
+    const extraFake = createFakeRunHost({ cwd: projectRoot });
+    const extra = await executeIssue(["42", "43"], {}, extraFake.host);
 
     expect(extra.exitCode).toBe(1);
-    expect(stderrLines.join("\n")).toContain("Unexpected");
+    expect(extraFake.stderrLines.join("\n")).toContain("Unexpected");
 
-    stderrLines.length = 0;
+    const pullFake = createFakeRunHost({ cwd: projectRoot });
 
     const pullUrl = await executeIssue(
       ["https://github.com/acme/hopper/pull/42"],
       {},
-      {
-        cwd: projectRoot,
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-      }
+      pullFake.host
     );
 
     expect(pullUrl.exitCode).toBe(1);
-    expect(stderrLines.join("\n")).toContain("pull request");
+    expect(pullFake.stderrLines.join("\n")).toContain("pull request");
 
-    stderrLines.length = 0;
+    const crossRepoFake = createFakeRunHost({
+      cwd: projectRoot,
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+      },
+    });
 
     const crossRepo = await executeIssue(
       ["https://github.com/other/repo/issues/42"],
       {},
-      {
-        cwd: projectRoot,
-        detectOriginRepo: async () =>
-          await Promise.resolve({ owner: "acme", repo: "hopper" }),
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-      }
+      crossRepoFake.host
     );
 
     expect(crossRepo.exitCode).toBe(1);
-    expect(stderrLines.join("\n")).toContain("other/repo");
-    expect(stderrLines.join("\n")).toContain("acme/hopper");
+    expect(crossRepoFake.stderrLines.join("\n")).toContain("other/repo");
+    expect(crossRepoFake.stderrLines.join("\n")).toContain("acme/hopper");
   });
 
   it("enforces exact pre-execution order and does not run agy preflight or create a Run when warning is declined", async () => {
     const projectRoot = createTempProject(PROMPT_PIPELINE_CONFIG);
     const trace: string[] = [];
-    const stderrLines: string[] = [];
     const dbPath = path.join(projectRoot, "runs.db");
     const store = createRunStore({ dbPath });
 
     const promptCalls: { message: string; defaultValue?: boolean }[] = [];
 
-    const prompt: IssuePrompt = {
+    const prompt: RunConfirmPrompt = {
       confirm: async (message, opts) => {
         trace.push("warning-prompt");
         promptCalls.push({ message, defaultValue: opts?.default });
@@ -259,60 +203,61 @@ describe("executeIssue", () => {
       },
     };
 
-    try {
-      const result = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectRoot,
-          stdinIsTTY: true,
-          stdoutIsTTY: false,
-          prompt,
-          runStore: store,
-          detectOriginRepo: async () => {
-            trace.push("detect-origin");
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: false,
+        prompt,
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => {
+          trace.push("detect-origin");
 
-            return await Promise.resolve({ owner: "acme", repo: "hopper" });
-          },
-          resolveAuth: async () => {
-            trace.push("resolve-auth");
+          return await Promise.resolve({ owner: "acme", repo: "hopper" });
+        },
+        resolveAuth: async () => {
+          trace.push("resolve-auth");
 
-            return await Promise.resolve({
-              kind: "token",
-              token: "ghp_testtoken1234",
-              source: "gh-token-env",
-            });
-          },
-          fetchIssueContext: async () => {
-            trace.push("fetch-issue");
+          return await Promise.resolve({
+            kind: "token",
+            token: "ghp_testtoken1234",
+            source: "gh-token-env",
+          });
+        },
+        fetchIssueContext: async () => {
+          trace.push("fetch-issue");
 
-            return await Promise.resolve({
+          return await Promise.resolve({
+            ok: true,
+            context: makeIssueContext({
+              state: "CLOSED",
+              labels: ["blocked"],
+              issueType: "Epic",
+              subIssuesSummary: { total: 2 },
+              issueDependenciesSummary: { blockedBy: 3 },
+            }),
+          });
+        },
+      },
+      agy: {
+        readiness: createFakeAgyReadiness({
+          discoverModels: () => {
+            trace.push("agy-preflight");
+
+            return {
               ok: true,
-              context: makeIssueContext({
-                state: "CLOSED",
-                labels: ["blocked"],
-                issueType: "Epic",
-                subIssuesSummary: { total: 2 },
-                issueDependenciesSummary: { blockedBy: 3 },
-              }),
-            });
+              models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+              slugs: new Set(["claude-sonnet-4"]),
+            };
           },
-          agyReadiness: createFakeAgyReadiness({
-            discoverModels: () => {
-              trace.push("agy-preflight");
+        }).readiness,
+      },
+    });
 
-              return {
-                ok: true,
-                models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
-                slugs: new Set(["claude-sonnet-4"]),
-              };
-            },
-          }).readiness,
-          stderr: (line) => {
-            stderrLines.push(line);
-          },
-        }
-      );
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
 
       expect(result.exitCode).toBe(0);
       expect(trace).toEqual([
@@ -325,7 +270,7 @@ describe("executeIssue", () => {
         { message: "Proceed anyway?", defaultValue: false },
       ]);
 
-      const errOutput = stderrLines.join("\n");
+      const errOutput = fake.stderrLines.join("\n");
       expect(errOutput).toContain(
         "Issue #42: Implement hopper issue command [CLOSED]"
       );
@@ -350,60 +295,64 @@ describe("executeIssue", () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
     const dbPath = path.join(projectRoot, "runs.db");
     const store = createRunStore({ dbPath });
-    const stderrLines: string[] = [];
-    const stdoutLines: string[] = [];
 
-    const baseOptions: IssueRunOptions = {
+    const baseOverrides: RunHostOverrides = {
       cwd: projectRoot,
-      stdinIsTTY: false,
-      stdoutIsTTY: false,
-      runStore: store,
-      detectOriginRepo: async () =>
-        await Promise.resolve({ owner: "acme", repo: "hopper" }),
-      resolveAuth: async () =>
-        await Promise.resolve({
-          kind: "token",
-          token: "ghp_testtoken1234",
-          source: "gh-token-env",
-        }),
-      fetchIssueContext: async () =>
-        await Promise.resolve({
-          ok: true,
-          context: makeIssueContext({ state: "CLOSED" }),
-        }),
-      runCommandProcess: async (command) =>
-        await Promise.resolve({
-          status: "exited",
-          exitCode: 0,
-          signal: null,
-          stdout: `ran ${command}\n`,
-          stderr: "",
-        }),
-      stdout: (line) => {
-        stdoutLines.push(line);
+      tty: {
+        stdinIsTTY: false,
+        stdoutIsTTY: false,
       },
-      stderr: (line) => {
-        stderrLines.push(line);
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () =>
+          await Promise.resolve({
+            kind: "token",
+            token: "ghp_testtoken1234",
+            source: "gh-token-env",
+          }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext({ state: "CLOSED" }),
+          }),
+      },
+      shell: {
+        runCommandProcess: async (command) =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            stdout: `ran ${command}\n`,
+            stderr: "",
+          }),
       },
     };
 
     try {
-      const blocked = await executeIssue(["42"], {}, baseOptions);
+      const blockedFake = createFakeRunHost(baseOverrides);
+      const blocked = await executeIssue(["42"], {}, blockedFake.host);
 
       expect(blocked.exitCode).toBe(1);
-      expect(stderrLines.join("\n")).toContain("--yes");
+      expect(blockedFake.stderrLines.join("\n")).toContain("--yes");
       expect(store.listRuns()).toEqual([]);
 
-      stderrLines.length = 0;
-      stdoutLines.length = 0;
+      const overriddenFake = createFakeRunHost(baseOverrides);
 
-      const overridden = await executeIssue(["42"], { yes: true }, baseOptions);
+      const overridden = await executeIssue(
+        ["42"],
+        { yes: true },
+        overriddenFake.host
+      );
 
       expect(overridden.exitCode).toBe(0);
-      expect(stderrLines.join("\n")).toContain("--yes");
-      expect(stderrLines.join("\n")).toContain("Issue #42");
-      expect(stdoutLines.join("\n")).toContain("Status: succeeded");
-      expect(stdoutLines.join("\n")).toContain(
+      expect(overriddenFake.stderrLines.join("\n")).toContain("--yes");
+      expect(overriddenFake.stderrLines.join("\n")).toContain("Issue #42");
+      expect(overriddenFake.stdoutLines.join("\n")).toContain(
+        "Status: succeeded"
+      );
+      expect(overriddenFake.stdoutLines.join("\n")).toContain(
         "Inspect with: hopper runs show"
       );
 
@@ -422,78 +371,84 @@ describe("executeIssue", () => {
     const trace: string[] = [];
     let fetchCount = 0;
 
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: false,
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => {
+          trace.push("detect-origin");
+
+          return await Promise.resolve({ owner: "acme", repo: "hopper" });
+        },
+        resolveAuth: async () => {
+          trace.push("resolve-auth");
+
+          return await Promise.resolve({ kind: "gh-cli" });
+        },
+        fetchIssueContext: async () => {
+          fetchCount += 1;
+          trace.push("fetch-issue");
+
+          return await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(),
+          });
+        },
+      },
+      agy: {
+        readiness: createAgyReadiness({
+          which: () => {
+            trace.push("agy-detect");
+
+            return "/usr/local/bin/agy";
+          },
+          runProcess: async (args) => {
+            if (args[1] === "login") {
+              trace.push("agy-auth");
+
+              return await Promise.resolve({
+                exitCode: 0,
+                stdout: "signed in",
+                stderr: "",
+              });
+            }
+
+            trace.push("agy-models");
+
+            return await Promise.resolve({
+              exitCode: 0,
+              stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
+              stderr: "",
+            });
+          },
+        }),
+        transport: createFakeAgyTurnTransport({
+          promptTurn: async (options) => {
+            trace.push("run-agy");
+            await options.onSessionEstablished?.("conv-42");
+
+            return await Promise.resolve({
+              ok: true,
+              conversationId: "conv-42",
+              response: "Done",
+              stderr: "non-fatal stderr",
+              activeExecutionMs: 1200,
+              humanWaitMs: 0,
+            });
+          },
+        }).transport,
+      },
+    });
+
     try {
       const result = await executeIssue(
         ["https://github.com/ACME/Hopper/issues/42/?tab=1#top"],
         { pipeline: "work" },
-        {
-          cwd: projectRoot,
-          stdinIsTTY: true,
-          stdoutIsTTY: false,
-          runStore: store,
-          detectOriginRepo: async () => {
-            trace.push("detect-origin");
-
-            return await Promise.resolve({ owner: "acme", repo: "hopper" });
-          },
-          resolveAuth: async () => {
-            trace.push("resolve-auth");
-
-            return await Promise.resolve({ kind: "gh-cli" });
-          },
-          fetchIssueContext: async () => {
-            fetchCount += 1;
-            trace.push("fetch-issue");
-
-            return await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(),
-            });
-          },
-          agyReadiness: createAgyReadiness({
-            which: () => {
-              trace.push("agy-detect");
-
-              return "/usr/local/bin/agy";
-            },
-            runProcess: async (args) => {
-              if (args[1] === "login") {
-                trace.push("agy-auth");
-
-                return await Promise.resolve({
-                  exitCode: 0,
-                  stdout: "signed in",
-                  stderr: "",
-                });
-              }
-
-              trace.push("agy-models");
-
-              return await Promise.resolve({
-                exitCode: 0,
-                stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
-                stderr: "",
-              });
-            },
-          }),
-          agyTransport: createFakeAgyTurnTransport({
-            promptTurn: async (options) => {
-              trace.push("run-agy");
-              await options.onSessionEstablished?.("conv-42");
-
-              return await Promise.resolve({
-                ok: true,
-                conversationId: "conv-42",
-                response: "Done",
-                stderr: "non-fatal stderr",
-                activeExecutionMs: 1200,
-                humanWaitMs: 0,
-              });
-            },
-          }).transport,
-          stdout: () => {},
-          stderr: () => {},
-        }
+        fake.host
       );
 
       expect(result.exitCode).toBe(0);
@@ -518,8 +473,6 @@ describe("executeIssue", () => {
 
   it("continues gracefully when Run Store is degraded and prints degraded note", async () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
-    const stdoutLines: string[] = [];
-    const stderrLines: string[] = [];
 
     const brokenStore: RunStore = {
       dbPath: "/tmp/broken-runs.db",
@@ -538,13 +491,11 @@ describe("executeIssue", () => {
       [Symbol.dispose]: () => {},
     };
 
-    const result = await executeIssue(
-      ["42"],
-      {},
-      {
-        cwd: projectRoot,
-        stdoutIsTTY: false,
-        runStore: brokenStore,
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store: brokenStore },
+      github: {
         detectOriginRepo: async () =>
           await Promise.resolve({ owner: "acme", repo: "hopper" }),
         resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
@@ -553,6 +504,8 @@ describe("executeIssue", () => {
             ok: true,
             context: makeIssueContext(),
           }),
+      },
+      shell: {
         runCommandProcess: async () =>
           await Promise.resolve({
             status: "exited",
@@ -561,19 +514,17 @@ describe("executeIssue", () => {
             stdout: "ok\n",
             stderr: "",
           }),
-        stdout: (line) => {
-          stdoutLines.push(line);
-        },
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-      }
-    );
+      },
+    });
+
+    const result = await executeIssue(["42"], {}, fake.host);
 
     expect(result.exitCode).toBe(0);
-    expect(stderrLines.join("\n")).toContain("Run Store persistence disabled");
-    expect(stdoutLines.join("\n")).toContain("Status: succeeded");
-    expect(stdoutLines.join("\n")).toContain(
+    expect(fake.stderrLines.join("\n")).toContain(
+      "Run Store persistence disabled"
+    );
+    expect(fake.stdoutLines.join("\n")).toContain("Status: succeeded");
+    expect(fake.stdoutLines.join("\n")).toContain(
       "Run Store persistence was degraded"
     );
   });
@@ -584,17 +535,13 @@ describe("executeIssue", () => {
     const store = createRunStore({ dbPath });
 
     const runWithSignal = async (signalName: TerminationSignal) => {
-      const fakeSignals = createFakeSignalTarget();
-      const stdoutLines: string[] = [];
+      let emitSignal: ((signal: TerminationSignal) => void) | null = null;
 
-      const result = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectRoot,
-          stdoutIsTTY: false,
-          runStore: store,
-          signalTarget: fakeSignals.target,
+      const fake = createFakeRunHost({
+        cwd: projectRoot,
+        tty: { stdoutIsTTY: false },
+        store: { kind: "borrowed", store },
+        github: {
           detectOriginRepo: async () =>
             await Promise.resolve({ owner: "acme", repo: "hopper" }),
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
@@ -603,8 +550,10 @@ describe("executeIssue", () => {
               ok: true,
               context: makeIssueContext(),
             }),
+        },
+        shell: {
           runCommandProcess: async (_command, opts) => {
-            fakeSignals.emit(signalName);
+            emitSignal?.(signalName);
 
             expect(opts.signal?.aborted).toBe(true);
 
@@ -614,14 +563,14 @@ describe("executeIssue", () => {
               stderr: "",
             });
           },
-          stdout: (line) => {
-            stdoutLines.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+        },
+      });
 
-      return { exitCode: result.exitCode, out: stdoutLines.join("\n") };
+      ({ emitSignal } = fake);
+
+      const result = await executeIssue(["42"], {}, fake.host);
+
+      return { exitCode: result.exitCode, out: fake.stdoutLines.join("\n") };
     };
 
     try {
@@ -646,16 +595,15 @@ describe("executeIssue", () => {
 
   it("escalates second SIGINT to forceKillSignal and exits 130", async () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
-    const fakeSignals = createFakeSignalTarget();
+    using store = createRunStore({ dbPath: ":memory:" });
     let forceKillObserved = false;
+    let emitSignal: ((signal: TerminationSignal) => void) | null = null;
 
-    const result = await executeIssue(
-      ["42"],
-      {},
-      {
-        cwd: projectRoot,
-        stdoutIsTTY: false,
-        signalTarget: fakeSignals.target,
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
         detectOriginRepo: async () =>
           await Promise.resolve({ owner: "acme", repo: "hopper" }),
         resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
@@ -664,9 +612,11 @@ describe("executeIssue", () => {
             ok: true,
             context: makeIssueContext(),
           }),
+      },
+      shell: {
         runCommandProcess: async (_command, opts) => {
-          fakeSignals.emit("SIGINT");
-          fakeSignals.emit("SIGINT");
+          emitSignal?.("SIGINT");
+          emitSignal?.("SIGINT");
           forceKillObserved = opts.forceKillSignal?.aborted === true;
 
           return await Promise.resolve({
@@ -675,10 +625,12 @@ describe("executeIssue", () => {
             stderr: "",
           });
         },
-        stdout: () => {},
-        stderr: () => {},
-      }
-    );
+      },
+    });
+
+    ({ emitSignal } = fake);
+
+    const result = await executeIssue(["42"], {}, fake.host);
 
     expect(forceKillObserved).toBe(true);
     expect(result.exitCode).toBe(130);
@@ -688,16 +640,12 @@ describe("executeIssue", () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
     const dbPath = path.join(projectRoot, "runs.db");
     const store = createRunStore({ dbPath });
-    const stderrLines: string[] = [];
-    const stdoutLines: string[] = [];
 
     try {
-      const prResult = await executeIssue(
-        ["99"],
-        {},
-        {
-          cwd: projectRoot,
-          runStore: store,
+      const prFake = createFakeRunHost({
+        cwd: projectRoot,
+        store: { kind: "borrowed", store },
+        github: {
           detectOriginRepo: async () =>
             await Promise.resolve({ owner: "acme", repo: "hopper" }),
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
@@ -709,23 +657,20 @@ describe("executeIssue", () => {
                 "Issue #99 in acme/hopper is a pull request, not an issue.",
               httpStatus: null,
             }),
-          stderr: (line) => {
-            stderrLines.push(line);
-          },
-        }
-      );
+        },
+      });
+
+      const prResult = await executeIssue(["99"], {}, prFake.host);
 
       expect(prResult.exitCode).toBe(1);
-      expect(stderrLines.join("\n")).toContain("pull request");
+      expect(prFake.stderrLines.join("\n")).toContain("pull request");
       expect(store.listRuns()).toEqual([]);
 
-      const failedResult = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectRoot,
-          stdoutIsTTY: false,
-          runStore: store,
+      const failedFake = createFakeRunHost({
+        cwd: projectRoot,
+        tty: { stdoutIsTTY: false },
+        store: { kind: "borrowed", store },
+        github: {
           detectOriginRepo: async () =>
             await Promise.resolve({ owner: "acme", repo: "hopper" }),
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
@@ -734,6 +679,8 @@ describe("executeIssue", () => {
               ok: true,
               context: makeIssueContext(),
             }),
+        },
+        shell: {
           runCommandProcess: async () =>
             await Promise.resolve({
               status: "exited",
@@ -742,17 +689,17 @@ describe("executeIssue", () => {
               stdout: "",
               stderr: "boom failure detail",
             }),
-          stdout: (line) => {
-            stdoutLines.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+        },
+      });
+
+      const failedResult = await executeIssue(["42"], {}, failedFake.host);
 
       expect(failedResult.exitCode).toBe(1);
-      expect(stdoutLines.join("\n")).toContain("Status: failed");
-      expect(stdoutLines.join("\n")).toContain("Step: check");
-      expect(stdoutLines.join("\n")).toContain("boom failure detail");
+      expect(failedFake.stdoutLines.join("\n")).toContain("Status: failed");
+      expect(failedFake.stdoutLines.join("\n")).toContain("Step: check");
+      expect(failedFake.stdoutLines.join("\n")).toContain(
+        "boom failure detail"
+      );
       expect(store.listRuns()).toHaveLength(1);
       expect(store.listRuns()[0]?.status).toBe("failed");
     } finally {
@@ -769,23 +716,18 @@ describe("executeIssue", () => {
         ["SIGINT", 130],
         ["SIGTERM", 143],
       ] as const) {
-        const fakeSignals = createFakeSignalTarget();
-        const stderrLines: string[] = [];
+        let emitSignal: ((signal: TerminationSignal) => void) | null = null;
 
-        // oxlint-disable-next-line no-await-in-loop -- Sequential signal verification for SIGINT and SIGTERM.
-        const result = await executeIssue(
-          ["42"],
-          {},
-          {
-            cwd: projectRoot,
-            runStore: store,
-            signalTarget: fakeSignals.target,
+        const fake = createFakeRunHost({
+          cwd: projectRoot,
+          store: { kind: "borrowed", store },
+          github: {
             detectOriginRepo: async () =>
               await Promise.resolve({ owner: "acme", repo: "hopper" }),
             resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
             fetchIssueContext: async (opts) => {
               expect(opts.signal).toBeDefined();
-              fakeSignals.emit(sig);
+              emitSignal?.(sig);
               expect(opts.signal?.aborted).toBe(true);
 
               return await Promise.resolve({
@@ -795,14 +737,16 @@ describe("executeIssue", () => {
                 httpStatus: null,
               });
             },
-            stderr: (line) => {
-              stderrLines.push(line);
-            },
-          }
-        );
+          },
+        });
+
+        ({ emitSignal } = fake);
+
+        // oxlint-disable-next-line no-await-in-loop -- Sequential signal verification for SIGINT and SIGTERM.
+        const result = await executeIssue(["42"], {}, fake.host);
 
         expect(result.exitCode).toBe(expectedExit);
-        expect(stderrLines).toEqual([]);
+        expect(fake.stderrLines).toEqual([]);
         expect(store.listRuns()).toEqual([]);
       }
     } finally {
@@ -819,17 +763,12 @@ describe("executeIssue", () => {
         ["SIGINT", 130],
         ["SIGTERM", 143],
       ] as const) {
-        const fakeSignals = createFakeSignalTarget();
-        const stderrLines: string[] = [];
+        let emitSignal: ((signal: TerminationSignal) => void) | null = null;
 
-        // oxlint-disable-next-line no-await-in-loop -- Sequential signal verification for SIGINT and SIGTERM.
-        const result = await executeIssue(
-          ["42"],
-          {},
-          {
-            cwd: projectRoot,
-            runStore: store,
-            signalTarget: fakeSignals.target,
+        const fake = createFakeRunHost({
+          cwd: projectRoot,
+          store: { kind: "borrowed", store },
+          github: {
             detectOriginRepo: async () =>
               await Promise.resolve({ owner: "acme", repo: "hopper" }),
             resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
@@ -838,23 +777,27 @@ describe("executeIssue", () => {
                 ok: true,
                 context: makeIssueContext(),
               }),
-            agyReadiness: createFakeAgyReadiness({
+          },
+          agy: {
+            readiness: createFakeAgyReadiness({
               discoverModels: (opts) => {
                 expect(opts.signal).toBeDefined();
-                fakeSignals.emit(sig);
+                emitSignal?.(sig);
                 expect(opts.signal?.aborted).toBe(true);
 
                 return { ok: false, interrupted: true };
               },
             }).readiness,
-            stderr: (line) => {
-              stderrLines.push(line);
-            },
-          }
-        );
+          },
+        });
+
+        ({ emitSignal } = fake);
+
+        // oxlint-disable-next-line no-await-in-loop -- Sequential signal verification for SIGINT and SIGTERM.
+        const result = await executeIssue(["42"], {}, fake.host);
 
         expect(result.exitCode).toBe(expectedExit);
-        expect(stderrLines).toEqual([]);
+        expect(fake.stderrLines).toEqual([]);
         expect(store.listRuns()).toEqual([]);
       }
     } finally {
@@ -896,54 +839,56 @@ describe("executeIssue", () => {
     const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
     let downstreamRan = false;
 
-    try {
-      const result = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectDir,
-          stdoutIsTTY: false,
-          runStore: store,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          agyTransport: createFakeAgyTurnTransport({
-            promptTurn: async () =>
-              await Promise.resolve({
-                ok: false,
-                kind: "permission-denied",
-                message:
-                  '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
-                exitCode: 0,
-                status: null,
-                finishedReason: "end_turn",
-                agyError: null,
-                deniedActions: [{ action: "command", display_name: "Bash" }],
-                stdout: "Intermediate message before sub-agent denial",
-                stderr: "",
-                excerpt: "Intermediate message before sub-agent denial",
-                activeExecutionMs: 100,
-                humanWaitMs: 0,
-              }),
-          }).transport,
-          runCommandProcess: async () => {
-            downstreamRan = true;
-
-            return await Promise.resolve({
-              status: "exited",
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createFakeAgyTurnTransport({
+          promptTurn: async () =>
+            await Promise.resolve({
+              ok: false,
+              kind: "permission-denied",
+              message:
+                '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
               exitCode: 0,
-              signal: null,
-              stdout: "ran",
+              status: null,
+              finishedReason: "end_turn",
+              agyError: null,
+              deniedActions: [{ action: "command", display_name: "Bash" }],
+              stdout: "Intermediate message before sub-agent denial",
               stderr: "",
-            });
-          },
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+              excerpt: "Intermediate message before sub-agent denial",
+              activeExecutionMs: 100,
+              humanWaitMs: 0,
+            }),
+        }).transport,
+      },
+      shell: {
+        runCommandProcess: async () => {
+          downstreamRan = true;
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            stdout: "ran",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
 
       expect(result.exitCode).toBe(1);
       expect(downstreamRan).toBe(false);
@@ -1014,54 +959,56 @@ describe("executeIssue", () => {
     const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
     let commandCalls = 0;
 
-    try {
-      const result = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectDir,
-          stdoutIsTTY: false,
-          runStore: store,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          runCommandProcess: async () => {
-            commandCalls += 1;
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createFakeAgyTurnTransport({
+          promptTurn: async () =>
+            await Promise.resolve({
+              ok: false,
+              kind: "permission-denied",
+              message:
+                '`agy` prompt turn denied actions under `permissions: "accept-edits"`: command (Bash).',
+              exitCode: 0,
+              status: null,
+              finishedReason: "end_turn",
+              agyError: null,
+              deniedActions: [{ action: "command", display_name: "Bash" }],
+              stdout: "Attempted repair",
+              stderr: "",
+              excerpt: "Attempted repair",
+              activeExecutionMs: 100,
+              humanWaitMs: 0,
+            }),
+        }).transport,
+      },
+      shell: {
+        runCommandProcess: async () => {
+          commandCalls += 1;
 
-            return await Promise.resolve({
-              status: "exited",
-              exitCode: 1,
-              signal: null,
-              stdout: "",
-              stderr: "test failed",
-            });
-          },
-          agyTransport: createFakeAgyTurnTransport({
-            promptTurn: async () =>
-              await Promise.resolve({
-                ok: false,
-                kind: "permission-denied",
-                message:
-                  '`agy` prompt turn denied actions under `permissions: "accept-edits"`: command (Bash).',
-                exitCode: 0,
-                status: null,
-                finishedReason: "end_turn",
-                agyError: null,
-                deniedActions: [{ action: "command", display_name: "Bash" }],
-                stdout: "Attempted repair",
-                stderr: "",
-                excerpt: "Attempted repair",
-                activeExecutionMs: 100,
-                humanWaitMs: 0,
-              }),
-          }).transport,
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            signal: null,
+            stdout: "",
+            stderr: "test failed",
+          });
+        },
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
 
       expect(result.exitCode).toBe(1);
       expect(commandCalls).toBe(1);
@@ -1132,79 +1079,81 @@ describe("executeIssue", () => {
     let agyCallCount = 0;
     let downstreamRan = false;
 
-    try {
-      const result = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectDir,
-          stdoutIsTTY: false,
-          runStore: store,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          agyTransport: createFakeAgyTurnTransport({
-            promptTurn: async (options) => {
-              agyCallCount += 1;
-              await options.onSessionEstablished?.("conv-main-ok");
-
-              return await Promise.resolve({
-                ok: true,
-                conversationId: "conv-main-ok",
-                response: "Implemented changes",
-                stderr: "",
-                activeExecutionMs: 100,
-                humanWaitMs: 0,
-              });
-            },
-            summarizeTurn: async () => {
-              agyCallCount += 1;
-
-              return await Promise.resolve({
-                ok: false,
-                kind: "permission-denied",
-                message:
-                  "`agy` summarization turn denied actions under `--mode auto`: read_file (ReadFile).",
-                exitCode: 0,
-                status: "SUCCESS",
-                finishedReason: null,
-                agyError: null,
-                deniedActions: [
-                  { action: "read_file", display_name: "ReadFile" },
-                ],
-                stdout: JSON.stringify({
-                  conversation_id: "conv-main-ok",
-                  status: "SUCCESS",
-                  response: "Partial summary before denial",
-                  denied_actions: [
-                    { action: "read_file", display_name: "ReadFile" },
-                  ],
-                }),
-                stderr: "",
-                excerpt: "Partial summary before denial",
-                activeExecutionMs: 0,
-                humanWaitMs: 0,
-              });
-            },
-          }).transport,
-          runCommandProcess: async () => {
-            downstreamRan = true;
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createFakeAgyTurnTransport({
+          promptTurn: async (options) => {
+            agyCallCount += 1;
+            await options.onSessionEstablished?.("conv-main-ok");
 
             return await Promise.resolve({
-              status: "exited",
-              exitCode: 0,
-              signal: null,
-              stdout: "ran",
+              ok: true,
+              conversationId: "conv-main-ok",
+              response: "Implemented changes",
               stderr: "",
+              activeExecutionMs: 100,
+              humanWaitMs: 0,
             });
           },
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+          summarizeTurn: async () => {
+            agyCallCount += 1;
+
+            return await Promise.resolve({
+              ok: false,
+              kind: "permission-denied",
+              message:
+                "`agy` summarization turn denied actions under `--mode auto`: read_file (ReadFile).",
+              exitCode: 0,
+              status: "SUCCESS",
+              finishedReason: null,
+              agyError: null,
+              deniedActions: [
+                { action: "read_file", display_name: "ReadFile" },
+              ],
+              stdout: JSON.stringify({
+                conversation_id: "conv-main-ok",
+                status: "SUCCESS",
+                response: "Partial summary before denial",
+                denied_actions: [
+                  { action: "read_file", display_name: "ReadFile" },
+                ],
+              }),
+              stderr: "",
+              excerpt: "Partial summary before denial",
+              activeExecutionMs: 0,
+              humanWaitMs: 0,
+            });
+          },
+        }).transport,
+      },
+      shell: {
+        runCommandProcess: async () => {
+          downstreamRan = true;
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            stdout: "ran",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
 
       expect(result.exitCode).toBe(1);
       expect(agyCallCount).toBe(2);

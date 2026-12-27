@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  createAgyTurnTransport,
   createRunStore,
   executeIssue,
   executeRunsShow,
@@ -17,6 +18,7 @@ import type {
 
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "../../core/src/testing/fake-agy-readiness.ts";
+import { createFakeRunHost } from "../../core/src/testing/fake-run-host.ts";
 import {
   buildAccordionRows,
   buildDefaultExpandedNodes,
@@ -146,7 +148,6 @@ describe("denied_actions end-to-end surfacing", () => {
   test("surfaces non-empty stderr soft-deny across live progress, runs show (plain & JSON), and runs TUI accordion", async () => {
     const projectDir = makeTempProject(makePromptPipelineConfig("plan"));
     const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
-    const liveLines: string[] = [];
 
     const harness = createFakeAgyHarness({
       acpTurns: [
@@ -162,31 +163,30 @@ describe("denied_actions end-to-end surfacing", () => {
       ],
     });
 
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const result = await executeIssue(
-        ["135"],
-        {},
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdoutIsTTY: false,
-          runStore: store,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLines.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["135"], {}, fake.host);
 
       expect(result.exitCode).toBe(1);
 
-      const liveOutput = liveLines.join("\n");
+      const liveOutput = fake.stdoutLines.join("\n");
       expect(liveOutput).toContain(
         'Failure: Step "implement" failed: `agy` prompt turn denied actions under `permissions: "plan"`: command (Bash) ×2.'
       );
@@ -257,8 +257,6 @@ describe("denied_actions end-to-end surfacing", () => {
       dbPath: path.join(projectDirA, "runs.db"),
     });
 
-    const liveLinesA: string[] = [];
-
     const harnessA = createFakeAgyHarness({
       acpTurns: [
         {
@@ -270,31 +268,30 @@ describe("denied_actions end-to-end surfacing", () => {
       ],
     });
 
+    const fakeA = createFakeRunHost({
+      cwd: projectDirA,
+      env: harnessA.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store: storeA },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const resultA = await executeIssue(
-        ["135"],
-        {},
-        {
-          cwd: projectDirA,
-          env: harnessA.env(),
-          stdoutIsTTY: false,
-          runStore: storeA,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLinesA.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+      const resultA = await executeIssue(["135"], {}, fakeA.host);
 
       expect(resultA.exitCode).toBe(1);
 
-      const liveOutputA = liveLinesA.join("\n");
+      const liveOutputA = fakeA.stdoutLines.join("\n");
       expect(liveOutputA).toContain("  | Delegating checks to sub-agent");
       expect(liveOutputA).toContain("  | Sub-agent started");
       expect(liveOutputA).not.toContain('"conversation_id"');
@@ -333,8 +330,6 @@ describe("denied_actions end-to-end surfacing", () => {
       dbPath: path.join(projectDirB, "runs.db"),
     });
 
-    const liveLinesB: string[] = [];
-
     const harnessB = createFakeAgyHarness({
       acpTurns: [
         {
@@ -346,31 +341,30 @@ describe("denied_actions end-to-end surfacing", () => {
       ],
     });
 
+    const fakeB = createFakeRunHost({
+      cwd: projectDirB,
+      env: harnessB.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store: storeB },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const resultB = await executeIssue(
-        ["135"],
-        {},
-        {
-          cwd: projectDirB,
-          env: harnessB.env(),
-          stdoutIsTTY: false,
-          runStore: storeB,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLinesB.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+      const resultB = await executeIssue(["135"], {}, fakeB.host);
 
       expect(resultB.exitCode).toBe(1);
 
-      const liveOutputB = liveLinesB.join("\n");
+      const liveOutputB = fakeB.stdoutLines.join("\n");
       expect(liveOutputB).toContain(
         'Failure: Step "implement" failed: `agy` prompt turn denied actions under `permissions: "auto"`: write_file (WriteFile).'
       );
@@ -435,33 +429,36 @@ describe("denied_actions end-to-end surfacing", () => {
       ],
     });
 
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            signal: null,
+            stdout: "",
+            stderr: "test failed",
+          }),
+      },
+    });
+
     try {
-      const result = await executeIssue(
-        ["135"],
-        {},
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdoutIsTTY: false,
-          runStore: store,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          runCommandProcess: async () =>
-            await Promise.resolve({
-              status: "exited",
-              exitCode: 1,
-              signal: null,
-              stdout: "",
-              stderr: "test failed",
-            }),
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["135"], {}, fake.host);
 
       expect(result.exitCode).toBe(1);
 

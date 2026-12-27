@@ -5,12 +5,12 @@ import path from "node:path";
 
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
+import { normalizeSpinnerFactory } from "./run-host.ts";
 import {
   createRunExecutionSession,
   createRunExitCodeHandoff,
   createRunSignalScope,
   isPromptCancelledError,
-  normalizeSpinnerFactory,
   resolveInterruptedExitCode,
   runAgyReadinessCheck,
   runInteractiveConfirmationGate,
@@ -30,7 +30,10 @@ import {
   EXIT_TERMINATED,
 } from "./runtime.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
-import { createFakeSignalTarget } from "./testing/fake-run-host.ts";
+import {
+  createFakeRunHost,
+  createFakeSignalTarget,
+} from "./testing/fake-run-host.ts";
 
 const tempDirs: string[] = [];
 
@@ -210,20 +213,21 @@ describe("runProjectPreflight", () => {
       "prompts/plan.md": "Plan #{{issue.number}}",
     });
 
-    const stderrLines: string[] = [];
-
-    const result = await runProjectPreflight({
+    const fake = createFakeRunHost({
       cwd: projectRoot,
-      commandLabel: "hopper flow",
-      detectOriginRepo: async () =>
-        await Promise.resolve({ owner: "acme", repo: "hopper" }),
-      stderr: (line) => {
-        stderrLines.push(line);
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
       },
     });
 
+    const result = await runProjectPreflight({
+      host: fake.host,
+      commandLabel: "hopper flow",
+    });
+
     expect(result.ok).toBe(true);
-    expect(stderrLines).toEqual([]);
+    expect(fake.stderrLines).toEqual([]);
 
     if (result.ok) {
       expect(result.selectedPipelineName).toBe("work");
@@ -237,19 +241,23 @@ describe("runProjectPreflight", () => {
 
   it("parameterizes missing origin repo error by commandLabel", async () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
-    const stderrLines: string[] = [];
 
-    const result = await runProjectPreflight({
+    const fake = createFakeRunHost({
       cwd: projectRoot,
-      commandLabel: "hopper flow",
-      detectOriginRepo: async () => await Promise.resolve(null),
-      stderr: (line) => {
-        stderrLines.push(line);
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(null),
       },
     });
 
+    const result = await runProjectPreflight({
+      host: fake.host,
+      commandLabel: "hopper flow",
+    });
+
     expect(result).toEqual({ ok: false });
-    expect(stderrLines.join("\n")).toContain("Run `hopper flow` inside a git");
+    expect(fake.stderrLines.join("\n")).toContain(
+      "Run `hopper flow` inside a git"
+    );
   });
 });
 
@@ -257,69 +265,75 @@ describe("runAgyReadinessCheck", () => {
   it("skips spinner and succeeds for command-only pipelines", async () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
     const { factory, events } = createFakeSpinnerFactory();
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      tty: {
+        stdoutIsTTY: true,
+        spinner: factory,
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
 
     const result = await runAgyReadinessCheck({
+      host: fake.host,
+      signals,
       selectedPipelineName: "ci",
       selectedPipeline: CI_PIPELINE,
       location: {
         projectRoot,
         configPath: path.join(projectRoot, "hopper.json"),
       },
-      env: {},
-      stdoutIsTTY: true,
-      spinnerFactory: factory,
-      stderr: (line) => {
-        stderrLines.push(line);
-      },
-      signal: controller.signal,
-      getTerminationSignal: () => null,
     });
 
     expect(result).toEqual({ ok: true });
     expect(events).toEqual([]);
-    expect(stderrLines).toEqual([]);
+    expect(fake.stderrLines).toEqual([]);
   });
 
   it("maps interrupted agy preflight to 130/143 without stderr output", async () => {
     const projectRoot = createTempProject(PROMPT_PIPELINE_CONFIG);
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
+    let emitSigterm: (() => void) | null = null;
 
     const fakeAgy = createFakeAgyReadiness({
       discoverModels: () => {
-        controller.abort();
+        emitSigterm?.();
 
         return { ok: false, interrupted: true };
       },
     });
 
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      agy: {
+        readiness: fakeAgy.readiness,
+      },
+    });
+
+    emitSigterm = () => {
+      fake.emitSignal("SIGTERM");
+    };
+
+    using signals = createRunSignalScope(fake.host.signals);
+
     const result = await runAgyReadinessCheck({
+      host: fake.host,
+      signals,
       selectedPipelineName: "work",
       selectedPipeline: WORK_PIPELINE,
       location: {
         projectRoot,
         configPath: path.join(projectRoot, "hopper.json"),
       },
-      agyReadiness: fakeAgy.readiness,
-      env: {},
-      stdoutIsTTY: false,
-      stderr: (line) => {
-        stderrLines.push(line);
-      },
-      signal: controller.signal,
-      getTerminationSignal: () => "SIGTERM",
     });
 
     expect(result).toEqual({ ok: false, exitCode: 143 });
-    expect(stderrLines).toEqual([]);
+    expect(fake.stderrLines).toEqual([]);
   });
 
   it("formats HopperConfigValidationFailure to stderr and exits 1", async () => {
     const projectRoot = createTempProject(PROMPT_PIPELINE_CONFIG);
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
 
     const fakeAgy = createFakeAgyReadiness({
       discoverModels: {
@@ -333,25 +347,28 @@ describe("runAgyReadinessCheck", () => {
       },
     });
 
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      agy: {
+        readiness: fakeAgy.readiness,
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
+
     const result = await runAgyReadinessCheck({
+      host: fake.host,
+      signals,
       selectedPipelineName: "work",
       selectedPipeline: WORK_PIPELINE,
       location: {
         projectRoot,
         configPath: path.join(projectRoot, "hopper.json"),
       },
-      agyReadiness: fakeAgy.readiness,
-      env: {},
-      stdoutIsTTY: false,
-      stderr: (line) => {
-        stderrLines.push(line);
-      },
-      signal: controller.signal,
-      getTerminationSignal: () => null,
     });
 
     expect(result).toEqual({ ok: false, exitCode: 1 });
-    expect(stderrLines.join("\n")).toContain("agy");
+    expect(fake.stderrLines.join("\n")).toContain("agy");
   });
 });
 
@@ -378,31 +395,10 @@ describe("createRunExecutionSession", () => {
       },
     };
 
-    const stdoutLines: string[] = [];
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
-
-    try {
-      const session = await createRunExecutionSession({
-        originRepo: { owner: "acme", repo: "hopper" },
-        projectRoot,
-        selectedPipelineName: "ci",
-        selectedPipeline: CI_PIPELINE,
-        promptSnapshot: new Map(),
-        auth: { kind: "gh-cli" },
-        trigger: "flow",
-        flowId: "flow-20260509-070809-a1b2c3",
-        env: {},
-        stdout: (line) => {
-          stdoutLines.push(line);
-        },
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-        stdoutIsTTY: false,
-        signal: controller.signal,
-        forceKillSignal: controller.signal,
-        runStore: wrappedStore,
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store: wrappedStore },
+      shell: {
         runCommandProcess: async () =>
           await Promise.resolve({
             status: "exited",
@@ -411,6 +407,23 @@ describe("createRunExecutionSession", () => {
             stdout: "ok",
             stderr: "",
           }),
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
+
+    try {
+      const session = await createRunExecutionSession({
+        host: fake.host,
+        signals,
+        originRepo: { owner: "acme", repo: "hopper" },
+        projectRoot,
+        selectedPipelineName: "ci",
+        selectedPipeline: CI_PIPELINE,
+        promptSnapshot: new Map(),
+        auth: { kind: "gh-cli" },
+        trigger: "flow",
+        flowId: "flow-20260509-070809-a1b2c3",
       });
 
       const first = await session.runIssue({
@@ -429,7 +442,7 @@ describe("createRunExecutionSession", () => {
       expect(second.runId).not.toBeNull();
       expect(session.isRunStoreDegraded()).toBe(false);
       expect(session.persistedRunCount).toBe(2);
-      expect(stderrLines).toEqual([]);
+      expect(fake.stderrLines).toEqual([]);
 
       session.close();
       expect(closeCalls).toBe(0);
@@ -467,10 +480,17 @@ describe("createRunExecutionSession", () => {
       },
     };
 
-    const controller = new AbortController();
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "owned", open: () => ownedMock },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
 
     {
       using session = await createRunExecutionSession({
+        host: fake.host,
+        signals,
         originRepo: { owner: "acme", repo: "hopper" },
         projectRoot,
         selectedPipelineName: "ci",
@@ -478,13 +498,6 @@ describe("createRunExecutionSession", () => {
         promptSnapshot: new Map(),
         auth: { kind: "gh-cli" },
         trigger: "issue",
-        env: {},
-        stdout: () => {},
-        stderr: () => {},
-        stdoutIsTTY: false,
-        signal: controller.signal,
-        forceKillSignal: controller.signal,
-        openRunStore: () => ownedMock,
       });
 
       expect(session.isRunStoreDegraded()).toBe(false);
@@ -495,10 +508,36 @@ describe("createRunExecutionSession", () => {
 
   it("latches degradation once when opening an owned RunStore throws RunStoreError", async () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: {
+        kind: "owned",
+        open: () => {
+          throw new RunStoreError(
+            "/tmp/runs.db",
+            "corrupt-database",
+            "Database is corrupt"
+          );
+        },
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            stdout: "ok",
+            stderr: "",
+          }),
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
 
     using session = await createRunExecutionSession({
+      host: fake.host,
+      signals,
       originRepo: { owner: "acme", repo: "hopper" },
       projectRoot,
       selectedPipelineName: "ci",
@@ -507,34 +546,11 @@ describe("createRunExecutionSession", () => {
       auth: { kind: "gh-cli" },
       trigger: "flow",
       flowId: "flow-20260509-070809-a1b2c3",
-      env: {},
-      stdout: () => {},
-      stderr: (line) => {
-        stderrLines.push(line);
-      },
-      stdoutIsTTY: false,
-      signal: controller.signal,
-      forceKillSignal: controller.signal,
-      openRunStore: () => {
-        throw new RunStoreError(
-          "/tmp/runs.db",
-          "corrupt-database",
-          "Database is corrupt"
-        );
-      },
-      runCommandProcess: async () =>
-        await Promise.resolve({
-          status: "exited",
-          exitCode: 0,
-          signal: null,
-          stdout: "ok",
-          stderr: "",
-        }),
     });
 
     expect(session.isRunStoreDegraded()).toBe(true);
-    expect(stderrLines).toHaveLength(1);
-    expect(stderrLines[0]).toContain(
+    expect(fake.stderrLines).toHaveLength(1);
+    expect(fake.stderrLines[0]).toContain(
       "Run Store persistence disabled for this Flow (corrupt-database):"
     );
 
@@ -553,7 +569,7 @@ describe("createRunExecutionSession", () => {
     expect(second.runId).toBeNull();
     expect(second.isDegraded).toBe(true);
     expect(session.persistedRunCount).toBe(0);
-    expect(stderrLines).toHaveLength(1);
+    expect(fake.stderrLines).toHaveLength(1);
   });
 
   it("latches degradation once across subsequent Runs when createRun or mid-Run writes fail", async () => {
@@ -577,28 +593,10 @@ describe("createRunExecutionSession", () => {
       },
     };
 
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
-
-    try {
-      using session = await createRunExecutionSession({
-        originRepo: { owner: "acme", repo: "hopper" },
-        projectRoot,
-        selectedPipelineName: "ci",
-        selectedPipeline: CI_PIPELINE,
-        promptSnapshot: new Map(),
-        auth: { kind: "gh-cli" },
-        trigger: "flow",
-        flowId: "flow-20260509-070809-a1b2c3",
-        env: {},
-        stdout: () => {},
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-        stdoutIsTTY: false,
-        signal: controller.signal,
-        forceKillSignal: controller.signal,
-        runStore: failingMidRunStore,
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store: failingMidRunStore },
+      shell: {
         runCommandProcess: async () =>
           await Promise.resolve({
             status: "exited",
@@ -607,6 +605,23 @@ describe("createRunExecutionSession", () => {
             stdout: "ok",
             stderr: "",
           }),
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
+
+    try {
+      using session = await createRunExecutionSession({
+        host: fake.host,
+        signals,
+        originRepo: { owner: "acme", repo: "hopper" },
+        projectRoot,
+        selectedPipelineName: "ci",
+        selectedPipeline: CI_PIPELINE,
+        promptSnapshot: new Map(),
+        auth: { kind: "gh-cli" },
+        trigger: "flow",
+        flowId: "flow-20260509-070809-a1b2c3",
       });
 
       const first = await session.runIssue({
@@ -625,8 +640,8 @@ describe("createRunExecutionSession", () => {
       expect(second.isDegraded).toBe(true);
       expect(createRunCalls).toBe(1);
       expect(session.isRunStoreDegraded()).toBe(true);
-      expect(stderrLines).toHaveLength(1);
-      expect(stderrLines[0]).toContain(
+      expect(fake.stderrLines).toHaveLength(1);
+      expect(fake.stderrLines[0]).toContain(
         "Run Store persistence disabled for this Flow (io-error):"
       );
     } finally {
@@ -656,28 +671,10 @@ describe("createRunExecutionSession", () => {
       },
     };
 
-    const stderrLines: string[] = [];
-    const controller = new AbortController();
-
-    try {
-      using session = await createRunExecutionSession({
-        originRepo: { owner: "acme", repo: "hopper" },
-        projectRoot,
-        selectedPipelineName: "ci",
-        selectedPipeline: CI_PIPELINE,
-        promptSnapshot: new Map(),
-        auth: { kind: "gh-cli" },
-        trigger: "flow",
-        flowId: "flow-20260509-070809-a1b2c3",
-        env: {},
-        stdout: () => {},
-        stderr: (line) => {
-          stderrLines.push(line);
-        },
-        stdoutIsTTY: false,
-        signal: controller.signal,
-        forceKillSignal: controller.signal,
-        runStore: failingCreateStore,
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store: failingCreateStore },
+      shell: {
         runCommandProcess: async () =>
           await Promise.resolve({
             status: "exited",
@@ -686,6 +683,23 @@ describe("createRunExecutionSession", () => {
             stdout: "ok",
             stderr: "",
           }),
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
+
+    try {
+      using session = await createRunExecutionSession({
+        host: fake.host,
+        signals,
+        originRepo: { owner: "acme", repo: "hopper" },
+        projectRoot,
+        selectedPipelineName: "ci",
+        selectedPipeline: CI_PIPELINE,
+        promptSnapshot: new Map(),
+        auth: { kind: "gh-cli" },
+        trigger: "flow",
+        flowId: "flow-20260509-070809-a1b2c3",
       });
 
       const first = await session.runIssue({
@@ -705,8 +719,8 @@ describe("createRunExecutionSession", () => {
       expect(createRunCalls).toBe(1);
       expect(session.persistedRunCount).toBe(0);
       expect(session.isRunStoreDegraded()).toBe(true);
-      expect(stderrLines).toHaveLength(1);
-      expect(stderrLines[0]).toContain(
+      expect(fake.stderrLines).toHaveLength(1);
+      expect(fake.stderrLines[0]).toContain(
         "Run Store persistence disabled for this Flow (corrupt-database):"
       );
     } finally {
@@ -718,9 +732,6 @@ describe("createRunExecutionSession", () => {
     const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
     using store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
 
-    const stdoutLines: string[] = [];
-    const controller = new AbortController();
-
     // Advance by 1.5s on each clock tick so any duplicate timing measurement would diverge.
     let tickMs = Date.parse("2026-12-27T10:00:00.000Z");
 
@@ -731,7 +742,27 @@ describe("createRunExecutionSession", () => {
       return current;
     };
 
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      clock: { now },
+      store: { kind: "borrowed", store },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            stdout: "ok",
+            stderr: "",
+          }),
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
+
     using session = await createRunExecutionSession({
+      host: fake.host,
+      signals,
       originRepo: { owner: "acme", repo: "hopper" },
       projectRoot,
       selectedPipelineName: "ci",
@@ -739,24 +770,6 @@ describe("createRunExecutionSession", () => {
       promptSnapshot: new Map(),
       auth: { kind: "gh-cli" },
       trigger: "issue",
-      env: {},
-      stdout: (line) => {
-        stdoutLines.push(line);
-      },
-      stderr: () => {},
-      stdoutIsTTY: false,
-      now,
-      signal: controller.signal,
-      forceKillSignal: controller.signal,
-      runStore: store,
-      runCommandProcess: async () =>
-        await Promise.resolve({
-          status: "exited",
-          exitCode: 0,
-          signal: null,
-          stdout: "ok",
-          stderr: "",
-        }),
     });
 
     const outcome = await session.runIssue({
@@ -769,7 +782,7 @@ describe("createRunExecutionSession", () => {
     expect(persisted?.durationMs).toBe(outcome.durationMs);
     expect(outcome.durationMs).toBeGreaterThan(0);
 
-    const durationLine = stdoutLines.find((line) =>
+    const durationLine = fake.stdoutLines.find((line) =>
       line.startsWith("Duration: ")
     );
 

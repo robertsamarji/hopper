@@ -5,6 +5,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 
 import {
+  createAgyTurnTransport,
   createRunStore,
   executeFlow,
   executeIssue,
@@ -25,6 +26,7 @@ import type {
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import type { FakeAgyJsonObject } from "../../core/src/testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "../../core/src/testing/fake-agy-readiness.ts";
+import { createFakeRunHost } from "../../core/src/testing/fake-run-host.ts";
 import {
   buildAccordionRows,
   buildAllExpandedNodes,
@@ -394,30 +396,35 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       };
     };
 
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      clock: { now: () => new Date() },
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: promptDriver,
+        stdout: (line) => {
+          liveLines.push(line);
+        },
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const result = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: store,
-          promptAgentQuestions: promptDriver,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLines.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["154"], {}, fake.host);
 
       expect(result.exitCode).toBe(0);
 
@@ -577,28 +584,31 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       return { status: "cancelled", reason: "ctrl-c" };
     };
 
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: promptDriver,
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const result = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: store,
-          promptAgentQuestions: promptDriver,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["154"], {}, fake.host);
 
       expect(result.exitCode).toBe(130);
 
@@ -700,29 +710,33 @@ describe("Agent Questions cross-layer in-process E2E", () => {
         ],
       });
 
+      const fake = createFakeRunHost({
+        cwd: projectDir,
+        env: { ...harness.env(), ...testCase.extraEnv },
+        tty: {
+          stdinIsTTY: testCase.stdinIsTTY,
+          stdoutIsTTY: testCase.stdoutIsTTY,
+          stdout: (line) => {
+            liveLines.push(line);
+          },
+        },
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "hopper" }),
+          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext() }),
+        },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+      });
+
       try {
         // oxlint-disable-next-line no-await-in-loop -- Run each unattended environment scenario sequentially with isolated RunStore.
-        const result = await executeIssue(
-          ["154"],
-          {},
-          {
-            cwd: projectDir,
-            env: { ...harness.env(), ...testCase.extraEnv },
-            stdinIsTTY: testCase.stdinIsTTY,
-            stdoutIsTTY: testCase.stdoutIsTTY,
-            runStore: store,
-            detectOriginRepo: async () =>
-              await Promise.resolve({ owner: "acme", repo: "hopper" }),
-            resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-            fetchIssueContext: async () =>
-              await Promise.resolve({ ok: true, context: makeIssueContext() }),
-            agyReadiness: createReadyAgyReadiness(),
-            stdout: (line) => {
-              liveLines.push(line);
-            },
-            stderr: () => {},
-          }
-        );
+        const result = await executeIssue(["154"], {}, fake.host);
 
         expect(result.exitCode).toBe(1);
 
@@ -811,50 +825,53 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       ],
     });
 
+    const fakeA = createFakeRunHost({
+      cwd: projectDirA,
+      env: harnessA.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async ({ questions }) => {
+          await Bun.sleep(1150);
+          const [q1] = questions;
+
+          if (q1 === undefined) {
+            throw new Error("Expected question");
+          }
+
+          const answers: AgentQuestionAnswer[] = [
+            {
+              status: "answered",
+              questionIndex: q1.index,
+              selectedValues: ["fast"],
+              otherText: null,
+            },
+          ];
+
+          return {
+            status: "completed",
+            answers,
+            scrollbackLines: ["  Q1: Pick mode? -> Fast"],
+          };
+        },
+      },
+      store: { kind: "borrowed", store: storeA },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const resultA = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: projectDirA,
-          env: harnessA.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: storeA,
-          promptAgentQuestions: async ({ questions }) => {
-            await Bun.sleep(1150);
-            const [q1] = questions;
-
-            if (q1 === undefined) {
-              throw new Error("Expected question");
-            }
-
-            const answers: AgentQuestionAnswer[] = [
-              {
-                status: "answered",
-                questionIndex: q1.index,
-                selectedValues: ["fast"],
-                otherText: null,
-              },
-            ];
-
-            return {
-              status: "completed",
-              answers,
-              scrollbackLines: ["  Q1: Pick mode? -> Fast"],
-            };
-          },
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const resultA = await executeIssue(["154"], {}, fakeA.host);
 
       expect(resultA.exitCode).toBe(0);
 
@@ -890,50 +907,53 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       ],
     });
 
+    const fakeB = createFakeRunHost({
+      cwd: projectDirB,
+      env: harnessB.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async ({ questions }) => {
+          await Bun.sleep(20);
+          const [q1] = questions;
+
+          if (q1 === undefined) {
+            throw new Error("Expected question");
+          }
+
+          const answers: AgentQuestionAnswer[] = [
+            {
+              status: "answered",
+              questionIndex: q1.index,
+              selectedValues: ["slow"],
+              otherText: null,
+            },
+          ];
+
+          return {
+            status: "completed",
+            answers,
+            scrollbackLines: ["  Q1: Pick mode? -> Slow"],
+          };
+        },
+      },
+      store: { kind: "borrowed", store: storeB },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const resultB = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: projectDirB,
-          env: harnessB.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: storeB,
-          promptAgentQuestions: async ({ questions }) => {
-            await Bun.sleep(20);
-            const [q1] = questions;
-
-            if (q1 === undefined) {
-              throw new Error("Expected question");
-            }
-
-            const answers: AgentQuestionAnswer[] = [
-              {
-                status: "answered",
-                questionIndex: q1.index,
-                selectedValues: ["slow"],
-                otherText: null,
-              },
-            ];
-
-            return {
-              status: "completed",
-              answers,
-              scrollbackLines: ["  Q1: Pick mode? -> Slow"],
-            };
-          },
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const resultB = await executeIssue(["154"], {}, fakeB.host);
 
       expect(resultB.exitCode).toBe(1);
 
@@ -1020,49 +1040,52 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       ],
     });
 
+    const isolatedFake = createFakeRunHost({
+      cwd: isolatedDir,
+      env: isolatedHarness.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async ({ questions }) => {
+          const [q1] = questions;
+
+          if (q1 === undefined) {
+            throw new Error("Expected question");
+          }
+
+          const answers: AgentQuestionAnswer[] = [
+            {
+              status: "answered",
+              questionIndex: q1.index,
+              selectedValues: ["strict"],
+              otherText: null,
+            },
+          ];
+
+          return await Promise.resolve({
+            status: "completed",
+            answers,
+            scrollbackLines: ["  Q1: Use strict schema? -> Strict"],
+          });
+        },
+      },
+      store: { kind: "borrowed", store: isolatedStore },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const result = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: isolatedDir,
-          env: isolatedHarness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: isolatedStore,
-          promptAgentQuestions: async ({ questions }) => {
-            const [q1] = questions;
-
-            if (q1 === undefined) {
-              throw new Error("Expected question");
-            }
-
-            const answers: AgentQuestionAnswer[] = [
-              {
-                status: "answered",
-                questionIndex: q1.index,
-                selectedValues: ["strict"],
-                otherText: null,
-              },
-            ];
-
-            return await Promise.resolve({
-              status: "completed",
-              answers,
-              scrollbackLines: ["  Q1: Use strict schema? -> Strict"],
-            });
-          },
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["154"], {}, isolatedFake.host);
 
       expect(result.exitCode).toBe(0);
 
@@ -1157,49 +1180,52 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       ],
     });
 
+    const sharedFake = createFakeRunHost({
+      cwd: sharedDir,
+      env: sharedHarness.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async ({ questions }) => {
+          const [q1] = questions;
+
+          if (q1 === undefined) {
+            throw new Error("Expected question");
+          }
+
+          const answers: AgentQuestionAnswer[] = [
+            {
+              status: "answered",
+              questionIndex: q1.index,
+              selectedValues: ["alpha"],
+              otherText: null,
+            },
+          ];
+
+          return await Promise.resolve({
+            status: "completed",
+            answers,
+            scrollbackLines: ["  Q1: Shared choice? -> Alpha"],
+          });
+        },
+      },
+      store: { kind: "borrowed", store: sharedStore },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
-      const result = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: sharedDir,
-          env: sharedHarness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: sharedStore,
-          promptAgentQuestions: async ({ questions }) => {
-            const [q1] = questions;
-
-            if (q1 === undefined) {
-              throw new Error("Expected question");
-            }
-
-            const answers: AgentQuestionAnswer[] = [
-              {
-                status: "answered",
-                questionIndex: q1.index,
-                selectedValues: ["alpha"],
-                otherText: null,
-              },
-            ];
-
-            return await Promise.resolve({
-              status: "completed",
-              answers,
-              scrollbackLines: ["  Q1: Shared choice? -> Alpha"],
-            });
-          },
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["154"], {}, sharedFake.host);
 
       expect(result.exitCode).toBe(0);
 
@@ -1325,76 +1351,67 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     let verifyRuns = 0;
     let gateRuns = 0;
 
-    try {
-      const result = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: store,
-          promptAgentQuestions: async ({ questions }) => {
-            await Bun.sleep(15);
-            const [q1] = questions;
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async ({ questions }) => {
+          await Bun.sleep(15);
+          const [q1] = questions;
 
-            if (q1 === undefined) {
-              throw new Error("Expected question");
-            }
+          if (q1 === undefined) {
+            throw new Error("Expected question");
+          }
 
-            const firstOpt = q1.options[0]?.value ?? "yes";
+          const firstOpt = q1.options[0]?.value ?? "yes";
 
-            const answers: AgentQuestionAnswer[] = [
-              {
-                status: "answered",
-                questionIndex: q1.index,
-                selectedValues: [firstOpt],
-                otherText: null,
-              },
-            ];
+          const answers: AgentQuestionAnswer[] = [
+            {
+              status: "answered",
+              questionIndex: q1.index,
+              selectedValues: [firstOpt],
+              otherText: null,
+            },
+          ];
 
-            return {
-              status: "completed",
-              answers,
-              scrollbackLines: [`  Q1: ${q1.prompt} -> ${firstOpt}`],
-            };
-          },
-          runCommandProcess: async (command) => {
-            if (command === "bun test") {
-              verifyRuns += 1;
+          return {
+            status: "completed",
+            answers,
+            scrollbackLines: [`  Q1: ${q1.prompt} -> ${firstOpt}`],
+          };
+        },
+        stdout: (line) => {
+          liveLines.push(line);
+        },
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+      shell: {
+        runCommandProcess: async (command) => {
+          if (command === "bun test") {
+            verifyRuns += 1;
 
-              // Fail only on first attempt of first visit; succeed thereafter.
-              if (verifyRuns === 1) {
-                return await Promise.resolve({
-                  status: "exited",
-                  exitCode: 1,
-                  signal: null,
-                  stdout: "",
-                  stderr: "snapshot mismatch",
-                });
-              }
-
-              return await Promise.resolve({
-                status: "exited",
-                exitCode: 0,
-                signal: null,
-                stdout: "tests passed",
-                stderr: "",
-              });
-            }
-
-            gateRuns += 1;
-
-            // Fail first gate visit to trigger jump back to implement (visit #2).
-            if (gateRuns === 1) {
+            // Fail only on first attempt of first visit; succeed thereafter.
+            if (verifyRuns === 1) {
               return await Promise.resolve({
                 status: "exited",
                 exitCode: 1,
                 signal: null,
                 stdout: "",
-                stderr: "lint error",
+                stderr: "snapshot mismatch",
               });
             }
 
@@ -1402,22 +1419,37 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               status: "exited",
               exitCode: 0,
               signal: null,
-              stdout: "lint clean",
+              stdout: "tests passed",
               stderr: "",
             });
-          },
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLines.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+          }
+
+          gateRuns += 1;
+
+          // Fail first gate visit to trigger jump back to implement (visit #2).
+          if (gateRuns === 1) {
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 1,
+              signal: null,
+              stdout: "",
+              stderr: "lint error",
+            });
+          }
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            stdout: "lint clean",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    try {
+      const result = await executeIssue(["154"], {}, fake.host);
 
       expect(result.exitCode).toBe(0);
 
@@ -1502,35 +1534,43 @@ describe("Agent Questions cross-layer in-process E2E", () => {
       ],
     });
 
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        stdout: (line) => {
+          liveLines.push(line);
+        },
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(101), makeOpenIssue(102)],
+          }),
+        fetchIssueContext: async ({ issueNumber }) =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(issueNumber),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
       const result = await executeFlow(
         [],
         { yes: true, continueOnError: true },
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          runStore: store,
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(101), makeOpenIssue(102)],
-            }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLines.push(line);
-          },
-          stderr: () => {},
-        }
+        fake.host
       );
 
       expect(result.exitCode).toBe(1);
@@ -1628,52 +1668,56 @@ describe("Agent Questions cross-layer in-process E2E", () => {
 
     const promptChunks: string[] = [];
 
-    try {
-      const result = await executeIssue(
-        ["154"],
-        {},
-        {
-          cwd: projectDir,
-          env: harness.env(),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          runStore: store,
-          promptAgentQuestions: async (options) => {
-            const stdin = new PassThrough();
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async (options) => {
+          const stdin = new PassThrough();
 
-            const resultPromise = promptAgentQuestions({
-              ...options,
-              stdin,
-              stdout: {
-                write: (chunk) => {
-                  promptChunks.push(chunk);
+          const resultPromise = promptAgentQuestions({
+            ...options,
+            stdin,
+            stdout: {
+              write: (chunk) => {
+                promptChunks.push(chunk);
 
-                  return true;
-                },
+                return true;
               },
-            });
+            },
+          });
 
-            // Select option 2 ("Other (free text)"), type raw secret, press Enter.
-            stdin.write("\u001B[B");
-            stdin.write("\r");
-            stdin.write(rawSecret);
-            stdin.write("\r");
+          // Select option 2 ("Other (free text)"), type raw secret, press Enter.
+          stdin.write("\u001B[B");
+          stdin.write("\r");
+          stdin.write(rawSecret);
+          stdin.write("\r");
 
-            return await resultPromise;
-          },
-          detectOriginRepo: async () =>
-            await Promise.resolve({ owner: "acme", repo: "hopper" }),
-          resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLines.push(line);
-          },
-          stderr: () => {},
-        }
-      );
+          return await resultPromise;
+        },
+        stdout: (line) => {
+          liveLines.push(line);
+        },
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["154"], {}, fake.host);
 
       expect(result.exitCode).toBe(0);
 

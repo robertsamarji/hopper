@@ -30,8 +30,7 @@ import type {
   FetchGitHubIssueContextResult,
   GitHubIssueContext,
 } from "./github-issue-preamble.ts";
-import type { GhGraphqlProcessRunner } from "./github-issues.ts";
-import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
+import type { GitHubOriginRepo } from "./github-validation.ts";
 import type {
   CommandStep,
   IsolatedPromptStep,
@@ -180,10 +179,7 @@ export interface RunPipelineOptions {
   redactor?: SecretRedactor;
   signal?: AbortSignal;
   forceKillSignal?: AbortSignal;
-  cancelGracePeriodMs?: number;
   env?: NodeJS.ProcessEnv;
-  fetch?: GitHubFetch;
-  runGhProcess?: GhGraphqlProcessRunner;
   fetchIssueContext?: GitHubIssueContextFetcher;
   agyTransport?: AgyTurnTransport;
   agentQuestionPolicy?: AgentQuestionPolicy;
@@ -660,7 +656,6 @@ const runPipelineShellCommand = async (
     env: ctx.options.env,
     signal: ctx.options.signal,
     forceKillSignal: ctx.options.forceKillSignal,
-    cancelGracePeriodMs: ctx.options.cancelGracePeriodMs,
     redactor: ctx.redactor,
     runProcess: ctx.options.runCommandProcess,
   });
@@ -831,7 +826,6 @@ const runPipelinePromptTurn = async (
     env: ctx.options.env,
     signal: ctx.options.signal,
     forceKillSignal: ctx.options.forceKillSignal,
-    cancelGracePeriodMs: ctx.options.cancelGracePeriodMs,
     redactor: ctx.redactor,
     onSessionEstablished: (establishedSessionId) => {
       sessionEstablishedEmitted = true;
@@ -969,7 +963,6 @@ const executePromptStep = async (
       env: ctx.options.env,
       signal: ctx.options.signal,
       forceKillSignal: ctx.options.forceKillSignal,
-      cancelGracePeriodMs: ctx.options.cancelGracePeriodMs,
       redactor: ctx.redactor,
       onStderr:
         ctx.options.onAgyStderr === undefined
@@ -1468,8 +1461,6 @@ export const runPipeline = async (
       repo: options.repo,
       issueNumber: options.issueNumber,
       auth: options.auth,
-      fetch: options.fetch,
-      runGhProcess: options.runGhProcess,
       env: options.env,
     });
 

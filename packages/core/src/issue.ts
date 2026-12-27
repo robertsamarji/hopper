@@ -1,104 +1,34 @@
-import type { PromptSpinnerFactory } from "@bunli/core";
-
-import type { AgyReadiness } from "./agy-readiness.ts";
-import type { AgyTurnTransport } from "./agy-turn-transport.ts";
-import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import {
   evaluateFlowFilter,
   formatFlowFilterWarningReasons,
 } from "./flow-filter.ts";
-import { resolveGitHubAuth } from "./github-auth.ts";
-import type {
-  ResolvedGitHubAuth,
-  ResolveGitHubAuthOptions,
-} from "./github-auth.ts";
-import { fetchGitHubIssueContext } from "./github-issue-preamble.ts";
-import type {
-  FetchGitHubIssueContextOptions,
-  FetchGitHubIssueContextResult,
-  GitHubIssueContext,
-} from "./github-issue-preamble.ts";
-import type { GhGraphqlProcessRunner } from "./github-issues.ts";
-import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
-import type { PromptFilesystemAdapter } from "./hopper-config-preflight.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
 } from "./issue-target.ts";
 import type { ParsedIssueTarget } from "./issue-target.ts";
-import type {
-  AgentQuestionPolicy,
-  AgentQuestionPromptDriver,
-} from "./pipeline-runner.ts";
+import type { AgentQuestionPolicy } from "./pipeline-runner.ts";
+import { createRunHost } from "./run-host.ts";
+import type { RunHost } from "./run-host.ts";
 import {
   createRunExecutionSession,
-  isPromptCancelledError,
-  normalizeSpinnerFactory,
-  resolveInterruptedExitCode,
+  createRunSignalScope,
   runAgyReadinessCheck,
+  runInteractiveConfirmationGate,
   runProjectPreflight,
   withTtySpinner,
 } from "./run-orchestration.ts";
-import type { ProjectPreflightSuccess } from "./run-orchestration.ts";
-import type { RunProgressSpinnerFactory } from "./run-progress-view.ts";
-import type { RunStore } from "./run-store.ts";
-import {
-  createTwoStageSignalController,
-  defaultStderr,
-  defaultStdout,
-  EXIT_FAILURE,
-  EXIT_OK,
-  isCIEnv,
-} from "./runtime.ts";
 import type {
-  SignalEventTarget,
-  TerminationSignal,
-  TwoStageSignalController,
-} from "./runtime.ts";
+  ProjectPreflightSuccess,
+  RunSignalScope,
+} from "./run-orchestration.ts";
+import { EXIT_FAILURE, EXIT_OK } from "./runtime.ts";
 
 export interface IssueFlagInput {
   pipeline?: string;
   yes?: boolean;
-}
-
-export interface IssuePrompt {
-  confirm: (
-    message: string,
-    options?: { default?: boolean }
-  ) => Promise<boolean>;
-}
-
-export interface IssueRunOptions {
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  homeDir?: string;
-  credentialsFilePath?: string;
-  stdinIsTTY?: boolean;
-  stdoutIsTTY?: boolean;
-  isCI?: boolean;
-  stdout?: (line: string) => void;
-  stderr?: (line: string) => void;
-  prompt?: IssuePrompt;
-  promptAgentQuestions?: AgentQuestionPromptDriver;
-  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory;
-  now?: () => Date;
-  signal?: AbortSignal;
-  signalTarget?: SignalEventTarget;
-  cancelGracePeriodMs?: number;
-  fs?: PromptFilesystemAdapter;
-  detectOriginRepo?: (cwd: string) => Promise<GitHubOriginRepo | null>;
-  resolveAuth?: (
-    options?: ResolveGitHubAuthOptions
-  ) => Promise<ResolvedGitHubAuth>;
-  fetchIssueContext?: (
-    options: FetchGitHubIssueContextOptions
-  ) => Promise<FetchGitHubIssueContextResult>;
-  runStore?: RunStore;
-  fetch?: GitHubFetch;
-  runGhProcess?: GhGraphqlProcessRunner;
-  agyReadiness?: AgyReadiness;
-  agyTransport?: AgyTurnTransport;
-  runCommandProcess?: ShellCommandProcessRunner;
 }
 
 export interface IssueCommandResult {
@@ -111,36 +41,25 @@ interface LocalPreflightSuccess extends ProjectPreflightSuccess {
 
 type LocalPreflightResult = LocalPreflightSuccess | { ok: false };
 
-type WarningGateOutcome =
-  | { status: "proceed" }
-  | { status: "exit"; exitCode: number };
-
-const defaultNow = (): Date => new Date();
-
 const runLocalAndRepoPreflight = async (
   positional: readonly string[],
   flags: IssueFlagInput,
-  options: IssueRunOptions,
-  cwd: string,
-  stderr: (line: string) => void
+  host: RunHost
 ): Promise<LocalPreflightResult> => {
   // 1. Parse <target>
   const parsedArgs = parseIssueCommandArgs(positional);
 
   if (!parsedArgs.ok) {
-    stderr(parsedArgs.error);
+    host.tty.stderr(parsedArgs.error);
 
     return { ok: false };
   }
 
   // 2. Local config checks + detectGitHubOriginRepo(projectRoot)
   const projectPreflight = await runProjectPreflight({
-    cwd,
+    host,
     pipeline: flags.pipeline,
     commandLabel: "hopper issue",
-    fs: options.fs,
-    detectOriginRepo: options.detectOriginRepo,
-    stderr,
   });
 
   if (!projectPreflight.ok) {
@@ -154,7 +73,7 @@ const runLocalAndRepoPreflight = async (
   );
 
   if (!repoCheck.ok) {
-    stderr(repoCheck.error);
+    host.tty.stderr(repoCheck.error);
 
     return { ok: false };
   }
@@ -165,98 +84,20 @@ const runLocalAndRepoPreflight = async (
   };
 };
 
-const evaluateWarningGate = async (params: {
-  issue: Pick<GitHubIssueContext["issue"], "number" | "title" | "state">;
-  reasons: readonly string[];
-  yes: boolean;
-  stdinIsTTY: boolean;
-  prompt?: IssuePrompt;
-  stderr: (line: string) => void;
-  signal: AbortSignal;
-  getTerminationSignal: () => TerminationSignal | null;
-}): Promise<WarningGateOutcome> => {
-  if (params.reasons.length === 0) {
-    return { status: "proceed" };
-  }
-
-  const isClosed = params.issue.state.toUpperCase() === "CLOSED";
-  const closedTag = isClosed ? " [CLOSED]" : "";
-
-  if (params.yes) {
-    params.stderr(
-      `Warning: Proceeding anyway (--yes) for Issue #${params.issue.number}${closedTag}: ${params.reasons.join(" ")}`
-    );
-
-    return { status: "proceed" };
-  }
-
-  params.stderr(
-    `Issue #${params.issue.number}: ${params.issue.title}${closedTag}`
-  );
-
-  for (const reason of params.reasons) {
-    params.stderr(`  - ${reason}`);
-  }
-
-  if (!params.stdinIsTTY || params.prompt === undefined) {
-    params.stderr(
-      "Cannot prompt in non-interactive mode. Re-run with --yes (-y) to proceed anyway."
-    );
-
-    return { status: "exit", exitCode: EXIT_FAILURE };
-  }
-
-  try {
-    const confirmed = await params.prompt.confirm("Proceed anyway?", {
-      default: false,
-    });
-
-    if (params.signal.aborted) {
-      return {
-        status: "exit",
-        exitCode: resolveInterruptedExitCode(params.getTerminationSignal()),
-      };
-    }
-
-    if (!confirmed) {
-      return { status: "exit", exitCode: EXIT_OK };
-    }
-
-    return { status: "proceed" };
-  } catch (error) {
-    if (
-      (error instanceof Error && isPromptCancelledError(error)) ||
-      params.signal.aborted
-    ) {
-      return {
-        status: "exit",
-        exitCode: resolveInterruptedExitCode(params.getTerminationSignal()),
-      };
-    }
-
-    throw error;
-  }
-};
-
 const runRecordedPipeline = async (params: {
   preflight: LocalPreflightSuccess;
   auth: ResolvedGitHubAuth;
   issueContext: GitHubIssueContext;
-  options: IssueRunOptions;
-  env: NodeJS.ProcessEnv;
-  now: () => Date;
-  stdout: (line: string) => void;
-  stderr: (line: string) => void;
-  stdoutIsTTY: boolean;
+  host: RunHost;
+  signals: RunSignalScope;
   agentQuestionPolicy: AgentQuestionPolicy;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  combinedSignal: AbortSignal;
-  signalController: TwoStageSignalController;
 }): Promise<IssueCommandResult> => {
-  const { preflight, auth, issueContext, options, env, now, stdout, stderr } =
+  const { preflight, auth, issueContext, host, signals, agentQuestionPolicy } =
     params;
 
   using session = await createRunExecutionSession({
+    host,
+    signals,
     originRepo: preflight.originRepo,
     projectRoot: preflight.location.projectRoot,
     selectedPipelineName: preflight.selectedPipelineName,
@@ -264,23 +105,7 @@ const runRecordedPipeline = async (params: {
     promptSnapshot: preflight.promptSnapshot,
     auth,
     trigger: "issue",
-    env,
-    homeDir: options.homeDir,
-    credentialsFilePath: options.credentialsFilePath,
-    stdout,
-    stderr,
-    stdoutIsTTY: params.stdoutIsTTY,
-    spinnerFactory: params.spinnerFactory,
-    now,
-    signal: params.combinedSignal,
-    forceKillSignal: params.signalController.forceKillSignal,
-    cancelGracePeriodMs: options.cancelGracePeriodMs,
-    runStore: options.runStore,
-    fetch: options.fetch,
-    runGhProcess: options.runGhProcess,
-    agyTransport: options.agyTransport,
-    agentQuestionPolicy: params.agentQuestionPolicy,
-    runCommandProcess: options.runCommandProcess,
+    agentQuestionPolicy,
   });
 
   const { pipelineResult } = await session.runIssue({
@@ -293,11 +118,7 @@ const runRecordedPipeline = async (params: {
   }
 
   if (pipelineResult.kind === "interrupted") {
-    return {
-      exitCode: resolveInterruptedExitCode(
-        params.signalController.terminationSignal
-      ),
-    };
+    return { exitCode: signals.interruptedExitCode() };
   }
 
   return { exitCode: EXIT_FAILURE };
@@ -314,67 +135,51 @@ type RemotePreflightResult =
 const runRemotePreflightAndGate = async (params: {
   preflight: LocalPreflightSuccess;
   flags: IssueFlagInput;
-  options: IssueRunOptions;
-  env: NodeJS.ProcessEnv;
-  stderr: (line: string) => void;
-  stdinIsTTY: boolean;
-  stdoutIsTTY: boolean;
-  spinnerFactory?: RunProgressSpinnerFactory;
-  combinedSignal: AbortSignal;
-  signalController: TwoStageSignalController;
+  host: RunHost;
+  signals: RunSignalScope;
 }): Promise<RemotePreflightResult> => {
-  const { preflight, flags, options, env, stderr } = params;
+  const { preflight, flags, host, signals } = params;
 
   // 4. resolveGitHubAuth + single fetchGitHubIssueContext
-  const resolveAuthFn = options.resolveAuth ?? resolveGitHubAuth;
-
-  const auth = await resolveAuthFn({
-    env,
+  const auth = await host.github.resolveAuth({
+    env: host.env,
     cwd: preflight.location.projectRoot,
-    homeDir: options.homeDir,
-    credentialsFilePath: options.credentialsFilePath,
-    onWarning: stderr,
+    homeDir: host.homeDir,
+    credentialsFilePath: host.credentialsFilePath,
+    onWarning: host.tty.stderr,
   });
 
-  const fetchIssueFn = options.fetchIssueContext ?? fetchGitHubIssueContext;
-
   const issueResult = await withTtySpinner(
-    params.stdoutIsTTY,
-    params.spinnerFactory,
+    host.tty.stdoutIsTTY,
+    host.tty.spinnerFactory,
     `Fetching issue #${preflight.target.issueNumber} from ${preflight.originRepo.owner}/${preflight.originRepo.repo}...`,
     async () =>
-      await fetchIssueFn({
+      await host.github.fetchIssueContext({
         repo: preflight.originRepo,
         issueNumber: preflight.target.issueNumber,
         auth,
-        env,
-        fetch: options.fetch,
-        runGhProcess: options.runGhProcess,
-        signal: params.combinedSignal,
+        env: host.env,
+        signal: signals.signal,
       })
   );
 
   if (!issueResult.ok) {
-    if (issueResult.reason === "interrupted" || params.combinedSignal.aborted) {
+    if (issueResult.reason === "interrupted" || signals.isAborted) {
       return {
         ok: false,
-        exitCode: resolveInterruptedExitCode(
-          params.signalController.terminationSignal
-        ),
+        exitCode: signals.interruptedExitCode(),
       };
     }
 
-    stderr(issueResult.message);
+    host.tty.stderr(issueResult.message);
 
     return { ok: false, exitCode: EXIT_FAILURE };
   }
 
-  if (params.combinedSignal.aborted) {
+  if (signals.isAborted) {
     return {
       ok: false,
-      exitCode: resolveInterruptedExitCode(
-        params.signalController.terminationSignal
-      ),
+      exitCode: signals.interruptedExitCode(),
     };
   }
 
@@ -391,34 +196,36 @@ const runRemotePreflightAndGate = async (params: {
     flowEvaluation
   );
 
-  const gateOutcome = await evaluateWarningGate({
-    issue: issueContext.issue,
-    reasons: warningReasons,
-    yes: flags.yes === true,
-    stdinIsTTY: params.stdinIsTTY,
-    prompt: options.prompt,
-    stderr,
-    signal: params.combinedSignal,
-    getTerminationSignal: () => params.signalController.terminationSignal,
-  });
+  if (warningReasons.length > 0) {
+    const isClosed = issueContext.issue.state.toUpperCase() === "CLOSED";
+    const closedTag = isClosed ? " [CLOSED]" : "";
 
-  if (gateOutcome.status === "exit") {
-    return { ok: false, exitCode: gateOutcome.exitCode };
+    const gateOutcome = await runInteractiveConfirmationGate({
+      tty: host.tty,
+      signals,
+      yes: flags.yes === true,
+      previewLines: [
+        `Issue #${issueContext.issue.number}: ${issueContext.issue.title}${closedTag}`,
+        ...warningReasons.map((reason) => `  - ${reason}`),
+      ],
+      promptMessage: "Proceed anyway?",
+      nonInteractiveMessage:
+        "Cannot prompt in non-interactive mode. Re-run with --yes (-y) to proceed anyway.",
+      yesWarningLine: `Warning: Proceeding anyway (--yes) for Issue #${issueContext.issue.number}${closedTag}: ${warningReasons.join(" ")}`,
+    });
+
+    if (gateOutcome.status === "exit") {
+      return { ok: false, exitCode: gateOutcome.exitCode };
+    }
   }
 
   // 6. runAgyPreflight (skipped automatically for command-only pipelines)
   const agyCheck = await runAgyReadinessCheck({
+    host,
+    signals,
     selectedPipelineName: preflight.selectedPipelineName,
     selectedPipeline: preflight.selectedPipeline,
     location: preflight.location,
-    agyReadiness: options.agyReadiness,
-    env,
-    homeDir: options.homeDir,
-    stdoutIsTTY: params.stdoutIsTTY,
-    spinnerFactory: params.spinnerFactory,
-    stderr,
-    signal: params.combinedSignal,
-    getTerminationSignal: () => params.signalController.terminationSignal,
   });
 
   if (!agyCheck.ok) {
@@ -431,96 +238,54 @@ const runRemotePreflightAndGate = async (params: {
 export const executeIssue = async (
   positional: readonly string[],
   flags: IssueFlagInput = {},
-  options: IssueRunOptions = {}
+  host: RunHost = createRunHost()
 ): Promise<IssueCommandResult> => {
-  const stdout = options.stdout ?? defaultStdout;
-  const stderr = options.stderr ?? defaultStderr;
-  const env = options.env ?? process.env;
-  const cwd = options.cwd ?? process.cwd();
-  const now = options.now ?? defaultNow;
-  const stdinIsTTY = options.stdinIsTTY ?? process.stdin.isTTY;
-  const stdoutIsTTY = options.stdoutIsTTY ?? process.stdout.isTTY;
-  const isCI = options.isCI ?? isCIEnv(env);
-  const isAttended = stdinIsTTY && stdoutIsTTY && !isCI;
-  const spinnerFactory = normalizeSpinnerFactory(options.spinner);
+  const isAttended =
+    host.tty.stdinIsTTY && host.tty.stdoutIsTTY && !host.tty.isCI;
 
-  const preflight = await runLocalAndRepoPreflight(
-    positional,
-    flags,
-    options,
-    cwd,
-    stderr
-  );
+  const preflight = await runLocalAndRepoPreflight(positional, flags, host);
 
   if (!preflight.ok) {
     return { exitCode: EXIT_FAILURE };
   }
 
-  const signalController = createTwoStageSignalController({
-    target: options.signalTarget,
+  using signals = createRunSignalScope(host.signals);
+
+  if (signals.isAborted) {
+    return { exitCode: signals.interruptedExitCode() };
+  }
+
+  const remote = await runRemotePreflightAndGate({
+    preflight,
+    flags,
+    host,
+    signals,
   });
 
-  const combinedSignal =
-    options.signal === undefined
-      ? signalController.signal
-      : AbortSignal.any([signalController.signal, options.signal]);
-
-  try {
-    if (combinedSignal.aborted) {
-      return {
-        exitCode: resolveInterruptedExitCode(
-          signalController.terminationSignal
-        ),
-      };
-    }
-
-    const remote = await runRemotePreflightAndGate({
-      preflight,
-      flags,
-      options,
-      env,
-      stderr,
-      stdinIsTTY,
-      stdoutIsTTY,
-      spinnerFactory,
-      combinedSignal,
-      signalController,
-    });
-
-    if (!remote.ok) {
-      return { exitCode: remote.exitCode };
-    }
-
-    // 7. Create Run Execution Session -> runPipeline
-    const agentQuestionPolicy: AgentQuestionPolicy = isAttended
-      ? {
-          mode: "attended",
-          promptQuestions: options.promptAgentQuestions,
-          onRawCtrlC: () => {
-            signalController.triggerSigint();
-          },
-        }
-      : {
-          mode: "unattended",
-          context: isCI ? "ci" : "non-tty",
-        };
-
-    return await runRecordedPipeline({
-      preflight,
-      auth: remote.auth,
-      issueContext: remote.issueContext,
-      options,
-      env,
-      now,
-      stdout,
-      stderr,
-      stdoutIsTTY,
-      agentQuestionPolicy,
-      spinnerFactory,
-      combinedSignal,
-      signalController,
-    });
-  } finally {
-    signalController.dispose();
+  if (!remote.ok) {
+    return { exitCode: remote.exitCode };
   }
+
+  // 7. Create Run Execution Session -> runPipeline
+  const agentQuestionPolicy: AgentQuestionPolicy = isAttended
+    ? {
+        mode: "attended",
+        promptQuestions: host.tty.promptAgentQuestions,
+        onRawCtrlC: () => {
+          signals.triggerSigint();
+        },
+      }
+    : {
+        mode: "unattended",
+        context: host.tty.isCI ? "ci" : "non-tty",
+      };
+
+  return await runRecordedPipeline({
+    preflight,
+    auth: remote.auth,
+    issueContext: remote.issueContext,
+    host,
+    signals,
+    agentQuestionPolicy,
+  });
 };

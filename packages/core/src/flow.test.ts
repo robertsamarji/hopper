@@ -6,15 +6,15 @@ import path from "node:path";
 import { createAgyReadiness } from "./agy-readiness.ts";
 import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import { executeFlow, parseFlowLimitFlag } from "./flow.ts";
-import type { FlowPrompt, FlowRunOptions } from "./flow.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { FetchOpenRepositoryIssuesResult } from "./github-issues.ts";
 import type { HopperConfig } from "./hopper-config-schema.ts";
+import type { RunConfirmPrompt, RunHostOverrides } from "./run-host.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
-import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
+import { createFakeRunHost } from "./testing/fake-run-host.ts";
 
 const tempDirs: string[] = [];
 
@@ -123,82 +123,72 @@ const makeIssueContext = (
   parent: null,
 });
 
-const createFakeSignalTarget = () => {
-  const listeners = new Map<TerminationSignal, Set<() => void>>([
-    ["SIGINT", new Set()],
-    ["SIGTERM", new Set()],
-  ]);
-
-  const target: SignalEventTarget = {
-    on: (event, listener) => {
-      listeners.get(event)?.add(listener);
-    },
-    off: (event, listener) => {
-      listeners.get(event)?.delete(listener);
-    },
-  };
-
-  const emit = (signal: TerminationSignal): void => {
-    for (const listener of listeners.get(signal) ?? []) {
-      listener();
-    }
-  };
-
-  return { target, emit };
-};
-
 const createBaseHarness = (
   config: HopperConfig = COMMAND_ONLY_CONFIG,
-  overrides: Partial<FlowRunOptions> = {}
+  overrides: RunHostOverrides = {}
 ) => {
   const cwd = createTempProject(config);
-  const stdoutLines: string[] = [];
-  const stderrLines: string[] = [];
   const storePath = path.join(cwd, "runs.db");
   const runStore = createRunStore({ dbPath: storePath });
 
-  const options: FlowRunOptions = {
+  const fake = createFakeRunHost({
     cwd,
-    env: {},
-    stdinIsTTY: true,
-    stdoutIsTTY: false,
-    stdout: (line) => {
-      stdoutLines.push(line);
+    env: overrides.env ?? {},
+    homeDir: overrides.homeDir,
+    credentialsFilePath: overrides.credentialsFilePath,
+    tty: {
+      stdinIsTTY: true,
+      stdoutIsTTY: false,
+      ...overrides.tty,
     },
-    stderr: (line) => {
-      stderrLines.push(line);
+    signals: overrides.signals,
+    clock: {
+      generateFlowId: () => "flow-20261224-020000-abcdef",
+      ...overrides.clock,
     },
-    detectOriginRepo: async () =>
-      await Promise.resolve({ owner: "acme", repo: "hopper" }),
-    resolveAuth: async () =>
-      await Promise.resolve({
-        kind: "token",
-        token: "ghp_test_token_123",
-        source: "hopper-env",
-      }),
-    fetchOpenIssues: async () =>
-      await Promise.resolve({
-        ok: true,
-        issues: [makeOpenIssue(10), makeOpenIssue(2)],
-      }),
-    fetchIssueContext: async ({ issueNumber }) =>
-      await Promise.resolve({
-        ok: true,
-        context: makeIssueContext(issueNumber),
-      }),
-    runCommandProcess: async (command) =>
-      await Promise.resolve({
-        status: "exited",
-        exitCode: 0,
-        stdout: `${command}\n`,
-        stderr: "",
-      }),
-    generateFlowId: () => "flow-20261224-020000-abcdef",
-    runStore,
-    ...overrides,
-  };
+    github: {
+      detectOriginRepo: async () =>
+        await Promise.resolve({ owner: "acme", repo: "hopper" }),
+      resolveAuth: async () =>
+        await Promise.resolve({
+          kind: "token",
+          token: "ghp_test_token_123",
+          source: "hopper-env",
+        }),
+      fetchOpenIssues: async () =>
+        await Promise.resolve({
+          ok: true,
+          issues: [makeOpenIssue(10), makeOpenIssue(2)],
+        }),
+      fetchIssueContext: async ({ issueNumber }) =>
+        await Promise.resolve({
+          ok: true,
+          context: makeIssueContext(issueNumber),
+        }),
+      ...overrides.github,
+    },
+    agy: overrides.agy,
+    shell: {
+      runCommandProcess: async (command) =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: `${command}\n`,
+          stderr: "",
+        }),
+      ...overrides.shell,
+    },
+    store: overrides.store ?? { kind: "borrowed", store: runStore },
+  });
 
-  return { cwd, stdoutLines, stderrLines, runStore, options };
+  return {
+    cwd,
+    stdoutLines: fake.stdoutLines,
+    stderrLines: fake.stderrLines,
+    emitSignal: fake.emitSignal,
+    runStore,
+    host: fake.host,
+  };
 };
 
 describe("parseFlowLimitFlag", () => {
@@ -219,10 +209,10 @@ describe("parseFlowLimitFlag", () => {
 
 describe("executeFlow CLI validation & early exits", () => {
   it("rejects unexpected positional arguments with exit 1", async () => {
-    const { stderrLines, runStore, options } = createBaseHarness();
+    const { stderrLines, runStore, host } = createBaseHarness();
 
     try {
-      const result = await executeFlow(["extra"], {}, options);
+      const result = await executeFlow(["extra"], {}, host);
 
       expect(result.exitCode).toBe(1);
       expect(stderrLines.join("\n")).toContain(
@@ -234,10 +224,10 @@ describe("executeFlow CLI validation & early exits", () => {
   });
 
   it("rejects invalid --limit values with exit 1", async () => {
-    const { stderrLines, runStore, options } = createBaseHarness();
+    const { stderrLines, runStore, host } = createBaseHarness();
 
     try {
-      const result = await executeFlow([], { limit: "0" }, options);
+      const result = await executeFlow([], { limit: "0" }, host);
 
       expect(result.exitCode).toBe(1);
       expect(stderrLines.join("\n")).toContain('Invalid --limit value "0"');
@@ -250,28 +240,34 @@ describe("executeFlow CLI validation & early exits", () => {
     let promptCalled = false;
     let flowIdCalled = false;
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       PROMPT_PIPELINE_CONFIG,
       {
-        fetchOpenIssues: async () =>
-          await Promise.resolve({ ok: true, issues: [] }),
-        prompt: {
-          confirm: async () => {
-            promptCalled = true;
+        github: {
+          fetchOpenIssues: async () =>
+            await Promise.resolve({ ok: true, issues: [] }),
+        },
+        tty: {
+          prompt: {
+            confirm: async () => {
+              promptCalled = true;
 
-            return await Promise.resolve(true);
+              return await Promise.resolve(true);
+            },
           },
         },
-        generateFlowId: () => {
-          flowIdCalled = true;
+        clock: {
+          generateFlowId: () => {
+            flowIdCalled = true;
 
-          return "flow-unused";
+            return "flow-unused";
+          },
         },
       }
     );
 
     try {
-      const result = await executeFlow([], {}, options);
+      const result = await executeFlow([], {}, host);
 
       expect(result.exitCode).toBe(0);
       expect(promptCalled).toBe(false);
@@ -284,22 +280,26 @@ describe("executeFlow CLI validation & early exits", () => {
   });
 
   it("exits 0 on 0 matching open issues distinguishing repo count", async () => {
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
       {
-        fetchOpenIssues: async () =>
-          await Promise.resolve({
-            ok: true,
-            issues: [
-              makeOpenIssue(1, { labels: [] }),
-              makeOpenIssue(2, { issueDependenciesSummary: { blockedBy: 1 } }),
-            ],
-          }),
+        github: {
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [
+                makeOpenIssue(1, { labels: [] }),
+                makeOpenIssue(2, {
+                  issueDependenciesSummary: { blockedBy: 1 },
+                }),
+              ],
+            }),
+        },
       }
     );
 
     try {
-      const result = await executeFlow([], {}, options);
+      const result = await executeFlow([], {}, host);
 
       expect(result.exitCode).toBe(0);
       expect(stdoutLines[0]).toBe(
@@ -314,25 +314,31 @@ describe("executeFlow CLI validation & early exits", () => {
     let promptCalled = false;
     let flowIdCalled = false;
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       PROMPT_PIPELINE_CONFIG,
       {
-        fetchOpenIssues: async () =>
-          await Promise.resolve({
-            ok: true,
-            issues: [makeOpenIssue(30), makeOpenIssue(5), makeOpenIssue(12)],
-          }),
-        prompt: {
-          confirm: async () => {
-            promptCalled = true;
+        github: {
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [makeOpenIssue(30), makeOpenIssue(5), makeOpenIssue(12)],
+            }),
+        },
+        tty: {
+          prompt: {
+            confirm: async () => {
+              promptCalled = true;
 
-            return await Promise.resolve(true);
+              return await Promise.resolve(true);
+            },
           },
         },
-        generateFlowId: () => {
-          flowIdCalled = true;
+        clock: {
+          generateFlowId: () => {
+            flowIdCalled = true;
 
-          return "flow-unused";
+            return "flow-unused";
+          },
         },
       }
     );
@@ -341,7 +347,7 @@ describe("executeFlow CLI validation & early exits", () => {
       const result = await executeFlow(
         [],
         { dryRun: true, yes: true, limit: "2" },
-        options
+        host
       );
 
       expect(result.exitCode).toBe(0);
@@ -362,27 +368,31 @@ describe("executeFlow CLI validation & early exits", () => {
   it("handles --dry-run without --limit and without -y, listing all eligible issues in number ASC order", async () => {
     let promptCalled = false;
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       PROMPT_PIPELINE_CONFIG,
       {
-        stdinIsTTY: false,
-        fetchOpenIssues: async () =>
-          await Promise.resolve({
-            ok: true,
-            issues: [makeOpenIssue(30), makeOpenIssue(5), makeOpenIssue(12)],
-          }),
-        prompt: {
-          confirm: async () => {
-            promptCalled = true;
+        tty: {
+          stdinIsTTY: false,
+          prompt: {
+            confirm: async () => {
+              promptCalled = true;
 
-            return await Promise.resolve(true);
+              return await Promise.resolve(true);
+            },
           },
+        },
+        github: {
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [makeOpenIssue(30), makeOpenIssue(5), makeOpenIssue(12)],
+            }),
         },
       }
     );
 
     try {
-      const result = await executeFlow([], { dryRun: true }, options);
+      const result = await executeFlow([], { dryRun: true }, host);
 
       expect(result.exitCode).toBe(0);
       expect(promptCalled).toBe(false);
@@ -404,7 +414,7 @@ describe("executeFlow confirmation gate", () => {
   it("prompts before agy preflight and exits 0 with Flow cancelled. on decline", async () => {
     const callOrder: string[] = [];
 
-    const prompt: FlowPrompt = {
+    const prompt: RunConfirmPrompt = {
       confirm: async (message) => {
         callOrder.push(`prompt:${message}`);
 
@@ -412,26 +422,28 @@ describe("executeFlow confirmation gate", () => {
       },
     };
 
-    const { stdoutLines, stderrLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, stderrLines, runStore, host } = createBaseHarness(
       PROMPT_PIPELINE_CONFIG,
       {
-        prompt,
-        agyReadiness: createFakeAgyReadiness({
-          discoverModels: () => {
-            callOrder.push("agy");
+        tty: { prompt },
+        agy: {
+          readiness: createFakeAgyReadiness({
+            discoverModels: () => {
+              callOrder.push("agy");
 
-            return {
-              ok: true,
-              models: [],
-              slugs: new Set(),
-            };
-          },
-        }).readiness,
+              return {
+                ok: true,
+                models: [],
+                slugs: new Set(),
+              };
+            },
+          }).readiness,
+        },
       }
     );
 
     try {
-      const result = await executeFlow([], {}, options);
+      const result = await executeFlow([], {}, host);
 
       expect(result.exitCode).toBe(0);
       expect(callOrder).toEqual(["prompt:Start Flow?"]);
@@ -443,13 +455,13 @@ describe("executeFlow confirmation gate", () => {
   });
 
   it("exits 1 in non-TTY mode without --yes", async () => {
-    const { stderrLines, runStore, options } = createBaseHarness(
+    const { stderrLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
-      { stdinIsTTY: false }
+      { tty: { stdinIsTTY: false } }
     );
 
     try {
-      const result = await executeFlow([], {}, options);
+      const result = await executeFlow([], {}, host);
 
       expect(result.exitCode).toBe(1);
       expect(stderrLines.join("\n")).toContain(
@@ -464,17 +476,19 @@ describe("executeFlow confirmation gate", () => {
     const cancelledError = new Error("Prompt cancelled");
     cancelledError.name = "PromptCancelledError";
 
-    const { runStore, options } = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      prompt: {
-        confirm: async () => {
-          await Promise.resolve();
-          throw cancelledError;
+    const { runStore, host } = createBaseHarness(COMMAND_ONLY_CONFIG, {
+      tty: {
+        prompt: {
+          confirm: async () => {
+            await Promise.resolve();
+            throw cancelledError;
+          },
         },
       },
     });
 
     try {
-      const result = await executeFlow([], {}, options);
+      const result = await executeFlow([], {}, host);
 
       expect(result.exitCode).toBe(130);
     } finally {
@@ -485,67 +499,73 @@ describe("executeFlow confirmation gate", () => {
   it("proceeds to agy preflight and execution in order when confirmation prompt returns true", async () => {
     const callOrder: string[] = [];
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       PROMPT_PIPELINE_CONFIG,
       {
-        fetchOpenIssues: async () =>
-          await Promise.resolve({
-            ok: true,
-            issues: [makeOpenIssue(7)],
-          }),
-        prompt: {
-          confirm: async () => {
-            callOrder.push("prompt:yes");
+        github: {
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [makeOpenIssue(7)],
+            }),
+        },
+        tty: {
+          prompt: {
+            confirm: async () => {
+              callOrder.push("prompt:yes");
 
-            return await Promise.resolve(true);
+              return await Promise.resolve(true);
+            },
           },
         },
-        agyReadiness: createAgyReadiness({
-          which: () => {
-            callOrder.push("agy:detect");
+        agy: {
+          readiness: createAgyReadiness({
+            which: () => {
+              callOrder.push("agy:detect");
 
-            return "/usr/local/bin/agy";
-          },
-          runProcess: async (args) => {
-            if (args[1] === "login") {
-              callOrder.push("agy:auth");
+              return "/usr/local/bin/agy";
+            },
+            runProcess: async (args) => {
+              if (args[1] === "login") {
+                callOrder.push("agy:auth");
+
+                return await Promise.resolve({
+                  exitCode: 0,
+                  stdout: "signed in",
+                  stderr: "",
+                });
+              }
+
+              callOrder.push("agy:models");
 
               return await Promise.resolve({
                 exitCode: 0,
-                stdout: "signed in",
+                stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
                 stderr: "",
               });
-            }
+            },
+          }),
+          transport: createFakeAgyTurnTransport({
+            promptTurn: async (turnOptions) => {
+              callOrder.push("run:agy-step");
+              await turnOptions.onSessionEstablished?.("conv-1");
 
-            callOrder.push("agy:models");
-
-            return await Promise.resolve({
-              exitCode: 0,
-              stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
-              stderr: "",
-            });
-          },
-        }),
-        agyTransport: createFakeAgyTurnTransport({
-          promptTurn: async (turnOptions) => {
-            callOrder.push("run:agy-step");
-            await turnOptions.onSessionEstablished?.("conv-1");
-
-            return await Promise.resolve({
-              ok: true,
-              conversationId: "conv-1",
-              response: "Planned #7",
-              stderr: "",
-              activeExecutionMs: 1000,
-              humanWaitMs: 0,
-            });
-          },
-        }).transport,
+              return await Promise.resolve({
+                ok: true,
+                conversationId: "conv-1",
+                response: "Planned #7",
+                stderr: "",
+                activeExecutionMs: 1000,
+                humanWaitMs: 0,
+              });
+            },
+          }).transport,
+        },
       }
     );
 
     try {
-      const result = await executeFlow([], {}, options);
+      const result = await executeFlow([], {}, host);
 
       expect(result.exitCode).toBe(0);
       expect(callOrder[0]).toBe("prompt:yes");
@@ -563,50 +583,54 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     const executedCommands: string[] = [];
     let openFetchCount = 0;
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
       {
-        fetchOpenIssues: async () => {
-          openFetchCount += 1;
+        github: {
+          fetchOpenIssues: async () => {
+            openFetchCount += 1;
 
-          if (openFetchCount === 1) {
-            return await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(10), makeOpenIssue(2)],
-            });
-          }
+            if (openFetchCount === 1) {
+              return await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(10), makeOpenIssue(2)],
+              });
+            }
 
-          if (openFetchCount === 2) {
-            return await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(10), makeOpenIssue(15)],
-            });
-          }
+            if (openFetchCount === 2) {
+              return await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(10), makeOpenIssue(15)],
+              });
+            }
 
-          if (openFetchCount === 3) {
-            return await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(15)],
-            });
-          }
+            if (openFetchCount === 3) {
+              return await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(15)],
+              });
+            }
 
-          return await Promise.resolve({ ok: true, issues: [] });
+            return await Promise.resolve({ ok: true, issues: [] });
+          },
         },
-        runCommandProcess: async (command) => {
-          executedCommands.push(command);
+        shell: {
+          runCommandProcess: async (command) => {
+            executedCommands.push(command);
 
-          return await Promise.resolve({
-            status: "exited",
-            exitCode: 0,
-            stdout: "ok\n",
-            stderr: "",
-          });
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              stdout: "ok\n",
+              stderr: "",
+            });
+          },
         },
       }
     );
 
     try {
-      const result = await executeFlow([], { yes: true }, options);
+      const result = await executeFlow([], { yes: true }, host);
 
       expect(result.exitCode).toBe(0);
       expect(executedCommands).toEqual([
@@ -640,27 +664,31 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
   it("enforces at-most-once attemptedIssues even if a completed issue stays open on refresh", async () => {
     const executedIssues: number[] = [];
 
-    const { runStore, options } = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        }),
-      runCommandProcess: async (command) => {
-        const num = Number(command.replace("echo ok-", ""));
-        executedIssues.push(num);
+    const { runStore, host } = createBaseHarness(COMMAND_ONLY_CONFIG, {
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
+          }),
+      },
+      shell: {
+        runCommandProcess: async (command) => {
+          const num = Number(command.replace("echo ok-", ""));
+          executedIssues.push(num);
 
-        return await Promise.resolve({
-          status: "exited",
-          exitCode: 0,
-          stdout: "ok\n",
-          stderr: "",
-        });
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "ok\n",
+            stderr: "",
+          });
+        },
       },
     });
 
     try {
-      const result = await executeFlow([], { yes: true }, options);
+      const result = await executeFlow([], { yes: true }, host);
 
       expect(result.exitCode).toBe(0);
       expect(executedIssues).toEqual([1, 2]);
@@ -673,44 +701,48 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     let openFetchCount = 0;
     const executedCommands: string[] = [];
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
       {
-        fetchOpenIssues: async () => {
-          openFetchCount += 1;
+        github: {
+          fetchOpenIssues: async () => {
+            openFetchCount += 1;
 
-          if (openFetchCount === 1) {
-            return await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(1), makeOpenIssue(2), makeOpenIssue(3)],
-            });
-          }
+            if (openFetchCount === 1) {
+              return await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(1), makeOpenIssue(2), makeOpenIssue(3)],
+              });
+            }
 
-          if (openFetchCount === 2) {
-            // Issue #2 was closed/excluded externally before it ran
-            return await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(3)],
-            });
-          }
+            if (openFetchCount === 2) {
+              // Issue #2 was closed/excluded externally before it ran
+              return await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(3)],
+              });
+            }
 
-          return await Promise.resolve({ ok: true, issues: [] });
+            return await Promise.resolve({ ok: true, issues: [] });
+          },
         },
-        runCommandProcess: async (command) => {
-          executedCommands.push(command);
+        shell: {
+          runCommandProcess: async (command) => {
+            executedCommands.push(command);
 
-          return await Promise.resolve({
-            status: "exited",
-            exitCode: 0,
-            stdout: "ok\n",
-            stderr: "",
-          });
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              stdout: "ok\n",
+              stderr: "",
+            });
+          },
         },
       }
     );
 
     try {
-      const result = await executeFlow([], { yes: true }, options);
+      const result = await executeFlow([], { yes: true }, host);
 
       expect(result.exitCode).toBe(0);
       expect(executedCommands).toEqual(["echo ok-1", "echo ok-3"]);
@@ -726,26 +758,30 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     const ffExecuted: number[] = [];
 
     const ff = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        }),
-      runCommandProcess: async (command) => {
-        const num = Number(command.replace("echo ok-", ""));
-        ffExecuted.push(num);
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
+          }),
+      },
+      shell: {
+        runCommandProcess: async (command) => {
+          const num = Number(command.replace("echo ok-", ""));
+          ffExecuted.push(num);
 
-        return await Promise.resolve({
-          status: "exited",
-          exitCode: num === 1 ? 1 : 0,
-          stdout: "",
-          stderr: "boom\n",
-        });
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: num === 1 ? 1 : 0,
+            stdout: "",
+            stderr: "boom\n",
+          });
+        },
       },
     });
 
     try {
-      const res = await executeFlow([], { yes: true }, ff.options);
+      const res = await executeFlow([], { yes: true }, ff.host);
 
       expect(res.exitCode).toBe(1);
       expect(ffExecuted).toEqual([1]);
@@ -759,21 +795,25 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     const coeExecuted: number[] = [];
 
     const coe = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        }),
-      runCommandProcess: async (command) => {
-        const num = Number(command.replace("echo ok-", ""));
-        coeExecuted.push(num);
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
+          }),
+      },
+      shell: {
+        runCommandProcess: async (command) => {
+          const num = Number(command.replace("echo ok-", ""));
+          coeExecuted.push(num);
 
-        return await Promise.resolve({
-          status: "exited",
-          exitCode: num === 1 ? 1 : 0,
-          stdout: "",
-          stderr: num === 1 ? "boom\n" : "",
-        });
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: num === 1 ? 1 : 0,
+            stdout: "",
+            stderr: num === 1 ? "boom\n" : "",
+          });
+        },
       },
     });
 
@@ -781,7 +821,7 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       const res = await executeFlow(
         [],
         { yes: true, continueOnError: true },
-        coe.options
+        coe.host
       );
 
       expect(res.exitCode).toBe(1);
@@ -798,45 +838,49 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     let openFetchCount = 0;
     const executedCommands: string[] = [];
 
-    const { stdoutLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
       {
-        fetchOpenIssues: async () => {
-          openFetchCount += 1;
+        github: {
+          fetchOpenIssues: async () => {
+            openFetchCount += 1;
 
-          return await Promise.resolve({
-            ok: true,
-            issues: [makeOpenIssue(1), makeOpenIssue(2), makeOpenIssue(3)],
-          });
-        },
-        fetchIssueContext: async ({ issueNumber }) => {
-          if (issueNumber === 1) {
             return await Promise.resolve({
               ok: true,
-              context: makeIssueContext(1, { state: "CLOSED" }),
+              issues: [makeOpenIssue(1), makeOpenIssue(2), makeOpenIssue(3)],
             });
-          }
+          },
+          fetchIssueContext: async ({ issueNumber }) => {
+            if (issueNumber === 1) {
+              return await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(1, { state: "CLOSED" }),
+              });
+            }
 
-          return await Promise.resolve({
-            ok: true,
-            context: makeIssueContext(issueNumber),
-          });
+            return await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(issueNumber),
+            });
+          },
         },
-        runCommandProcess: async (command) => {
-          executedCommands.push(command);
+        shell: {
+          runCommandProcess: async (command) => {
+            executedCommands.push(command);
 
-          return await Promise.resolve({
-            status: "exited",
-            exitCode: 0,
-            stdout: "ok\n",
-            stderr: "",
-          });
+            return await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              stdout: "ok\n",
+              stderr: "",
+            });
+          },
         },
       }
     );
 
     try {
-      const result = await executeFlow([], { yes: true, limit: "1" }, options);
+      const result = await executeFlow([], { yes: true, limit: "1" }, host);
 
       expect(result.exitCode).toBe(0);
       expect(executedCommands).toEqual(["echo ok-2"]);
@@ -856,25 +900,27 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
 
   it("aborts immediately on systemic fetch error even under --continue-on-error, but continues on non-systemic fetch error", async () => {
     const systemic = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        }),
-      fetchIssueContext: async () =>
-        await Promise.resolve({
-          ok: false,
-          reason: "rate-limited",
-          httpStatus: 403,
-          message: "GitHub API rate limit exceeded.",
-        }),
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
+          }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: false,
+            reason: "rate-limited",
+            httpStatus: 403,
+            message: "GitHub API rate limit exceeded.",
+          }),
+      },
     });
 
     try {
       const res = await executeFlow(
         [],
         { yes: true, continueOnError: true },
-        systemic.options
+        systemic.host
       );
 
       expect(res.exitCode).toBe(1);
@@ -889,28 +935,30 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     let nonSystemicOpenFetchCount = 0;
 
     const nonSystemic = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      fetchOpenIssues: async () => {
-        nonSystemicOpenFetchCount += 1;
+      github: {
+        fetchOpenIssues: async () => {
+          nonSystemicOpenFetchCount += 1;
 
-        return await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        });
-      },
-      fetchIssueContext: async ({ issueNumber }) => {
-        if (issueNumber === 1) {
           return await Promise.resolve({
-            ok: false,
-            reason: "not-found",
-            httpStatus: 404,
-            message: "Issue #1 not found.",
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
           });
-        }
+        },
+        fetchIssueContext: async ({ issueNumber }) => {
+          if (issueNumber === 1) {
+            return await Promise.resolve({
+              ok: false,
+              reason: "not-found",
+              httpStatus: 404,
+              message: "Issue #1 not found.",
+            });
+          }
 
-        return await Promise.resolve({
-          ok: true,
-          context: makeIssueContext(2),
-        });
+          return await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(2),
+          });
+        },
       },
     });
 
@@ -918,7 +966,7 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       const res = await executeFlow(
         [],
         { yes: true, continueOnError: true, limit: "1" },
-        nonSystemic.options
+        nonSystemic.host
       );
 
       expect(res.exitCode).toBe(1);
@@ -936,22 +984,24 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     }
 
     const failFastFetch = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        }),
-      fetchIssueContext: async () =>
-        await Promise.resolve({
-          ok: false,
-          reason: "not-found",
-          httpStatus: 404,
-          message: "Issue #1 not found.",
-        }),
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
+          }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: false,
+            reason: "not-found",
+            httpStatus: 404,
+            message: "Issue #1 not found.",
+          }),
+      },
     });
 
     try {
-      const res = await executeFlow([], { yes: true }, failFastFetch.options);
+      const res = await executeFlow([], { yes: true }, failFastFetch.host);
 
       expect(res.exitCode).toBe(1);
       expect(failFastFetch.runStore.listRuns()).toEqual([]);
@@ -966,25 +1016,28 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
   it("aborts immediately on between-Run refresh failure even under --continue-on-error", async () => {
     let calls = 0;
 
-    const { stdoutLines, stderrLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, stderrLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
       {
-        fetchOpenIssues: async (): Promise<FetchOpenRepositoryIssuesResult> => {
-          calls += 1;
+        github: {
+          fetchOpenIssues:
+            async (): Promise<FetchOpenRepositoryIssuesResult> => {
+              calls += 1;
 
-          if (calls === 1) {
-            return await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(1), makeOpenIssue(2)],
-            });
-          }
+              if (calls === 1) {
+                return await Promise.resolve({
+                  ok: true,
+                  issues: [makeOpenIssue(1), makeOpenIssue(2)],
+                });
+              }
 
-          return await Promise.resolve({
-            ok: false,
-            reason: "network",
-            httpStatus: null,
-            message: "Refresh network timeout",
-          });
+              return await Promise.resolve({
+                ok: false,
+                reason: "network",
+                httpStatus: null,
+                message: "Refresh network timeout",
+              });
+            },
         },
       }
     );
@@ -993,7 +1046,7 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       const result = await executeFlow(
         [],
         { yes: true, continueOnError: true },
-        options
+        host
       );
 
       expect(result.exitCode).toBe(1);
@@ -1008,27 +1061,31 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
   });
 
   it("handles Flow-level Run Store degradation gracefully with single note in final summary", async () => {
-    const { stdoutLines, stderrLines, runStore, options } = createBaseHarness(
+    const { stdoutLines, stderrLines, runStore, host } = createBaseHarness(
       COMMAND_ONLY_CONFIG,
       {
-        runStore: undefined,
-        openRunStore: (): RunStore => {
-          throw new RunStoreError(
-            "/tmp/runs.db",
-            "io-error",
-            "Permission denied"
-          );
+        store: {
+          kind: "owned",
+          open: (): RunStore => {
+            throw new RunStoreError(
+              "/tmp/runs.db",
+              "io-error",
+              "Permission denied"
+            );
+          },
         },
-        fetchOpenIssues: async () =>
-          await Promise.resolve({
-            ok: true,
-            issues: [makeOpenIssue(1)],
-          }),
+        github: {
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [makeOpenIssue(1)],
+            }),
+        },
       }
     );
 
     try {
-      const result = await executeFlow([], { yes: true }, options);
+      const result = await executeFlow([], { yes: true }, host);
 
       expect(result.exitCode).toBe(0);
       expect(stderrLines.join("\n")).toContain(
@@ -1044,28 +1101,35 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
   });
 
   it("exits 130 on SIGINT and 143 on SIGTERM during execution while printing final summary", async () => {
-    const sigintTarget = createFakeSignalTarget();
+    let emitSigint: (() => void) | null = null;
 
     const h1 = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      signalTarget: sigintTarget.target,
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1), makeOpenIssue(2)],
-        }),
-      runCommandProcess: async () => {
-        sigintTarget.emit("SIGINT");
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1), makeOpenIssue(2)],
+          }),
+      },
+      shell: {
+        runCommandProcess: async () => {
+          emitSigint?.();
 
-        return await Promise.resolve({
-          status: "interrupted",
-          stdout: "",
-          stderr: "",
-        });
+          return await Promise.resolve({
+            status: "interrupted",
+            stdout: "",
+            stderr: "",
+          });
+        },
       },
     });
 
+    emitSigint = () => {
+      h1.emitSignal("SIGINT");
+    };
+
     try {
-      const res = await executeFlow([], { yes: true }, h1.options);
+      const res = await executeFlow([], { yes: true }, h1.host);
 
       expect(res.exitCode).toBe(130);
       expect(h1.stdoutLines.join("\n")).toContain(
@@ -1075,28 +1139,35 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       h1.runStore.close();
     }
 
-    const sigtermTarget = createFakeSignalTarget();
+    let emitSigterm: (() => void) | null = null;
 
     const h2 = createBaseHarness(COMMAND_ONLY_CONFIG, {
-      signalTarget: sigtermTarget.target,
-      fetchOpenIssues: async () =>
-        await Promise.resolve({
-          ok: true,
-          issues: [makeOpenIssue(1)],
-        }),
-      runCommandProcess: async () => {
-        sigtermTarget.emit("SIGTERM");
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(1)],
+          }),
+      },
+      shell: {
+        runCommandProcess: async () => {
+          emitSigterm?.();
 
-        return await Promise.resolve({
-          status: "interrupted",
-          stdout: "",
-          stderr: "",
-        });
+          return await Promise.resolve({
+            status: "interrupted",
+            stdout: "",
+            stderr: "",
+          });
+        },
       },
     });
 
+    emitSigterm = () => {
+      h2.emitSignal("SIGTERM");
+    };
+
     try {
-      const res = await executeFlow([], { yes: true }, h2.options);
+      const res = await executeFlow([], { yes: true }, h2.host);
 
       expect(res.exitCode).toBe(143);
       expect(h2.stdoutLines.join("\n")).toContain(

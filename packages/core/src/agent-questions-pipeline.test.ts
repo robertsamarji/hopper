@@ -33,10 +33,10 @@ import {
   EXIT_TERMINATED,
   isCIEnv,
 } from "./runtime.ts";
-import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
+import { createFakeRunHost } from "./testing/fake-run-host.ts";
 import { createLifecycleSpy } from "./testing/run-lifecycle-spy.ts";
 
 const tempDirs: string[] = [];
@@ -101,40 +101,6 @@ const createReadyAgyReadiness = (): AgyReadiness =>
       slugs: new Set(["claude-sonnet-4"]),
     },
   }).readiness;
-
-interface MockSignalTarget {
-  target: SignalEventTarget;
-  emit: (signal: TerminationSignal) => void;
-}
-
-const createMockSignalTarget = (): MockSignalTarget => {
-  const listeners = new Map<TerminationSignal, Set<() => void>>([
-    ["SIGINT", new Set()],
-    ["SIGTERM", new Set()],
-  ]);
-
-  return {
-    target: {
-      on: (event, listener) => {
-        listeners.get(event)?.add(listener);
-      },
-      off: (event, listener) => {
-        listeners.get(event)?.delete(listener);
-      },
-    },
-    emit: (signal) => {
-      const registered = listeners.get(signal);
-
-      if (registered === undefined) {
-        return;
-      }
-
-      for (const listener of registered) {
-        listener();
-      }
-    },
-  };
-};
 
 const makeRetryPipeline = (): IsolatedPipeline => ({
   conversation: "isolated",
@@ -290,47 +256,50 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
 
       let promptCalled = 0;
 
+      const fake = createFakeRunHost({
+        cwd: projectDir,
+        env: harness.env({ PATH: process.env.PATH }),
+        tty: {
+          stdinIsTTY: true,
+          stdoutIsTTY: true,
+          isCI: false,
+          promptAgentQuestions: makeAnswerDriver((questions) => {
+            promptCalled += 1;
+            const [q1] = questions;
+
+            if (q1 === undefined) {
+              return [];
+            }
+
+            return [
+              {
+                status: "answered",
+                questionIndex: q1.index,
+                selectedValues: ["jwt"],
+                otherText: null,
+              },
+            ];
+          }),
+        },
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(42),
+            }),
+        },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+      });
+
       try {
         // oxlint-disable-next-line no-await-in-loop -- Sequentially test both --yes=false and --yes=true.
-        const result = await executeIssue(
-          ["42"],
-          { yes },
-          {
-            cwd: projectDir,
-            env: harness.env({ PATH: process.env.PATH }),
-            stdinIsTTY: true,
-            stdoutIsTTY: true,
-            isCI: false,
-            runStore: store,
-            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-            fetchIssueContext: async () =>
-              await Promise.resolve({
-                ok: true,
-                context: makeIssueContext(42),
-              }),
-            agyReadiness: createReadyAgyReadiness(),
-            promptAgentQuestions: makeAnswerDriver((questions) => {
-              promptCalled += 1;
-              const [q1] = questions;
-
-              if (q1 === undefined) {
-                return [];
-              }
-
-              return [
-                {
-                  status: "answered",
-                  questionIndex: q1.index,
-                  selectedValues: ["jwt"],
-                  otherText: null,
-                },
-              ];
-            }),
-            stdout: () => {},
-            stderr: () => {},
-          }
-        );
+        const result = await executeIssue(["42"], { yes }, fake.host);
 
         expect(result.exitCode).toBe(0);
         expect(promptCalled).toBe(1);
@@ -397,8 +366,6 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
         dbPath: path.join(projectDir, "runs.db"),
       });
 
-      const liveLines: string[] = [];
-
       const harness = createFakeAgyHarness({
         acpTurns: [
           {
@@ -418,31 +385,32 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
         ],
       });
 
+      const fake = createFakeRunHost({
+        cwd: projectDir,
+        env: harness.env({ PATH: process.env.PATH, ...testCase.extraEnv }),
+        tty: {
+          stdinIsTTY: testCase.stdinIsTTY,
+          stdoutIsTTY: testCase.stdoutIsTTY,
+        },
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(42),
+            }),
+        },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+      });
+
       try {
         // oxlint-disable-next-line no-await-in-loop -- Sequentially verify each unattended environment case.
-        const result = await executeIssue(
-          ["42"],
-          { yes: true },
-          {
-            cwd: projectDir,
-            env: harness.env({ PATH: process.env.PATH, ...testCase.extraEnv }),
-            stdinIsTTY: testCase.stdinIsTTY,
-            stdoutIsTTY: testCase.stdoutIsTTY,
-            runStore: store,
-            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-            fetchIssueContext: async () =>
-              await Promise.resolve({
-                ok: true,
-                context: makeIssueContext(42),
-              }),
-            agyReadiness: createReadyAgyReadiness(),
-            stdout: (line) => {
-              liveLines.push(line);
-            },
-            stderr: () => {},
-          }
-        );
+        const result = await executeIssue(["42"], { yes: true }, fake.host);
 
         expect(result.exitCode).toBe(1);
 
@@ -465,7 +433,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
           )
         ).toBe(false);
 
-        const liveOutput = liveLines.join("\n");
+        const liveOutput = fake.stdoutLines.join("\n");
         expect(liveOutput).not.toContain("? implement: Agent has a question");
         expect(liveOutput).toContain("Which auth strategy should we use?");
         expect(liveOutput).toContain(testCase.expectedRemediationSnippet);
@@ -495,7 +463,6 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
   it("keeps hopper flow always unattended even on a TTY and respects --continue-on-error", async () => {
     const projectDir = makeTempProject(makePromptPipelineConfig());
     const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
-    const liveLines: string[] = [];
 
     const harness = createFakeAgyHarness({
       acpTurns: [
@@ -519,39 +486,44 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
       ],
     });
 
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env({ PATH: process.env.PATH }),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(10), makeOpenIssue(11)],
+          }),
+        fetchIssueContext: async ({ issueNumber }) =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(issueNumber),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
     try {
       const result = await executeFlow(
         [],
         { yes: true, continueOnError: true },
-        {
-          cwd: projectDir,
-          env: harness.env({ PATH: process.env.PATH }),
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          runStore: store,
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(10), makeOpenIssue(11)],
-            }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-          agyReadiness: createReadyAgyReadiness(),
-          stdout: (line) => {
-            liveLines.push(line);
-          },
-          stderr: () => {},
-        }
+        fake.host
       );
 
       expect(result.exitCode).toBe(1);
 
-      const output = liveLines.join("\n");
+      const output = fake.stdoutLines.join("\n");
       expect(output).not.toContain("? implement: Agent has a question");
       expect(output).toContain("`hopper flow` runs unattended by default.");
       expect(output).toContain("hopper issue 10");
@@ -592,31 +564,34 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
         ],
       });
 
+      const fake = createFakeRunHost({
+        cwd: projectDir,
+        env: harness.env({ PATH: process.env.PATH }),
+        tty: {
+          stdinIsTTY: true,
+          stdoutIsTTY: true,
+          isCI: false,
+          promptAgentQuestions: async () =>
+            await Promise.resolve({ status: "cancelled", reason: "escape" }),
+        },
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(42),
+            }),
+        },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+      });
+
       try {
-        const result = await executeIssue(
-          ["42"],
-          {},
-          {
-            cwd: projectDir,
-            env: harness.env({ PATH: process.env.PATH }),
-            stdinIsTTY: true,
-            stdoutIsTTY: true,
-            isCI: false,
-            runStore: store,
-            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-            fetchIssueContext: async () =>
-              await Promise.resolve({
-                ok: true,
-                context: makeIssueContext(42),
-              }),
-            agyReadiness: createReadyAgyReadiness(),
-            promptAgentQuestions: async () =>
-              await Promise.resolve({ status: "cancelled", reason: "escape" }),
-            stdout: () => {},
-            stderr: () => {},
-          }
-        );
+        const result = await executeIssue(["42"], {}, fake.host);
 
         expect(result.exitCode).toBe(EXIT_CANCELLED);
         const saved = store.getRun(store.listRuns()[0]?.id ?? "");
@@ -634,8 +609,6 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
       const store = createRunStore({
         dbPath: path.join(projectDir, "runs.db"),
       });
-
-      const mockSignals = createMockSignalTarget();
 
       const harness = createFakeAgyHarness({
         acpTurns: [
@@ -655,47 +628,55 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
         ],
       });
 
+      let emitSigterm: (() => void) | null = null;
+
+      const fake = createFakeRunHost({
+        cwd: projectDir,
+        env: harness.env({ PATH: process.env.PATH }),
+        tty: {
+          stdinIsTTY: true,
+          stdoutIsTTY: true,
+          isCI: false,
+          promptAgentQuestions: async ({ signal }) => {
+            const { promise, resolve } = Promise.withResolvers<{
+              status: "cancelled";
+              reason: "abort";
+            }>();
+
+            signal?.addEventListener(
+              "abort",
+              () => {
+                resolve({ status: "cancelled", reason: "abort" });
+              },
+              { once: true }
+            );
+            emitSigterm?.();
+
+            return await promise;
+          },
+        },
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(42),
+            }),
+        },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+      });
+
+      emitSigterm = () => {
+        fake.emitSignal("SIGTERM");
+      };
+
       try {
-        const result = await executeIssue(
-          ["42"],
-          {},
-          {
-            cwd: projectDir,
-            env: harness.env({ PATH: process.env.PATH }),
-            stdinIsTTY: true,
-            stdoutIsTTY: true,
-            isCI: false,
-            signalTarget: mockSignals.target,
-            runStore: store,
-            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-            fetchIssueContext: async () =>
-              await Promise.resolve({
-                ok: true,
-                context: makeIssueContext(42),
-              }),
-            agyReadiness: createReadyAgyReadiness(),
-            promptAgentQuestions: async ({ signal }) => {
-              const { promise, resolve } = Promise.withResolvers<{
-                status: "cancelled";
-                reason: "abort";
-              }>();
-
-              signal?.addEventListener(
-                "abort",
-                () => {
-                  resolve({ status: "cancelled", reason: "abort" });
-                },
-                { once: true }
-              );
-              mockSignals.emit("SIGTERM");
-
-              return await promise;
-            },
-            stdout: () => {},
-            stderr: () => {},
-          }
-        );
+        const result = await executeIssue(["42"], {}, fake.host);
 
         expect(result.exitCode).toBe(EXIT_TERMINATED);
         const saved = store.getRun(store.listRuns()[0]?.id ?? "");
@@ -714,75 +695,80 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
       dbPath: path.join(projectDir, "runs.db"),
     });
 
-    const mockSignals = createMockSignalTarget();
     let forceKillObserved = false;
+    let emitSigint: (() => void) | null = null;
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async () =>
+          await Promise.resolve({ status: "cancelled", reason: "ctrl-c" }),
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(42),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createFakeAgyTurnTransport({
+          promptTurn: async (turnOptions) => {
+            const decision = await turnOptions.onAgentQuestion?.({
+              message: "Clarify",
+              questions: [
+                {
+                  index: 1,
+                  prompt: "Which?",
+                  selectionMode: "single",
+                  options: [{ value: "a", title: "A" }],
+                  allowOther: false,
+                },
+              ],
+              precedingContext: "",
+              round: 1,
+            });
+
+            expect(decision?.kind).toBe("cancel");
+            // Raw-TTY Ctrl+C counted as the first SIGINT; a single subsequent SIGINT must trip forceKillSignal.
+            expect(turnOptions.signal?.aborted).toBe(true);
+            expect(turnOptions.forceKillSignal?.aborted).toBe(false);
+            emitSigint?.();
+            forceKillObserved = turnOptions.forceKillSignal?.aborted === true;
+
+            return {
+              ok: false,
+              kind: "interrupted",
+              message: "`agy` prompt turn was interrupted.",
+              exitCode: null,
+              status: null,
+              finishedReason: null,
+              agyError: null,
+              deniedActions: [],
+              stdout: "",
+              stderr: "",
+              excerpt: null,
+              activeExecutionMs: 10,
+              humanWaitMs: 5,
+            };
+          },
+        }).transport,
+      },
+    });
+
+    emitSigint = () => {
+      fake.emitSignal("SIGINT");
+    };
 
     try {
-      const result = await executeIssue(
-        ["42"],
-        {},
-        {
-          cwd: projectDir,
-          stdinIsTTY: true,
-          stdoutIsTTY: true,
-          isCI: false,
-          signalTarget: mockSignals.target,
-          runStore: store,
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(42),
-            }),
-          agyReadiness: createReadyAgyReadiness(),
-          promptAgentQuestions: async () =>
-            await Promise.resolve({ status: "cancelled", reason: "ctrl-c" }),
-          agyTransport: createFakeAgyTurnTransport({
-            promptTurn: async (turnOptions) => {
-              const decision = await turnOptions.onAgentQuestion?.({
-                message: "Clarify",
-                questions: [
-                  {
-                    index: 1,
-                    prompt: "Which?",
-                    selectionMode: "single",
-                    options: [{ value: "a", title: "A" }],
-                    allowOther: false,
-                  },
-                ],
-                precedingContext: "",
-                round: 1,
-              });
-
-              expect(decision?.kind).toBe("cancel");
-              // Raw-TTY Ctrl+C counted as the first SIGINT; a single subsequent SIGINT must trip forceKillSignal.
-              expect(turnOptions.signal?.aborted).toBe(true);
-              expect(turnOptions.forceKillSignal?.aborted).toBe(false);
-              mockSignals.emit("SIGINT");
-              forceKillObserved = turnOptions.forceKillSignal?.aborted === true;
-
-              return {
-                ok: false,
-                kind: "interrupted",
-                message: "`agy` prompt turn was interrupted.",
-                exitCode: null,
-                status: null,
-                finishedReason: null,
-                agyError: null,
-                deniedActions: [],
-                stdout: "",
-                stderr: "",
-                excerpt: null,
-                activeExecutionMs: 10,
-                humanWaitMs: 5,
-              };
-            },
-          }).transport,
-          stdout: () => {},
-          stderr: () => {},
-        }
-      );
+      const result = await executeIssue(["42"], {}, fake.host);
 
       expect(result.exitCode).toBe(EXIT_CANCELLED);
       expect(forceKillObserved).toBe(true);

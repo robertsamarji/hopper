@@ -127,16 +127,12 @@ export { setupCommand } from "./commands/setup.ts";
 
 export {
   CI_ENV_VARS,
-  consumeInterruptedExitCode,
-  createTwoStageSignalController,
   EXIT_CANCELLED,
   EXIT_TERMINATED,
   HOPPER_GITHUB_REPO,
   HOPPER_RELEASES_BASE_URL,
   isCIEnv,
   isStandaloneBinary,
-  recordInterruptedExitCode,
-  resetInterruptedExitCode,
   resolveCacheDir,
   resolveDataDir,
   resolveStateDir,
@@ -146,8 +142,6 @@ export {
 export type {
   SignalEventTarget,
   TerminationSignal,
-  TwoStageSignalController,
-  TwoStageSignalControllerOptions,
   XdgPathOptions,
 } from "./runtime.ts";
 
@@ -588,14 +582,9 @@ export type {
 
 export { executeIssue } from "./issue.ts";
 
-export type {
-  IssueCommandResult,
-  IssueFlagInput,
-  IssuePrompt,
-  IssueRunOptions,
-} from "./issue.ts";
+export type { IssueCommandResult, IssueFlagInput } from "./issue.ts";
 
-export { issueCommand } from "./commands/issue.ts";
+export { createIssueCommand } from "./commands/issue.ts";
 
 export {
   buildFlowQueue,
@@ -638,12 +627,10 @@ export { executeFlow, parseFlowLimitFlag } from "./flow.ts";
 export type {
   FlowCommandResult,
   FlowFlagInput,
-  FlowPrompt,
-  FlowRunOptions,
   ParseFlowLimitResult,
 } from "./flow.ts";
 
-export { flowCommand } from "./commands/flow.ts";
+export { createFlowCommand } from "./commands/flow.ts";
 
 export {
   buildListRunsFilter,

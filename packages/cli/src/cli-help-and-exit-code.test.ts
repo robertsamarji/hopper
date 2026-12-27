@@ -3,10 +3,9 @@ import path from "node:path";
 
 import { createCLI, defineCommand } from "@bunli/core";
 import {
+  createRunExitCodeHandoff,
   EXIT_CANCELLED,
   EXIT_TERMINATED,
-  recordInterruptedExitCode,
-  resetInterruptedExitCode,
 } from "@hopper/core";
 
 import { runCliWithExitCodePreservation } from "./index.ts";
@@ -73,6 +72,7 @@ const runSimulatedInterruptCli = async (
   expectedCode: number
 ): Promise<number | string | undefined> => {
   const previousExitCode = process.exitCode;
+  const handoff = createRunExitCodeHandoff();
 
   try {
     const cli = await createCLI({
@@ -87,7 +87,7 @@ const runSimulatedInterruptCli = async (
         name: "simulate-interrupt",
         description: "Simulates an interrupted Run",
         handler: () => {
-          recordInterruptedExitCode(expectedCode);
+          handoff.record(expectedCode);
           // Simulate @bunli/core's interruptController resetting exitCode to 0 before cli.run() resolves.
           process.exitCode = 0;
         },
@@ -96,13 +96,12 @@ const runSimulatedInterruptCli = async (
 
     process.exitCode = 0;
 
-    await runCliWithExitCodePreservation(async () => {
+    await runCliWithExitCodePreservation(handoff, async () => {
       await cli.run(["simulate-interrupt"]);
     });
 
     return process.exitCode;
   } finally {
-    resetInterruptedExitCode();
     process.exitCode = previousExitCode ?? 0;
   }
 };
