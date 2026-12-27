@@ -131,6 +131,15 @@ export type GhProcessRunner = (
   options: GhProcessOptions
 ) => Promise<GhProcessResult>;
 
+export type GhCliStatus =
+  | { status: "installed"; path: string }
+  | { status: "missing"; installHint: string };
+
+export interface DetectGhCliOptions {
+  which?: (command: string) => string | null;
+  platform?: NodeJS.Platform;
+}
+
 export interface CheckGhAuthSessionOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -944,5 +953,35 @@ export const checkGhAuthSession = async (
     message: redactSensitiveTokens(
       `Failed to parse \`gh auth status --json\` output: ${jsonResult.stderr.trim() || "invalid JSON"}`
     ),
+  };
+};
+
+const defaultGhBinaryLookup = (command: string): string | null =>
+  Bun.which(command);
+
+const getGhInstallHint = (platform: NodeJS.Platform): string => {
+  if (platform === "darwin") {
+    return "Install with `brew install gh` or see https://cli.github.com";
+  }
+
+  if (platform === "linux") {
+    return "Install instructions: https://github.com/cli/cli/blob/trunk/docs/install_linux.md";
+  }
+
+  return "Install instructions: https://cli.github.com";
+};
+
+export const detectGhCli = (options: DetectGhCliOptions = {}): GhCliStatus => {
+  const which = options.which ?? defaultGhBinaryLookup;
+  const platform = options.platform ?? process.platform;
+  const resolved = which("gh");
+
+  if (resolved !== null) {
+    return { status: "installed", path: resolved };
+  }
+
+  return {
+    status: "missing",
+    installHint: getGhInstallHint(platform),
   };
 };

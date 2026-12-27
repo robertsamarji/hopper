@@ -54,6 +54,7 @@ export type {
 export {
   checkGhAuthSession,
   classifyGitHubTokenKind,
+  detectGhCli,
   detectGitHubOriginRepo,
   parseGitHubOriginUrl,
   validateGitHubToken,
@@ -61,7 +62,9 @@ export {
 
 export type {
   CheckGhAuthSessionOptions,
+  DetectGhCliOptions,
   GhAuthSessionResult,
+  GhCliStatus,
   GhProcessOptions,
   GhProcessResult,
   GhProcessRunner,
@@ -75,26 +78,48 @@ export type {
 } from "./github-validation.ts";
 
 export {
-  checkAgyAuthStatus,
-  detectAgyCli,
-  detectExternalClis,
-  detectGhCli,
-} from "./external-cli.ts";
+  createAgyReadiness,
+  DEFAULT_AGY_TIMEOUT_MS,
+  defaultAgyProcessRunner,
+  parseAgyModelsOutput,
+} from "./agy-readiness.ts";
 
 export type {
   AgyAuthStatus,
+  AgyCheckAuthOptions,
   AgyCliStatus,
+  AgyCommandOptions,
+  AgyDetectCliOptions,
+  AgyDiscoverModelsOptions,
+  AgyFetchModelsOptions,
+  AgyModelCatalogEntry,
+  AgyModelCatalogFailure,
+  AgyModelCatalogInterrupted,
+  AgyModelCatalogResult,
+  AgyModelCatalogSuccess,
   AgyProcessOptions,
   AgyProcessResult,
   AgyProcessRunner,
+  AgyReadiness,
+  AgyReadinessDeps,
+  AgyReadinessFailure,
+  AgyReadinessFailureKind,
   BinaryLookup,
+  FileExistsCheck,
+  ParseAgyModelsResult,
+} from "./agy-readiness.ts";
+
+export {
+  checkAgyAuthStatus,
+  detectAgyCli,
+  detectExternalClis,
+} from "./external-cli.ts";
+
+export type {
   CheckAgyAuthStatusOptions,
   DetectAgyCliOptions,
   DetectExternalClisOptions,
-  DetectGhCliOptions,
   ExternalCliDetectionResult,
-  FileExistsCheck,
-  GhCliStatus,
 } from "./external-cli.ts";
 
 export { executeSetup, parseSetupMode, runSetup } from "./setup.ts";
@@ -307,7 +332,6 @@ export type {
 } from "./hopper-config.ts";
 
 export {
-  parseAgyModelsOutput,
   pipelineUsesAgy,
   runAgyPreflight,
   runPromptFilesystemPreflight,
@@ -316,14 +340,12 @@ export {
 } from "./hopper-config-preflight.ts";
 
 export type {
-  AgyModelCatalogEntry,
   AgyPreflightInterrupted,
   AgyPreflightResult,
   AgyPreflightSuccess,
   HopperStartupValidationOptions,
   HopperStartupValidationResult,
   HopperStartupValidationSuccess,
-  ParseAgyModelsResult,
   PipelineSelectionResult,
   PipelineSelectionSuccess,
   PromptFilesystemAdapter,

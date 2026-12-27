@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   checkGhAuthSession,
   classifyGitHubTokenKind,
+  detectGhCli,
   detectGitHubOriginRepo,
   parseGitHubOriginUrl,
   validateGitHubToken,
@@ -620,5 +621,60 @@ describe("checkGhAuthSession", () => {
       expect(fallbackErrorResult.reason).toBe("error");
       expect(fallbackErrorResult.message).toContain("unknown flag: --active");
     }
+  });
+});
+
+describe("detectGhCli", () => {
+  it("reports installed with resolved binary path when gh is on PATH", () => {
+    const result = detectGhCli({
+      which: (cmd) => (cmd === "gh" ? "/opt/homebrew/bin/gh" : null),
+      platform: "darwin",
+    });
+
+    expect(result).toEqual({
+      status: "installed",
+      path: "/opt/homebrew/bin/gh",
+    });
+  });
+
+  it("returns macOS install instructions when gh is missing on darwin", () => {
+    const result = detectGhCli({
+      which: () => null,
+      platform: "darwin",
+    });
+
+    expect(result.status).toBe("missing");
+
+    if (result.status === "missing") {
+      expect(result.installHint).toContain("brew install gh");
+      expect(result.installHint).toContain("https://cli.github.com");
+    }
+  });
+
+  it("returns Linux install instructions when gh is missing on linux", () => {
+    const result = detectGhCli({
+      which: () => null,
+      platform: "linux",
+    });
+
+    expect(result.status).toBe("missing");
+
+    if (result.status === "missing") {
+      expect(result.installHint).toContain(
+        "https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+      );
+    }
+  });
+
+  it("returns generic install instructions when gh is missing on other platforms", () => {
+    const result = detectGhCli({
+      which: () => null,
+      platform: "win32",
+    });
+
+    expect(result).toEqual({
+      status: "missing",
+      installHint: "Install instructions: https://cli.github.com",
+    });
   });
 });
