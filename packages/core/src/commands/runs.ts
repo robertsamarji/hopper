@@ -1,13 +1,7 @@
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
-import { pickRunsListFlags } from "../runs-query.ts";
-import {
-  executeRunsDelete,
-  executeRunsList,
-  executeRunsShow,
-} from "../runs.ts";
-import { defaultStderr, EXIT_FAILURE } from "../runtime.ts";
+import { executeRunsDelete, executeRunsShow } from "../runs.ts";
 
 export const runsShowCommand = defineCommand({
   name: "show",
@@ -99,38 +93,3 @@ export const runsCommandOptions = {
     description: "Maximum number of Runs to show (no limit when omitted)",
   }),
 };
-
-const baseRunsCommand = defineCommand({
-  name: "runs",
-  description: "List and inspect recorded Pipeline Runs",
-  options: runsCommandOptions,
-  handler: async ({ positional, flags, cwd, env, formatExplicit, output }) => {
-    if (positional.length > 0) {
-      defaultStderr(
-        `Unknown subcommand or argument "${positional[0]}". Expected "hopper runs [options]", "hopper runs show <run-id>", or "hopper runs delete <run-id...> | --flow <flow-id>".`
-      );
-      process.exitCode = EXIT_FAILURE;
-
-      return;
-    }
-
-    const result = await executeRunsList(pickRunsListFlags(flags), {
-      cwd,
-      env,
-      formatExplicit,
-      output,
-    });
-
-    if (result.exitCode !== 0) {
-      process.exitCode = result.exitCode;
-    }
-  },
-});
-
-Object.defineProperty(baseRunsCommand, "commands", {
-  value: [runsShowCommand, runsDeleteCommand],
-  enumerable: true,
-  configurable: true,
-});
-
-export const runsCommand = baseRunsCommand;

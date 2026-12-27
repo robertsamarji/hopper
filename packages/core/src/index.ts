@@ -642,6 +642,7 @@ export {
   parseRunsListFlags,
   pickRunsListFlags,
   resolveRunsEmptyState,
+  resolveRunsEmptyStateFromStore,
   resolveRunsScope,
 } from "./runs-query.ts";
 
@@ -657,20 +658,52 @@ export type {
 } from "./runs-query.ts";
 
 export {
+  commandOutcomeToRunStatus,
   formatAgentQuestionAnswer,
   formatAgentQuestionRoundsLines,
+  formatCommandOutcomeBadge,
+  formatCommandTransition,
   formatDurationMs,
+  formatDurationWithActiveWait,
+  formatDurationWithWait,
   formatLocalTimestamp,
+  formatNextAction,
+  formatOptionalDurationMs,
+  formatPromptFailureDetails,
+  formatPromptSource,
   formatRunShowDocument,
   formatRunsTable,
+  formatTruncationBanner,
+  hasCapturedContent,
+  presentRunDetail,
   shouldUseAnsiColor,
-} from "./runs-format.ts";
+} from "./run-presentation.ts";
 
 export type {
   AnsiColorOptions,
+  DurationFormatOptions,
+  DurationNullLabel,
+  DurationStyle,
   FormatAgentQuestionRoundsOptions,
   FormatRunShowOptions,
-} from "./runs-format.ts";
+  PresentedAgentQuestions,
+  PresentedAgentQuestionsSeverity,
+  PresentedCapturedText,
+  PresentedCommandAttempt,
+  PresentedCommandStepDetail,
+  PresentedCommandStreams,
+  PresentedCommandTransition,
+  PresentedOutcomeHandler,
+  PresentedPromptFailure,
+  PresentedPromptMetadataEntry,
+  PresentedPromptResponse,
+  PresentedPromptStepDetail,
+  PresentedPromptSummarization,
+  PresentedRunDetail,
+  PresentedRunHeader,
+  PresentedRunStep,
+  PresentedStepDetail,
+} from "./run-presentation.ts";
 
 export {
   executeRunsDelete,
@@ -681,12 +714,14 @@ export {
 
 export type {
   ParseRunsDeleteTargetResult,
+  RenderInteractiveRunsList,
   RunsCommandBaseOptions,
   RunsCommandResult,
   RunsDeleteFlagInput,
   RunsDeleteOptions,
   RunsDeleteOutputPayload,
   RunsDeleteTarget,
+  RunsInteractiveSession,
   RunsListOptions,
   RunsPrompt,
   RunsShowOptions,
@@ -694,7 +729,6 @@ export type {
 } from "./runs.ts";
 
 export {
-  runsCommand,
   runsCommandOptions,
   runsDeleteCommand,
   runsShowCommand,

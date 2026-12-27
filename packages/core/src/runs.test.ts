@@ -4,14 +4,14 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createRunStore } from "./run-store.ts";
+import { createRunStore, RunStoreError } from "./run-store.ts";
 import {
   executeRunsDelete,
   executeRunsList,
   executeRunsShow,
   parseRunsDeleteTarget,
 } from "./runs.ts";
-import type { RunsStructuredOutput } from "./runs.ts";
+import type { RunsInteractiveSession, RunsStructuredOutput } from "./runs.ts";
 
 const hasAnsiEscape = (text: string): boolean => text.includes("\u001B[");
 
@@ -547,6 +547,134 @@ describe("executeRunsList", () => {
 
     expect(newerRes.exitCode).toBe(1);
     expect(newerErr.join("\n")).toContain(newerPath);
+  });
+
+  test("invokes renderInteractive on non-empty results, suppresses all-fallback stderr, and propagates RunStoreError cleanly", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const { runAcme1, runAcme2, runOther } = seedSampleRuns(dbPath);
+
+    let capturedSession: RunsInteractiveSession | null = null;
+    const stdoutLines: string[] = [];
+    const stderrLines: string[] = [];
+
+    const interactiveRes = await executeRunsList(
+      {},
+      {
+        dbPath,
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: (line) => {
+          stderrLines.push(line);
+        },
+        detectOriginRepo: async () => await Promise.resolve(null),
+        renderInteractive: async (session) => {
+          capturedSession = session;
+          // Store must be open and readable during callback
+          expect(session.store.getRun(runAcme1.id)?.id).toBe(runAcme1.id);
+          await Promise.resolve();
+        },
+      }
+    );
+
+    expect(interactiveRes.exitCode).toBe(0);
+    expect(stdoutLines).toEqual([]);
+    expect(stderrLines).toEqual([]);
+    expect(capturedSession).not.toBeNull();
+
+    if (capturedSession !== null) {
+      const session: RunsInteractiveSession = capturedSession;
+      expect(session.scope.mode).toBe("all-fallback");
+      expect(session.initialRuns.map((run) => run.id)).toEqual([
+        runOther.id,
+        runAcme2.id,
+        runAcme1.id,
+      ]);
+    }
+
+    // Empty result with renderInteractive skips callback, emits all-fallback notice, and never creates absent DB
+    const emptyStateDir = makeTempDir();
+    const absentDbPath = path.join(emptyStateDir, "hopper", "runs.db");
+    let emptyCallbackCalled = false;
+    const emptyStdout: string[] = [];
+    const emptyStderr: string[] = [];
+
+    const emptyInteractiveRes = await executeRunsList(
+      {},
+      {
+        env: { XDG_STATE_HOME: emptyStateDir },
+        stdout: (line) => {
+          emptyStdout.push(line);
+        },
+        stderr: (line) => {
+          emptyStderr.push(line);
+        },
+        detectOriginRepo: async () => await Promise.resolve(null),
+        renderInteractive: () => {
+          emptyCallbackCalled = true;
+        },
+      }
+    );
+
+    expect(emptyInteractiveRes.exitCode).toBe(0);
+    expect(emptyCallbackCalled).toBe(false);
+    expect(existsSync(absentDbPath)).toBe(false);
+    expect(emptyStdout).toEqual(["No runs recorded yet."]);
+    expect(emptyStderr.join("\n")).toContain("all repositories");
+
+    // RunStoreError thrown inside renderInteractive is reported to stderr with exitCode 1
+    const errorStderr: string[] = [];
+
+    const errorRes = await executeRunsList(
+      { all: true },
+      {
+        dbPath,
+        stdout: noop,
+        stderr: (line) => {
+          errorStderr.push(line);
+        },
+        renderInteractive: () => {
+          throw new RunStoreError(
+            dbPath,
+            "corrupt-database",
+            "Simulated store failure"
+          );
+        },
+      }
+    );
+
+    expect(errorRes.exitCode).toBe(1);
+    expect(errorStderr).toEqual(["Simulated store failure"]);
+
+    // formatExplicit bypasses renderInteractive and still emits all-fallback notice to stderr
+    let formatInteractiveCalled = false;
+    const formatStderr: string[] = [];
+    const formatPayloads: RunsStructuredOutput[] = [];
+
+    const formatRes = await executeRunsList(
+      {},
+      {
+        dbPath,
+        formatExplicit: true,
+        output: (data) => {
+          formatPayloads.push(data);
+        },
+        stdout: noop,
+        stderr: (line) => {
+          formatStderr.push(line);
+        },
+        detectOriginRepo: async () => await Promise.resolve(null),
+        renderInteractive: () => {
+          formatInteractiveCalled = true;
+        },
+      }
+    );
+
+    expect(formatRes.exitCode).toBe(0);
+    expect(formatInteractiveCalled).toBe(false);
+    expect(formatStderr.join("\n")).toContain("all repositories");
+    expect(Array.isArray(formatPayloads[0])).toBe(true);
   });
 });
 

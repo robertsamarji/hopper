@@ -6,8 +6,8 @@ import type {
   FlowQueueSnapshot,
 } from "./flow-queue.ts";
 import type { FetchGitHubIssueContextErrorReason } from "./github-issue-preamble.ts";
+import { formatDurationMs } from "./run-presentation.ts";
 import type { RunConversationMode } from "./run-store.ts";
-import { formatDurationMs } from "./runs-format.ts";
 import type { TerminationSignal } from "./runtime.ts";
 
 const CONFIRMATION_PREVIEW_MAX_ISSUES = 10;

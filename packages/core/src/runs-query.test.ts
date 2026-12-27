@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
+import { createRunStore } from "./run-store.ts";
 import {
   buildListRunsFilter,
   hasActiveRunsFilters,
   parseRunsListFlags,
   pickRunsListFlags,
   resolveRunsEmptyState,
+  resolveRunsEmptyStateFromStore,
   resolveRunsScope,
 } from "./runs-query.ts";
 
@@ -400,5 +405,141 @@ describe("resolveRunsEmptyState", () => {
       kind: "empty-store",
       lines: ["No runs recorded yet."],
     });
+  });
+});
+
+describe("resolveRunsEmptyStateFromStore", () => {
+  test("queries store only when unfiltered in current-repo scope and handles read errors safely", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "hopper-runs-query-test-"));
+
+    try {
+      const dbPath = path.join(dir, "runs.db");
+      const store = createRunStore({ dbPath });
+
+      try {
+        store.createRun({
+          repo: "Other/Repo",
+          projectRoot: "/workspace/other",
+          pipelineName: "implement",
+          conversation: "isolated",
+          trigger: "issue",
+          startedAt: "2026-12-23T10:00:00.000Z",
+          issue: {
+            number: 1,
+            title: "Other repo run",
+            url: "https://github.com/Other/Repo/issues/1",
+            labels: [],
+            issueType: null,
+            parentNumber: null,
+          },
+        });
+
+        const unfilteredQuery = {
+          scope: { mode: "default" as const },
+          status: null,
+          issueNumber: null,
+          pipelineName: null,
+          flowId: null,
+          trigger: null,
+          limit: null,
+        };
+
+        const currentRepoEmpty = resolveRunsEmptyStateFromStore(
+          store,
+          {
+            mode: "current-repo",
+            repo: "Acme/Hopper",
+            repoKey: "acme/hopper",
+          },
+          unfilteredQuery
+        );
+
+        expect(currentRepoEmpty.kind).toBe("empty-current-repo");
+        expect(currentRepoEmpty.lines[0]).toBe(
+          "No runs recorded for Acme/Hopper."
+        );
+      } finally {
+        store.close();
+      }
+
+      let listCalls = 0;
+
+      const spyStore = {
+        listRuns: () => {
+          listCalls += 1;
+
+          return [];
+        },
+      };
+
+      const filteredEmpty = resolveRunsEmptyStateFromStore(
+        spyStore,
+        {
+          mode: "current-repo",
+          repo: "Acme/Hopper",
+          repoKey: "acme/hopper",
+        },
+        {
+          scope: { mode: "default" },
+          status: "failed",
+          issueNumber: null,
+          pipelineName: null,
+          flowId: null,
+          trigger: null,
+          limit: null,
+        }
+      );
+
+      expect(filteredEmpty.kind).toBe("filtered-empty");
+      expect(listCalls).toBe(0);
+
+      const allScopeEmpty = resolveRunsEmptyStateFromStore(
+        spyStore,
+        { mode: "all" },
+        {
+          scope: { mode: "all" },
+          status: null,
+          issueNumber: null,
+          pipelineName: null,
+          flowId: null,
+          trigger: null,
+          limit: null,
+        }
+      );
+
+      expect(allScopeEmpty.kind).toBe("empty-store");
+      expect(listCalls).toBe(0);
+
+      const throwingStore = {
+        listRuns: () => {
+          throw new Error("corrupt");
+        },
+      };
+
+      const recovered = resolveRunsEmptyStateFromStore(
+        throwingStore,
+        {
+          mode: "current-repo",
+          repo: "Acme/Hopper",
+          repoKey: "acme/hopper",
+        },
+        {
+          scope: { mode: "default" },
+          status: null,
+          issueNumber: null,
+          pipelineName: null,
+          flowId: null,
+          trigger: null,
+          limit: null,
+        }
+      );
+
+      expect(recovered).toEqual({
+        kind: "empty-store",
+        lines: ["No runs recorded yet."],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
