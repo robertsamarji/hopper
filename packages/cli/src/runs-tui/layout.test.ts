@@ -125,8 +125,9 @@ describe("statusGlyph, formatRunDuration, formatShortLocalTimestamp", () => {
     expect(statusGlyph("running")).toBe("●");
   });
 
-  test("formats durations as 45s, 2m08s, or running", () => {
+  test("formats durations as 450ms, 45s, 2m08s, or running", () => {
     expect(formatRunDuration(null)).toBe("running");
+    expect(formatRunDuration(450)).toBe("450ms");
     expect(formatRunDuration(45_000)).toBe("45s");
     expect(formatRunDuration(128_000)).toBe("2m08s");
   });

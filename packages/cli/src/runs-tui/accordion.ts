@@ -1,20 +1,17 @@
-import {
-  formatAgentQuestionRoundsLines,
-  formatDeniedActionsSummary,
-} from "@hopper/core";
+import { formatAgentQuestionRoundsLines, presentRunDetail } from "@hopper/core";
 import type {
-  CapturedText,
-  RunAgentQuestionRound,
-  RunCommandAttempt,
-  RunCommandOutcome,
-  RunCommandStepDetail,
-  RunCommandTransition,
-  RunOutcomeHandler,
-  RunOutcomeHandlerNextAction,
-  RunPromptFailure,
-  RunPromptSource,
-  RunPromptStepDetail,
-  RunStep,
+  PresentedAgentQuestions,
+  PresentedAgentQuestionsSeverity,
+  PresentedCapturedText,
+  PresentedCommandAttempt,
+  PresentedCommandStepDetail,
+  PresentedCommandStreams,
+  PresentedOutcomeHandler,
+  PresentedPromptFailure,
+  PresentedPromptResponse,
+  PresentedPromptStepDetail,
+  PresentedPromptSummarization,
+  PresentedRunStep,
   RunWithSteps,
 } from "@hopper/core";
 
@@ -56,286 +53,71 @@ export interface DetailDisplayLine {
   color: string;
 }
 
-const hasCapturedContent = (
-  captured: CapturedText | null
-): captured is CapturedText =>
-  captured !== null && (captured.text.length > 0 || captured.truncated);
-
-const formatTruncationBanner = (
-  captured: CapturedText,
-  mode: "head" | "tail"
-): string | undefined => {
-  if (!captured.truncated) {
-    return undefined;
-  }
-
-  if (mode === "head") {
-    return `[truncated: showing first 64 KiB; ${captured.omittedChars} chars omitted from end]`;
-  }
-
-  return `[truncated: showing last 64 KiB; ${captured.omittedChars} chars omitted from start]`;
-};
-
-const stepNodeId = (step: RunStep): string => `step:${step.sequence}`;
-
-const attemptNodeId = (step: RunStep, attemptNumber: number): string =>
-  `${stepNodeId(step)}:att:${attemptNumber}`;
-
-const countTextLines = (text: string): number => {
-  if (text.length === 0) {
-    return 0;
-  }
-
-  let count = 1;
-
-  for (const ch of text) {
-    if (ch === "\n") {
-      count += 1;
-    }
-  }
-
-  return count;
-};
-
-const formatPromptSource = (source: RunPromptSource): string =>
-  source.source === "inline" ? "inline" : `file:${source.path}`;
-
-const formatCommandOutcomeBadge = (outcome: RunCommandOutcome): string => {
-  switch (outcome.status) {
-    case "running": {
-      return "running";
-    }
-
-    case "succeeded": {
-      return "exit=0";
-    }
-
-    case "failed": {
-      if (outcome.signal !== null) {
-        return outcome.exitCode === null
-          ? `signal=${outcome.signal}`
-          : `signal=${outcome.signal}, exit=${outcome.exitCode}`;
-      }
-
-      return `exit=${outcome.exitCode ?? 1}`;
-    }
-
-    case "timed_out": {
-      return `timeout (${outcome.timeoutSeconds}s)`;
-    }
-
-    case "interrupted": {
-      return "interrupted";
-    }
-
-    case "error": {
-      return `error (${outcome.errorMessage})`;
-    }
-
-    default: {
-      return "error";
-    }
-  }
-};
-
-const outcomeToRunStatus = (
-  outcome: RunCommandOutcome
-): "running" | "succeeded" | "failed" | "interrupted" => {
-  switch (outcome.status) {
-    case "running": {
-      return "running";
-    }
-
-    case "succeeded": {
-      return "succeeded";
-    }
-
-    case "interrupted": {
-      return "interrupted";
-    }
-
-    case "failed":
-    case "timed_out":
-    case "error": {
-      return "failed";
-    }
-
-    default: {
-      return "failed";
-    }
-  }
-};
-
-const formatNextAction = (action: RunOutcomeHandlerNextAction): string => {
-  switch (action.action) {
-    case "continue": {
-      return "continue";
-    }
-
-    case "retry": {
-      return "retry";
-    }
-
-    case "jump": {
-      return `jump -> ${action.target}`;
-    }
-
-    case "stop": {
-      return `stop (${action.outcome})`;
-    }
-
-    default: {
-      return "continue";
-    }
-  }
-};
-
-const formatCommandTransition = (transition: RunCommandTransition): string => {
-  switch (transition.action) {
-    case "continue": {
-      return `continue (${transition.branch})`;
-    }
-
-    case "stop": {
-      return `stop (${transition.outcome}, ${transition.branch})`;
-    }
-
-    case "jump": {
-      return `jump -> ${transition.target} (${transition.branch}, maxJumps=${transition.maxJumps})`;
-    }
-
-    case "retry-exhausted": {
-      return `retry-exhausted (maxRetries=${transition.maxRetries})`;
-    }
-
-    case "outcome-handler-failed": {
-      return `outcome-handler-failed (${transition.branch} · ${transition.handlerAction})`;
-    }
-
-    case "jump-limit-exceeded": {
-      return `jump-limit-exceeded -> ${transition.target} (${transition.branch}, maxJumps=${transition.maxJumps})`;
-    }
-
-    case "invalid-jump-target": {
-      return `invalid-jump-target -> ${transition.target} (${transition.branch})`;
-    }
-
-    case "interrupted": {
-      return "interrupted";
-    }
-
-    default: {
-      return "unknown";
-    }
-  }
-};
-
-const formatPromptFailureBody = (failure: RunPromptFailure): string => {
+const formatPresentedPromptFailureBody = (
+  failure: PresentedPromptFailure
+): string => {
   const lines: string[] = [`${failure.kind}: ${failure.message}`];
-  const metaParts: string[] = [];
 
-  if (failure.exitCode !== null) {
-    metaParts.push(`exit=${failure.exitCode}`);
+  if (failure.details.length > 0) {
+    lines.push(`details: ${failure.details.join(" | ")}`);
   }
 
-  if (failure.status !== null) {
-    metaParts.push(`status=${failure.status}`);
-  }
-
-  if (failure.finishedReason !== null) {
-    metaParts.push(`reason=${failure.finishedReason}`);
-  }
-
-  if (failure.agyError !== null) {
-    const detail =
-      failure.agyError.short_error ??
-      failure.agyError.reason ??
-      failure.agyError.status;
-
-    if (detail !== undefined && detail.length > 0) {
-      metaParts.push(`agy=${detail}`);
-    }
-  }
-
-  if (failure.deniedActions.length > 0) {
-    metaParts.push(
-      `denied=${formatDeniedActionsSummary(failure.deniedActions)}`
-    );
-  }
-
-  if (metaParts.length > 0) {
-    lines.push(`details: ${metaParts.join(" | ")}`);
-  }
-
-  if (hasCapturedContent(failure.stdout)) {
+  if (failure.stdout !== null) {
     lines.push("--- stdout ---");
-    const banner = formatTruncationBanner(failure.stdout, "tail");
 
-    if (banner !== undefined) {
-      lines.push(banner);
+    if (failure.stdout.truncationBanner !== null) {
+      lines.push(failure.stdout.truncationBanner);
     }
 
-    lines.push(failure.stdout.text);
+    lines.push(failure.stdout.captured.text);
   }
 
-  if (hasCapturedContent(failure.stderr)) {
+  if (failure.stderr !== null) {
     lines.push("--- stderr ---");
-    const banner = formatTruncationBanner(failure.stderr, "tail");
 
-    if (banner !== undefined) {
-      lines.push(banner);
+    if (failure.stderr.truncationBanner !== null) {
+      lines.push(failure.stderr.truncationBanner);
     }
 
-    lines.push(failure.stderr.text);
+    lines.push(failure.stderr.captured.text);
   }
 
   return lines.join("\n");
 };
 
-const formatAgentQuestionsBody = (
-  rounds: readonly RunAgentQuestionRound[]
-): string =>
-  formatAgentQuestionRoundsLines(rounds, {
-    formatDuration: formatRunDuration,
-  }).join("\n");
-
-const resolveAgentQuestionsColor = (
-  rounds: readonly RunAgentQuestionRound[]
-): string => {
-  if (rounds.some((round) => round.outcome === "unattended-rejected")) {
-    return PALETTE.failed;
-  }
-
-  if (
-    rounds.some(
-      (round) => round.outcome === "interrupted" || round.outcome === "waiting"
-    )
-  ) {
-    return PALETTE.warning;
-  }
-
-  return PALETTE.accent;
+const AGENT_QUESTIONS_SEVERITY_COLOR: Record<
+  PresentedAgentQuestionsSeverity,
+  string
+> = {
+  error: PALETTE.failed,
+  warning: PALETTE.warning,
+  normal: PALETTE.accent,
 };
 
-const shouldAutoExpandAgentQuestions = (
-  status: RunStep["status"],
-  failure: RunPromptFailure | null,
-  rounds: readonly RunAgentQuestionRound[]
-): boolean => {
-  if (rounds.length === 0) {
-    return false;
+const pushPromptFailureRow = (
+  rows: AccordionRow[],
+  expanded: ReadonlySet<string>,
+  parentId: string,
+  depth: number,
+  failure: PresentedPromptFailure | null
+): void => {
+  if (failure === null) {
+    return;
   }
 
-  if (failure?.kind === "unattended-agent-question") {
-    return true;
-  }
+  const failOpen = expanded.has(failure.nodeId);
 
-  return (
-    status === "interrupted" &&
-    rounds.some(
-      (round) => round.outcome === "waiting" || round.outcome === "interrupted"
-    )
-  );
+  rows.push({
+    id: failure.nodeId,
+    parentId,
+    depth,
+    collapsible: true,
+    expanded: failOpen,
+    label: `Failure (${failure.kind}): ${failure.message}`,
+    color: PALETTE.failed,
+    bodyText: failOpen ? formatPresentedPromptFailureBody(failure) : undefined,
+    bodyColor: PALETTE.failed,
+  });
 };
 
 const pushAgentQuestionsRow = (
@@ -343,150 +125,131 @@ const pushAgentQuestionsRow = (
   expanded: ReadonlySet<string>,
   parentId: string,
   depth: number,
-  rounds: readonly RunAgentQuestionRound[]
+  agentQuestions: PresentedAgentQuestions | null
 ): void => {
-  if (rounds.length === 0) {
+  if (agentQuestions === null) {
     return;
   }
 
-  const questionsId = `${parentId}:questions`;
-  const isOpen = expanded.has(questionsId);
+  const isOpen = expanded.has(agentQuestions.nodeId);
+  const roundWord = agentQuestions.roundCount === 1 ? "round" : "rounds";
 
-  let questionCount = 0;
-
-  for (const round of rounds) {
-    questionCount += round.questions.length;
-  }
-
-  const roundWord = rounds.length === 1 ? "round" : "rounds";
-  const questionWord = questionCount === 1 ? "question" : "questions";
+  const questionWord =
+    agentQuestions.questionCount === 1 ? "question" : "questions";
 
   rows.push({
-    id: questionsId,
+    id: agentQuestions.nodeId,
     parentId,
     depth,
     collapsible: true,
     expanded: isOpen,
-    label: `Agent Questions (${rounds.length} ${roundWord}, ${questionCount} ${questionWord})`,
-    color: resolveAgentQuestionsColor(rounds),
-    bodyText: isOpen ? formatAgentQuestionsBody(rounds) : undefined,
+    label: `Agent Questions (${agentQuestions.roundCount} ${roundWord}, ${agentQuestions.questionCount} ${questionWord})`,
+    color: AGENT_QUESTIONS_SEVERITY_COLOR[agentQuestions.severity],
+    bodyText: isOpen
+      ? formatAgentQuestionRoundsLines(agentQuestions.rounds, {
+          formatDuration: formatRunDuration,
+        }).join("\n")
+      : undefined,
     bodyColor: PALETTE.text,
   });
 };
 
 const expandDefaultPromptStep = (
   expanded: Set<string>,
-  id: string,
-  step: RunStep,
-  detail: RunPromptStepDetail
+  detail: PresentedPromptStepDetail
 ): void => {
   const sum = detail.summarization;
 
-  if (
-    shouldAutoExpandAgentQuestions(
-      step.status,
-      detail.failure,
-      detail.agentQuestions
-    )
-  ) {
-    expanded.add(`${id}:questions`);
+  if (detail.agentQuestions?.autoExpand === true) {
+    expanded.add(detail.agentQuestions.nodeId);
   }
 
   if (
     sum !== null &&
     (sum.status === "failed" || sum.status === "interrupted")
   ) {
-    expanded.add(`${id}:summarization`);
+    expanded.add(sum.nodeId);
 
-    if (detail.response !== null) {
-      expanded.add(`${id}:response`);
+    if (detail.response !== null && detail.response.kind === "captured") {
+      expanded.add(detail.response.nodeId);
     }
   } else if (detail.failure !== null) {
-    expanded.add(`${id}:failure`);
+    expanded.add(detail.failure.nodeId);
   } else if (sum !== null && sum.status === "succeeded") {
-    expanded.add(`${id}:summary`);
-  } else if (detail.response !== null) {
-    expanded.add(`${id}:response`);
+    expanded.add(sum.summary.nodeId);
+
+    if (sum.stderr !== null) {
+      expanded.add(sum.stderr.nodeId);
+    }
+  } else if (detail.response !== null && detail.response.kind === "captured") {
+    expanded.add(detail.response.nodeId);
   }
 
-  if (hasCapturedContent(detail.stderr)) {
-    expanded.add(`${id}:stderr`);
+  if (detail.stderr !== null) {
+    expanded.add(detail.stderr.nodeId);
   }
 };
 
-const expandDefaultCommandOutcomeStreams = (
+const expandDefaultCommandStreams = (
   expanded: Set<string>,
-  prefix: string,
-  outcome: RunCommandOutcome
+  streams: PresentedCommandStreams
 ): void => {
-  if (outcome.status === "running") {
+  if (streams.kind !== "captured") {
     return;
   }
 
-  if (hasCapturedContent(outcome.stderr)) {
-    expanded.add(`${prefix}:stderr`);
-  } else if (hasCapturedContent(outcome.stdout)) {
-    expanded.add(`${prefix}:stdout`);
+  if (streams.stderr !== null) {
+    expanded.add(streams.stderr.nodeId);
+  } else if (streams.stdout !== null) {
+    expanded.add(streams.stdout.nodeId);
   }
 };
 
 const expandDefaultOutcomeHandler = (
   expanded: Set<string>,
-  attId: string,
-  handler: RunOutcomeHandler
+  handler: PresentedOutcomeHandler
 ): void => {
-  const handlerId = `${attId}:handler`;
-  expanded.add(handlerId);
+  expanded.add(handler.nodeId);
 
   if (handler.handlerAction === "command") {
-    expandDefaultCommandOutcomeStreams(expanded, handlerId, handler.outcome);
+    expandDefaultCommandStreams(expanded, handler.streams);
 
     return;
   }
 
-  if (
-    shouldAutoExpandAgentQuestions(
-      handler.status,
-      handler.failure,
-      handler.agentQuestions
-    )
-  ) {
-    expanded.add(`${handlerId}:questions`);
+  if (handler.agentQuestions?.autoExpand === true) {
+    expanded.add(handler.agentQuestions.nodeId);
   }
 
   if (handler.failure !== null) {
-    expanded.add(`${handlerId}:failure`);
+    expanded.add(handler.failure.nodeId);
   } else if (handler.response !== null) {
-    expanded.add(`${handlerId}:response`);
+    expanded.add(handler.response.nodeId);
   }
 
-  if (hasCapturedContent(handler.stderr)) {
-    expanded.add(`${handlerId}:stderr`);
+  if (handler.stderr !== null) {
+    expanded.add(handler.stderr.nodeId);
   }
 };
 
 const expandDefaultCommandStep = (
   expanded: Set<string>,
-  step: RunStep,
-  detail: RunCommandStepDetail
+  detail: PresentedCommandStepDetail
 ): void => {
   let expandedAnyAttempt = false;
 
   for (const attempt of detail.attempts) {
     const handlerNeedsAttention =
       attempt.outcomeHandler !== null &&
-      (attempt.outcomeHandler.handlerAction === "command"
-        ? attempt.outcomeHandler.outcome.status !== "succeeded"
-        : attempt.outcomeHandler.status !== "succeeded");
+      attempt.outcomeHandler.status !== "succeeded";
 
-    if (attempt.outcome.status !== "succeeded" || handlerNeedsAttention) {
+    if (attempt.status !== "succeeded" || handlerNeedsAttention) {
       expandedAnyAttempt = true;
-      const attId = attemptNodeId(step, attempt.attempt);
-      expanded.add(attId);
-      expandDefaultCommandOutcomeStreams(expanded, attId, attempt.outcome);
+      expanded.add(attempt.nodeId);
+      expandDefaultCommandStreams(expanded, attempt.streams);
 
       if (attempt.outcomeHandler !== null) {
-        expandDefaultOutcomeHandler(expanded, attId, attempt.outcomeHandler);
+        expandDefaultOutcomeHandler(expanded, attempt.outcomeHandler);
       }
     }
   }
@@ -495,15 +258,10 @@ const expandDefaultCommandStep = (
     const lastAttempt = detail.attempts.at(-1);
 
     if (lastAttempt !== undefined) {
-      const attId = attemptNodeId(step, lastAttempt.attempt);
-      expanded.add(attId);
+      expanded.add(lastAttempt.nodeId);
 
       if (lastAttempt.outcomeHandler !== null) {
-        expandDefaultOutcomeHandler(
-          expanded,
-          attId,
-          lastAttempt.outcomeHandler
-        );
+        expandDefaultOutcomeHandler(expanded, lastAttempt.outcomeHandler);
       }
     }
   }
@@ -511,56 +269,127 @@ const expandDefaultCommandStep = (
 
 export const buildDefaultExpandedNodes = (run: RunWithSteps): Set<string> => {
   const expanded = new Set<string>();
+  const presented = presentRunDetail(run);
 
-  for (const step of run.steps) {
+  for (const step of presented.steps) {
     if (step.status === "succeeded") {
       continue;
     }
 
-    const id = stepNodeId(step);
-    expanded.add(id);
+    expanded.add(step.nodeId);
 
     if (step.detail.stepType === "prompt") {
-      expandDefaultPromptStep(expanded, id, step, step.detail);
+      expandDefaultPromptStep(expanded, step.detail);
     } else {
-      expandDefaultCommandStep(expanded, step, step.detail);
+      expandDefaultCommandStep(expanded, step.detail);
     }
   }
 
   return expanded;
 };
 
+const addAllCommandStreamNodes = (
+  all: Set<string>,
+  streams: PresentedCommandStreams
+): void => {
+  if (streams.kind !== "captured") {
+    return;
+  }
+
+  if (streams.stdout !== null) {
+    all.add(streams.stdout.nodeId);
+  }
+
+  if (streams.stderr !== null) {
+    all.add(streams.stderr.nodeId);
+  }
+};
+
+const addAllPromptStepNodes = (
+  all: Set<string>,
+  detail: PresentedPromptStepDetail
+): void => {
+  if (detail.agentQuestions !== null) {
+    all.add(detail.agentQuestions.nodeId);
+  }
+
+  if (detail.summarization !== null) {
+    if (detail.summarization.status === "succeeded") {
+      all.add(detail.summarization.summary.nodeId);
+
+      if (detail.summarization.stderr !== null) {
+        all.add(detail.summarization.stderr.nodeId);
+      }
+    } else if (
+      detail.summarization.status === "failed" ||
+      detail.summarization.status === "interrupted"
+    ) {
+      all.add(detail.summarization.nodeId);
+    }
+  }
+
+  if (detail.response !== null && detail.response.kind === "captured") {
+    all.add(detail.response.nodeId);
+  }
+
+  if (detail.stderr !== null) {
+    all.add(detail.stderr.nodeId);
+  }
+
+  if (detail.failure !== null) {
+    all.add(detail.failure.nodeId);
+  }
+};
+
+const addAllCommandStepNodes = (
+  all: Set<string>,
+  detail: PresentedCommandStepDetail
+): void => {
+  for (const attempt of detail.attempts) {
+    all.add(attempt.nodeId);
+    addAllCommandStreamNodes(all, attempt.streams);
+
+    const handler = attempt.outcomeHandler;
+
+    if (handler === null) {
+      continue;
+    }
+
+    all.add(handler.nodeId);
+
+    if (handler.handlerAction === "command") {
+      addAllCommandStreamNodes(all, handler.streams);
+    } else {
+      if (handler.agentQuestions !== null) {
+        all.add(handler.agentQuestions.nodeId);
+      }
+
+      if (handler.response !== null) {
+        all.add(handler.response.nodeId);
+      }
+
+      if (handler.stderr !== null) {
+        all.add(handler.stderr.nodeId);
+      }
+
+      if (handler.failure !== null) {
+        all.add(handler.failure.nodeId);
+      }
+    }
+  }
+};
+
 export const buildAllExpandedNodes = (run: RunWithSteps): Set<string> => {
   const all = new Set<string>();
+  const presented = presentRunDetail(run);
 
-  for (const step of run.steps) {
-    const id = stepNodeId(step);
-    all.add(id);
+  for (const step of presented.steps) {
+    all.add(step.nodeId);
 
     if (step.detail.stepType === "prompt") {
-      all.add(`${id}:questions`);
-      all.add(`${id}:summary`);
-      all.add(`${id}:summarization`);
-      all.add(`${id}:response`);
-      all.add(`${id}:stderr`);
-      all.add(`${id}:failure`);
+      addAllPromptStepNodes(all, step.detail);
     } else {
-      for (const attempt of step.detail.attempts) {
-        const attId = attemptNodeId(step, attempt.attempt);
-        all.add(attId);
-        all.add(`${attId}:stdout`);
-        all.add(`${attId}:stderr`);
-
-        if (attempt.outcomeHandler !== null) {
-          const handlerId = `${attId}:handler`;
-          all.add(handlerId);
-          all.add(`${handlerId}:questions`);
-          all.add(`${handlerId}:stdout`);
-          all.add(`${handlerId}:stderr`);
-          all.add(`${handlerId}:response`);
-          all.add(`${handlerId}:failure`);
-        }
-      }
+      addAllCommandStepNodes(all, step.detail);
     }
   }
 
@@ -575,16 +404,18 @@ export const expandNodeWithAutoChild = (
   const next = new Set(expanded);
   next.add(rowId);
 
-  for (const step of run.steps) {
+  const presented = presentRunDetail(run);
+
+  for (const step of presented.steps) {
     if (
-      stepNodeId(step) === rowId &&
+      step.nodeId === rowId &&
       step.detail.stepType === "command" &&
       step.detail.attempts.length === 1
     ) {
       const [onlyAttempt] = step.detail.attempts;
 
       if (onlyAttempt !== undefined) {
-        next.add(attemptNodeId(step, onlyAttempt.attempt));
+        next.add(onlyAttempt.nodeId);
       }
     }
   }
@@ -593,13 +424,11 @@ export const expandNodeWithAutoChild = (
 };
 
 interface CapturedTextRowOptions {
-  id: string;
   parentId: string;
   depth: number;
   labelPrefix: string;
   labelSuffix?: string;
-  captured: CapturedText;
-  mode: "head" | "tail";
+  content: PresentedCapturedText;
   color: string;
   bodyColor: string;
 }
@@ -609,25 +438,25 @@ const pushCapturedTextRow = (
   expanded: ReadonlySet<string>,
   options: CapturedTextRowOptions
 ): void => {
-  const isOpen = expanded.has(options.id);
-  const lineCount = countTextLines(options.captured.text);
-  const truncTag = options.captured.truncated ? ", TRUNCATED" : "";
+  const { content } = options;
+  const isOpen = expanded.has(content.nodeId);
+  const truncTag = content.captured.truncated ? ", TRUNCATED" : "";
   const suffix = options.labelSuffix ?? "";
 
   rows.push({
-    id: options.id,
+    id: content.nodeId,
     parentId: options.parentId,
     depth: options.depth,
     collapsible: true,
     expanded: isOpen,
-    label: `${options.labelPrefix} (${lineCount} lines${truncTag}${suffix})`,
+    label: `${options.labelPrefix} (${content.lineCount} lines${truncTag}${suffix})`,
     color: options.color,
-    bodyText: isOpen ? options.captured.text : undefined,
+    bodyText: isOpen ? content.captured.text : undefined,
     bodyColor: options.bodyColor,
     truncationBanner: isOpen
-      ? formatTruncationBanner(options.captured, options.mode)
+      ? (content.truncationBanner ?? undefined)
       : undefined,
-    truncationMode: options.mode,
+    truncationMode: content.mode,
   });
 };
 
@@ -636,11 +465,11 @@ const pushCommandStreamRows = (
   expanded: ReadonlySet<string>,
   parentId: string,
   depth: number,
-  outcome: RunCommandOutcome
+  streams: PresentedCommandStreams
 ): void => {
-  if (outcome.status === "running") {
+  if (streams.kind === "running") {
     rows.push({
-      id: `${parentId}:running`,
+      id: streams.nodeId,
       parentId,
       depth,
       collapsible: false,
@@ -652,12 +481,9 @@ const pushCommandStreamRows = (
     return;
   }
 
-  const hasStdout = hasCapturedContent(outcome.stdout);
-  const hasStderr = hasCapturedContent(outcome.stderr);
-
-  if (!hasStdout && !hasStderr) {
+  if (streams.kind === "empty") {
     rows.push({
-      id: `${parentId}:no-output`,
+      id: streams.nodeId,
       parentId,
       depth,
       collapsible: false,
@@ -669,27 +495,23 @@ const pushCommandStreamRows = (
     return;
   }
 
-  if (hasStdout) {
+  if (streams.stdout !== null) {
     pushCapturedTextRow(rows, expanded, {
-      id: `${parentId}:stdout`,
       parentId,
       depth,
       labelPrefix: "stdout",
-      captured: outcome.stdout,
-      mode: "tail",
-      color: outcome.stdout.truncated ? PALETTE.warning : PALETTE.text,
+      content: streams.stdout,
+      color: streams.stdout.captured.truncated ? PALETTE.warning : PALETTE.text,
       bodyColor: PALETTE.text,
     });
   }
 
-  if (hasStderr) {
+  if (streams.stderr !== null) {
     pushCapturedTextRow(rows, expanded, {
-      id: `${parentId}:stderr`,
       parentId,
       depth,
       labelPrefix: "stderr",
-      captured: outcome.stderr,
-      mode: "tail",
+      content: streams.stderr,
       color: PALETTE.failed,
       bodyColor: PALETTE.failed,
     });
@@ -700,37 +522,32 @@ const pushOutcomeHandlerRows = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
   parentId: string,
-  handler: RunOutcomeHandler
+  handler: PresentedOutcomeHandler
 ): void => {
-  const handlerId = `${parentId}:handler`;
-  const isOpen = expanded.has(handlerId);
+  const isOpen = expanded.has(handler.nodeId);
 
   const nextSuffix =
-    handler.nextAction === null
-      ? ""
-      : ` -> ${formatNextAction(handler.nextAction)}`;
+    handler.nextAction === null ? "" : ` -> ${handler.nextAction}`;
 
   if (handler.handlerAction === "command") {
-    const status = outcomeToRunStatus(handler.outcome);
-    const badge = formatCommandOutcomeBadge(handler.outcome);
     const duration = formatRunDuration(handler.durationMs);
 
     rows.push({
-      id: handlerId,
+      id: handler.nodeId,
       parentId,
       depth: 2,
       collapsible: true,
       expanded: isOpen,
       label: `${handler.branch} [command]: $ ${handler.command}${nextSuffix}`,
-      meta: `${statusGlyph(status)} ${badge} · ${duration}`,
-      color: statusColor(status),
+      meta: `${statusGlyph(handler.status)} ${handler.outcomeBadge} · ${duration}`,
+      color: statusColor(handler.status),
     });
 
     if (!isOpen) {
       return;
     }
 
-    pushCommandStreamRows(rows, expanded, handlerId, 3, handler.outcome);
+    pushCommandStreamRows(rows, expanded, handler.nodeId, 3, handler.streams);
 
     return;
   }
@@ -741,7 +558,7 @@ const pushOutcomeHandlerRows = (
   );
 
   rows.push({
-    id: handlerId,
+    id: handler.nodeId,
     parentId,
     depth: 2,
     collapsible: true,
@@ -757,7 +574,7 @@ const pushOutcomeHandlerRows = (
 
   const metaParts = [
     `perms=${handler.permissions}`,
-    `source=${formatPromptSource(handler.promptSource)}`,
+    `source=${handler.promptSourceLabel}`,
   ];
 
   if (handler.conversationId !== null) {
@@ -772,8 +589,8 @@ const pushOutcomeHandlerRows = (
   }
 
   rows.push({
-    id: `${handlerId}:meta`,
-    parentId: handlerId,
+    id: `${handler.nodeId}:meta`,
+    parentId: handler.nodeId,
     depth: 3,
     collapsible: false,
     expanded: false,
@@ -781,70 +598,47 @@ const pushOutcomeHandlerRows = (
     color: PALETTE.textMuted,
   });
 
-  pushAgentQuestionsRow(rows, expanded, handlerId, 3, handler.agentQuestions);
+  pushAgentQuestionsRow(
+    rows,
+    expanded,
+    handler.nodeId,
+    3,
+    handler.agentQuestions
+  );
 
   if (handler.response !== null) {
     pushCapturedTextRow(rows, expanded, {
-      id: `${handlerId}:response`,
-      parentId: handlerId,
+      parentId: handler.nodeId,
       depth: 3,
       labelPrefix: "Response",
-      captured: handler.response,
-      mode: "head",
+      content: handler.response,
       color: PALETTE.textBright,
       bodyColor: PALETTE.text,
     });
   }
 
-  if (hasCapturedContent(handler.stderr)) {
+  if (handler.stderr !== null) {
     pushCapturedTextRow(rows, expanded, {
-      id: `${handlerId}:stderr`,
-      parentId: handlerId,
+      parentId: handler.nodeId,
       depth: 3,
       labelPrefix: "stderr",
-      captured: handler.stderr,
-      mode: "tail",
+      content: handler.stderr,
       color: PALETTE.failed,
       bodyColor: PALETTE.failed,
     });
   }
 
-  if (handler.failure !== null) {
-    const failId = `${handlerId}:failure`;
-    const failOpen = expanded.has(failId);
-
-    rows.push({
-      id: failId,
-      parentId: handlerId,
-      depth: 3,
-      collapsible: true,
-      expanded: failOpen,
-      label: `Failure (${handler.failure.kind}): ${handler.failure.message}`,
-      color: PALETTE.failed,
-      bodyText: failOpen ? formatPromptFailureBody(handler.failure) : undefined,
-      bodyColor: PALETTE.failed,
-    });
-  }
+  pushPromptFailureRow(rows, expanded, handler.nodeId, 3, handler.failure);
 };
 
 const pushPromptMetadataRow = (
   rows: AccordionRow[],
   parentId: string,
-  detail: RunPromptStepDetail
+  detail: PresentedPromptStepDetail
 ): void => {
-  const metaParts = [
-    `model=${detail.model}`,
-    `perms=${detail.permissions}`,
-    `source=${formatPromptSource(detail.promptSource)}`,
-  ];
-
-  if (detail.conversationId !== null) {
-    metaParts.push(`conv=${detail.conversationId}`);
-  }
-
-  if (detail.includedPreamble !== null) {
-    metaParts.push(`preamble=${detail.includedPreamble ? "yes" : "no"}`);
-  }
+  const metaParts = detail.metadata.map(
+    (entry) => `${entry.shortKey}=${entry.value}`
+  );
 
   if (detail.humanWaitMs > 0) {
     metaParts.push(
@@ -864,64 +658,76 @@ const pushPromptMetadataRow = (
   });
 };
 
-const pushPromptSummarizationRow = (
+const pushPromptSummarizationRows = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
   parentId: string,
-  detail: RunPromptStepDetail
+  stepStatus: PresentedRunStep["status"],
+  summarization: PresentedPromptSummarization | null
 ): void => {
-  const sum = detail.summarization;
-
-  if (sum === null) {
+  if (summarization === null) {
     return;
   }
 
-  if (sum.status === "succeeded") {
+  if (summarization.status === "succeeded") {
     pushCapturedTextRow(rows, expanded, {
-      id: `${parentId}:summary`,
       parentId,
       depth: 1,
-      labelPrefix: `Summary (${sum.model})`,
-      captured: sum.summary,
-      mode: "head",
+      labelPrefix: `Summary (${summarization.model})`,
+      content: summarization.summary,
       color: PALETTE.accent,
       bodyColor: PALETTE.text,
     });
 
+    if (summarization.stderr !== null) {
+      pushCapturedTextRow(rows, expanded, {
+        parentId,
+        depth: 1,
+        labelPrefix: "Summarization stderr",
+        content: summarization.stderr,
+        color: stepStatus === "succeeded" ? PALETTE.textMuted : PALETTE.failed,
+        bodyColor: PALETTE.failed,
+      });
+    }
+
     return;
   }
 
-  if (sum.status === "running") {
+  if (summarization.status === "running") {
     rows.push({
-      id: `${parentId}:summarization`,
+      id: summarization.nodeId,
       parentId,
       depth: 1,
       collapsible: false,
       expanded: false,
-      label: `● Summarization running (${sum.model})`,
+      label: `● Summarization running (${summarization.model})`,
       color: PALETTE.running,
     });
 
     return;
   }
 
-  const errId = `${parentId}:summarization`;
-  const errOpen = expanded.has(errId);
+  const errOpen = expanded.has(summarization.nodeId);
 
   const heading =
-    sum.status === "interrupted"
-      ? `⊘ Summarization interrupted (${sum.model})`
-      : `✗ Summarization failed (${sum.model})`;
+    summarization.status === "interrupted"
+      ? `⊘ Summarization interrupted (${summarization.model})`
+      : `✗ Summarization failed (${summarization.model})`;
 
   rows.push({
-    id: errId,
+    id: summarization.nodeId,
     parentId,
     depth: 1,
     collapsible: true,
     expanded: errOpen,
     label: heading,
-    color: sum.status === "interrupted" ? PALETTE.interrupted : PALETTE.failed,
-    bodyText: errOpen ? formatPromptFailureBody(sum.failure) : undefined,
+    color:
+      summarization.status === "interrupted"
+        ? PALETTE.interrupted
+        : PALETTE.failed,
+    bodyText: errOpen
+      ? formatPresentedPromptFailureBody(summarization.failure)
+      : undefined,
     bodyColor: PALETTE.failed,
   });
 };
@@ -930,23 +736,21 @@ const pushPromptResponseRow = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
   parentId: string,
-  step: RunStep,
-  detail: RunPromptStepDetail
+  response: PresentedPromptResponse | null
 ): void => {
-  const sum = detail.summarization;
+  if (response === null) {
+    return;
+  }
 
-  const mainTurnPreserved =
-    sum !== null && (sum.status === "failed" || sum.status === "interrupted");
-
-  if (detail.response !== null) {
+  if (response.kind === "captured") {
     pushCapturedTextRow(rows, expanded, {
-      id: `${parentId}:response`,
       parentId,
       depth: 1,
       labelPrefix: "Response",
-      labelSuffix: mainTurnPreserved ? " — main turn preserved" : undefined,
-      captured: detail.response,
-      mode: "head",
+      labelSuffix: response.mainTurnPreserved
+        ? " — main turn preserved"
+        : undefined,
+      content: response.content,
       color: PALETTE.textBright,
       bodyColor: PALETTE.text,
     });
@@ -954,106 +758,90 @@ const pushPromptResponseRow = (
     return;
   }
 
-  if (step.status === "running") {
-    rows.push({
-      id: `${parentId}:in-progress`,
-      parentId,
-      depth: 1,
-      collapsible: false,
-      expanded: false,
-      label: "● Prompt turn currently running (no response persisted yet)",
-      color: PALETTE.running,
-    });
-  }
+  rows.push({
+    id: response.nodeId,
+    parentId,
+    depth: 1,
+    collapsible: false,
+    expanded: false,
+    label: "● Prompt turn currently running (no response persisted yet)",
+    color: PALETTE.running,
+  });
 };
 
 const pushPromptStepChildren = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
-  step: RunStep,
-  detail: RunPromptStepDetail
+  step: PresentedRunStep,
+  detail: PresentedPromptStepDetail
 ): void => {
-  const parentId = stepNodeId(step);
+  pushPromptMetadataRow(rows, step.nodeId, detail);
+  pushAgentQuestionsRow(rows, expanded, step.nodeId, 1, detail.agentQuestions);
+  pushPromptSummarizationRows(
+    rows,
+    expanded,
+    step.nodeId,
+    step.status,
+    detail.summarization
+  );
+  pushPromptResponseRow(rows, expanded, step.nodeId, detail.response);
 
-  pushPromptMetadataRow(rows, parentId, detail);
-  pushAgentQuestionsRow(rows, expanded, parentId, 1, detail.agentQuestions);
-  pushPromptSummarizationRow(rows, expanded, parentId, detail);
-  pushPromptResponseRow(rows, expanded, parentId, step, detail);
-
-  if (hasCapturedContent(detail.stderr)) {
+  if (detail.stderr !== null) {
     pushCapturedTextRow(rows, expanded, {
-      id: `${parentId}:stderr`,
-      parentId,
+      parentId: step.nodeId,
       depth: 1,
       labelPrefix: "stderr",
-      captured: detail.stderr,
-      mode: "tail",
+      content: detail.stderr,
       color: step.status === "succeeded" ? PALETTE.textMuted : PALETTE.failed,
       bodyColor: PALETTE.failed,
     });
   }
 
-  if (detail.failure !== null) {
-    const failId = `${parentId}:failure`;
-    const failOpen = expanded.has(failId);
-
-    rows.push({
-      id: failId,
-      parentId,
-      depth: 1,
-      collapsible: true,
-      expanded: failOpen,
-      label: `Failure (${detail.failure.kind}): ${detail.failure.message}`,
-      color: PALETTE.failed,
-      bodyText: failOpen ? formatPromptFailureBody(detail.failure) : undefined,
-      bodyColor: PALETTE.failed,
-    });
-  }
+  pushPromptFailureRow(rows, expanded, step.nodeId, 1, detail.failure);
 };
 
 const pushCommandAttemptRows = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
-  step: RunStep,
-  attempt: RunCommandAttempt
+  parentId: string,
+  attempt: PresentedCommandAttempt
 ): void => {
-  const parentId = stepNodeId(step);
-  const attId = attemptNodeId(step, attempt.attempt);
-  const isOpen = expanded.has(attId);
-  const status = outcomeToRunStatus(attempt.outcome);
-  const badge = formatCommandOutcomeBadge(attempt.outcome);
+  const isOpen = expanded.has(attempt.nodeId);
   const duration = formatRunDuration(attempt.durationMs);
 
   rows.push({
-    id: attId,
+    id: attempt.nodeId,
     parentId,
     depth: 1,
     collapsible: true,
     expanded: isOpen,
     label: `Attempt ${attempt.attempt}/${attempt.maxAttempts}: $ ${attempt.command}`,
-    meta: `${statusGlyph(status)} ${badge} · ${duration}`,
-    color: statusColor(status),
+    meta: `${statusGlyph(attempt.status)} ${attempt.outcomeBadge} · ${duration}`,
+    color: statusColor(attempt.status),
   });
 
   if (!isOpen) {
     return;
   }
 
-  pushCommandStreamRows(rows, expanded, attId, 2, attempt.outcome);
+  pushCommandStreamRows(rows, expanded, attempt.nodeId, 2, attempt.streams);
 
   if (attempt.outcomeHandler !== null) {
-    pushOutcomeHandlerRows(rows, expanded, attId, attempt.outcomeHandler);
+    pushOutcomeHandlerRows(
+      rows,
+      expanded,
+      attempt.nodeId,
+      attempt.outcomeHandler
+    );
   }
 };
 
 const pushCommandStepChildren = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
-  step: RunStep,
-  detail: RunCommandStepDetail
+  parentId: string,
+  detail: PresentedCommandStepDetail
 ): void => {
-  const parentId = stepNodeId(step);
-
   if (detail.attempts.length === 0) {
     rows.push({
       id: `${parentId}:no-attempts`,
@@ -1066,18 +854,18 @@ const pushCommandStepChildren = (
     });
   } else {
     for (const attempt of detail.attempts) {
-      pushCommandAttemptRows(rows, expanded, step, attempt);
+      pushCommandAttemptRows(rows, expanded, parentId, attempt);
     }
   }
 
   if (detail.transition !== null) {
     rows.push({
-      id: `${parentId}:transition`,
+      id: detail.transition.nodeId,
       parentId,
       depth: 1,
       collapsible: false,
       expanded: false,
-      label: `Transition: ${formatCommandTransition(detail.transition)}`,
+      label: `Transition: ${detail.transition.label}`,
       color: PALETTE.textMuted,
     });
   }
@@ -1088,13 +876,10 @@ export const buildAccordionRows = (
   expanded: ReadonlySet<string>
 ): AccordionRow[] => {
   const rows: AccordionRow[] = [];
+  const presented = presentRunDetail(run);
 
-  for (const step of run.steps) {
-    const id = stepNodeId(step);
-    const isOpen = expanded.has(id);
-
-    const visitSuffix =
-      step.visit > 1 ? ` (visit #${step.visit} via jump)` : "";
+  for (const step of presented.steps) {
+    const isOpen = expanded.has(step.nodeId);
 
     let meta: string;
 
@@ -1111,12 +896,12 @@ export const buildAccordionRows = (
     }
 
     rows.push({
-      id,
+      id: step.nodeId,
       parentId: null,
       depth: 0,
       collapsible: true,
       expanded: isOpen,
-      label: `Step: ${step.stepName}${visitSuffix}`,
+      label: step.visitLabel,
       meta,
       color: statusColor(step.status),
     });
@@ -1128,7 +913,7 @@ export const buildAccordionRows = (
     if (step.detail.stepType === "prompt") {
       pushPromptStepChildren(rows, expanded, step, step.detail);
     } else {
-      pushCommandStepChildren(rows, expanded, step, step.detail);
+      pushCommandStepChildren(rows, expanded, step.nodeId, step.detail);
     }
   }
 
