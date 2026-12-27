@@ -2,11 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import {
   createIssueProgressRenderer,
-  formatDurationMs,
   formatFailureExcerpt,
-  formatFlowFilterBreakdownLabel,
-  formatFlowFilterDriftReasons,
-  formatFlowFilterWarningReasons,
 } from "./issue-progress.ts";
 import type { IssueSpinner, IssueSpinnerFactory } from "./issue-progress.ts";
 import type { PipelineEvent, RunPipelineResult } from "./pipeline-runner.ts";
@@ -62,77 +58,6 @@ const createFakeSpinnerFactory = () => {
 
   return { factory, calls };
 };
-
-describe("formatDurationMs", () => {
-  it("formats milliseconds, seconds, and minutes cleanly", () => {
-    expect(formatDurationMs(0)).toBe("0ms");
-    expect(formatDurationMs(450)).toBe("450ms");
-    expect(formatDurationMs(1250)).toBe("1.3s");
-    expect(formatDurationMs(65_000)).toBe("1m 5s");
-  });
-});
-
-describe("formatFlowFilterWarningReasons", () => {
-  it("combines CLOSED state and all Flow Filter exclusion reasons in plain English", () => {
-    const reasons = formatFlowFilterWarningReasons("CLOSED", {
-      eligible: false,
-      reasons: [
-        {
-          kind: "missing-required-labels",
-          mode: "match-all",
-          missingOrExpected: ["ready", "backend"],
-        },
-        {
-          kind: "excluded-label",
-          matchedLabels: ["blocked"],
-        },
-        {
-          kind: "parent-issue",
-          subIssueCount: 3,
-        },
-        {
-          kind: "blocked-issue",
-          openBlockerCount: 2,
-        },
-        {
-          kind: "excluded-issue-type",
-          issueType: "Epic",
-        },
-      ],
-    });
-
-    expect(reasons).toEqual([
-      "Issue is closed.",
-      "Missing required labels: ready, backend.",
-      "Has excluded label: blocked.",
-      "Issue is a parent issue with 3 sub-issues (skipParentIssues is enabled).",
-      "Issue is blocked by 2 open issues (skipBlockedIssues is enabled).",
-      "Has excluded Issue Type: Epic.",
-    ]);
-  });
-
-  it("uses singular 'issue' when blocked by 1 open issue", () => {
-    const reasons = formatFlowFilterWarningReasons("OPEN", {
-      eligible: false,
-      reasons: [
-        {
-          kind: "blocked-issue",
-          openBlockerCount: 1,
-        },
-      ],
-    });
-
-    expect(reasons).toEqual([
-      "Issue is blocked by 1 open issue (skipBlockedIssues is enabled).",
-    ]);
-  });
-
-  it("returns empty list for an open eligible issue", () => {
-    expect(formatFlowFilterWarningReasons("OPEN", { eligible: true })).toEqual(
-      []
-    );
-  });
-});
 
 describe("formatFailureExcerpt", () => {
   it("returns up to 15 tail lines with an omission indicator when truncated", () => {
@@ -1441,80 +1366,5 @@ describe("createIssueProgressRenderer", () => {
     });
 
     expect(lines).toEqual(["✓ plan (prompt · claude-sonnet-4, 5.0s)"]);
-  });
-});
-
-describe("FlowFilterExclusionReason UI formatters", () => {
-  it("formats compact inline drift reasons for hopper flow", () => {
-    const reasons = formatFlowFilterDriftReasons("CLOSED", {
-      eligible: false,
-      reasons: [
-        {
-          kind: "missing-required-labels",
-          mode: "match-all",
-          missingOrExpected: ["ready", "backend"],
-        },
-        {
-          kind: "missing-required-labels",
-          mode: "match-any",
-          missingOrExpected: ["bug", "enhancement"],
-        },
-        {
-          kind: "excluded-label",
-          matchedLabels: ["blocked"],
-        },
-        {
-          kind: "parent-issue",
-          subIssueCount: 1,
-        },
-        {
-          kind: "blocked-issue",
-          openBlockerCount: 3,
-        },
-        {
-          kind: "excluded-issue-type",
-          issueType: "Epic",
-        },
-      ],
-    });
-
-    expect(reasons).toEqual([
-      "closed",
-      "missing required labels: ready, backend",
-      "missing required label (bug, enhancement)",
-      "excluded label: blocked",
-      "parent issue (1 sub-issue)",
-      "blocked by 3 open issues",
-      "excluded Issue Type: Epic",
-    ]);
-  });
-
-  it("formats pluralized --dry-run breakdown labels for every exclusion kind", () => {
-    expect(formatFlowFilterBreakdownLabel("missing-required-labels", 1)).toBe(
-      "missing required labels"
-    );
-    expect(formatFlowFilterBreakdownLabel("missing-required-labels", 3)).toBe(
-      "missing required labels"
-    );
-    expect(formatFlowFilterBreakdownLabel("excluded-label", 1)).toBe(
-      "excluded label"
-    );
-    expect(formatFlowFilterBreakdownLabel("excluded-label", 2)).toBe(
-      "excluded labels"
-    );
-    expect(formatFlowFilterBreakdownLabel("parent-issue", 1)).toBe(
-      "parent issue"
-    );
-    expect(formatFlowFilterBreakdownLabel("parent-issue", 2)).toBe(
-      "parent issues"
-    );
-    expect(formatFlowFilterBreakdownLabel("blocked-issue", 1)).toBe("blocked");
-    expect(formatFlowFilterBreakdownLabel("blocked-issue", 4)).toBe("blocked");
-    expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 1)).toBe(
-      "excluded Issue Type"
-    );
-    expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 2)).toBe(
-      "excluded Issue Types"
-    );
   });
 });

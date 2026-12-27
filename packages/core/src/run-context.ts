@@ -3,10 +3,7 @@ import type { CommandExecutionResult } from "./command-runner.ts";
 import { redactSensitiveTokens } from "./github-auth.ts";
 import type { CommandAddToContext } from "./hopper-config-schema.ts";
 import type { SecretRedactor } from "./redaction.ts";
-import type {
-  RunAgentQuestionAnswer,
-  RunAgentQuestionRound,
-} from "./run-store.ts";
+import type { RunAgentQuestionAnswer } from "./run-store.ts";
 
 export const HOPPER_STEP_SUMMARIZATION_PROMPT = [
   "Provide a concise, factual handoff summary of the work completed in this step for subsequent steps in the Hopper Pipeline.",
@@ -88,11 +85,21 @@ export type CommandRunContextEntry =
 
 export type RunContextEntry = PromptRunContextEntry | CommandRunContextEntry;
 
+export interface PromptRunContextQuestionInput {
+  prompt: string;
+  answer: RunAgentQuestionAnswer;
+}
+
+export interface PromptRunContextAgentQuestionRoundInput {
+  round: number;
+  questions: readonly PromptRunContextQuestionInput[];
+}
+
 export interface CreatePromptRunContextEntryInput {
   stepName: string;
   visit: number;
   summary: string;
-  agentQuestions?: readonly RunAgentQuestionRound[];
+  agentQuestions?: readonly PromptRunContextAgentQuestionRoundInput[];
   redactor?: SecretRedactor;
 }
 
@@ -187,7 +194,7 @@ const formatAgentQuestionAnswerValue = (
 };
 
 const toPromptRunContextExchanges = (
-  rounds: readonly RunAgentQuestionRound[],
+  rounds: readonly PromptRunContextAgentQuestionRoundInput[],
   redactor?: SecretRedactor
 ): PromptRunContextExchange[] => {
   const exchanges: PromptRunContextExchange[] = [];

@@ -2,10 +2,6 @@ import { z } from "zod";
 
 import type { CommandExecutionResult } from "./command-runner.ts";
 import type {
-  FlowFilterEvaluation,
-  FlowFilterExclusionReason,
-} from "./flow-filter.ts";
-import type {
   PipelineEvent,
   PipelineStepStatus,
   RunPipelineFailure,
@@ -13,11 +9,10 @@ import type {
 } from "./pipeline-runner.ts";
 import type { SecretRedactor } from "./redaction.ts";
 import type { RunConversationMode } from "./run-store.ts";
+import { formatDurationMs } from "./runs-format.ts";
 
 const FAILURE_EXCERPT_MAX_LINES = 15;
 const LINE_SPLIT_PATTERN = /\r?\n/u;
-const MS_PER_SECOND = 1000;
-const SECONDS_PER_MINUTE = 60;
 
 export interface IssueSpinner {
   start: (text?: string) => void;
@@ -73,182 +68,6 @@ interface ActiveStepMeta {
   maxAttempts: number;
   activeHandlerDesc: string | null;
 }
-
-export const formatDurationMs = (durationMs: number): string => {
-  const safeMs = Math.max(0, durationMs);
-
-  if (safeMs < MS_PER_SECOND) {
-    return `${Math.round(safeMs)}ms`;
-  }
-
-  const totalSeconds = safeMs / MS_PER_SECOND;
-
-  if (totalSeconds < SECONDS_PER_MINUTE) {
-    return `${totalSeconds.toFixed(1)}s`;
-  }
-
-  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
-  const remainingSeconds = Math.round(totalSeconds % SECONDS_PER_MINUTE);
-
-  if (remainingSeconds === SECONDS_PER_MINUTE) {
-    return `${minutes + 1}m 0s`;
-  }
-
-  return `${minutes}m ${remainingSeconds}s`;
-};
-
-const formatSingleFlowFilterReason = (
-  reason: FlowFilterExclusionReason
-): string => {
-  switch (reason.kind) {
-    case "missing-required-labels": {
-      if (reason.mode === "match-all") {
-        const noun = reason.missingOrExpected.length === 1 ? "label" : "labels";
-
-        return `Missing required ${noun}: ${reason.missingOrExpected.join(", ")}.`;
-      }
-
-      return `Missing at least one required label (${reason.missingOrExpected.join(", ")}).`;
-    }
-
-    case "excluded-label": {
-      const noun = reason.matchedLabels.length === 1 ? "label" : "labels";
-
-      return `Has excluded ${noun}: ${reason.matchedLabels.join(", ")}.`;
-    }
-
-    case "parent-issue": {
-      const noun = reason.subIssueCount === 1 ? "sub-issue" : "sub-issues";
-
-      return `Issue is a parent issue with ${reason.subIssueCount} ${noun} (skipParentIssues is enabled).`;
-    }
-
-    case "blocked-issue": {
-      const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
-
-      return `Issue is blocked by ${reason.openBlockerCount} open ${noun} (skipBlockedIssues is enabled).`;
-    }
-
-    case "excluded-issue-type": {
-      return `Has excluded Issue Type: ${reason.issueType}.`;
-    }
-
-    default: {
-      return "Excluded by Flow Filter.";
-    }
-  }
-};
-
-export const formatFlowFilterWarningReasons = (
-  issueState: string,
-  evaluation: FlowFilterEvaluation
-): string[] => {
-  const reasons: string[] = [];
-
-  if (issueState.toUpperCase() === "CLOSED") {
-    reasons.push("Issue is closed.");
-  }
-
-  if (!evaluation.eligible) {
-    for (const reason of evaluation.reasons) {
-      reasons.push(formatSingleFlowFilterReason(reason));
-    }
-  }
-
-  return reasons;
-};
-
-const formatSingleCompactFlowFilterReason = (
-  reason: FlowFilterExclusionReason
-): string => {
-  switch (reason.kind) {
-    case "missing-required-labels": {
-      if (reason.mode === "match-all") {
-        const noun = reason.missingOrExpected.length === 1 ? "label" : "labels";
-
-        return `missing required ${noun}: ${reason.missingOrExpected.join(", ")}`;
-      }
-
-      return `missing required label (${reason.missingOrExpected.join(", ")})`;
-    }
-
-    case "excluded-label": {
-      const noun = reason.matchedLabels.length === 1 ? "label" : "labels";
-
-      return `excluded ${noun}: ${reason.matchedLabels.join(", ")}`;
-    }
-
-    case "parent-issue": {
-      const noun = reason.subIssueCount === 1 ? "sub-issue" : "sub-issues";
-
-      return `parent issue (${reason.subIssueCount} ${noun})`;
-    }
-
-    case "blocked-issue": {
-      const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
-
-      return `blocked by ${reason.openBlockerCount} open ${noun}`;
-    }
-
-    case "excluded-issue-type": {
-      return `excluded Issue Type: ${reason.issueType}`;
-    }
-
-    default: {
-      return "excluded by Flow Filter";
-    }
-  }
-};
-
-export const formatFlowFilterDriftReasons = (
-  issueState: string,
-  evaluation: FlowFilterEvaluation
-): string[] => {
-  const reasons: string[] = [];
-
-  if (issueState.toUpperCase() === "CLOSED") {
-    reasons.push("closed");
-  }
-
-  if (!evaluation.eligible) {
-    for (const reason of evaluation.reasons) {
-      reasons.push(formatSingleCompactFlowFilterReason(reason));
-    }
-  }
-
-  return reasons;
-};
-
-export const formatFlowFilterBreakdownLabel = (
-  kind: FlowFilterExclusionReason["kind"],
-  count: number
-): string => {
-  switch (kind) {
-    case "missing-required-labels": {
-      return "missing required labels";
-    }
-
-    case "excluded-label": {
-      return count === 1 ? "excluded label" : "excluded labels";
-    }
-
-    case "parent-issue": {
-      return count === 1 ? "parent issue" : "parent issues";
-    }
-
-    case "blocked-issue": {
-      return "blocked";
-    }
-
-    case "excluded-issue-type": {
-      return count === 1 ? "excluded Issue Type" : "excluded Issue Types";
-    }
-
-    default: {
-      return "excluded";
-    }
-  }
-};
 
 export const formatFailureExcerpt = (
   text: string,

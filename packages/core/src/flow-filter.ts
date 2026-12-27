@@ -237,3 +237,156 @@ export const evaluateFlowFilter = (
     reasons: [firstReason, ...restReasons],
   };
 };
+
+const formatSingleFlowFilterReason = (
+  reason: FlowFilterExclusionReason
+): string => {
+  switch (reason.kind) {
+    case "missing-required-labels": {
+      if (reason.mode === "match-all") {
+        const noun = reason.missingOrExpected.length === 1 ? "label" : "labels";
+
+        return `Missing required ${noun}: ${reason.missingOrExpected.join(", ")}.`;
+      }
+
+      return `Missing at least one required label (${reason.missingOrExpected.join(", ")}).`;
+    }
+
+    case "excluded-label": {
+      const noun = reason.matchedLabels.length === 1 ? "label" : "labels";
+
+      return `Has excluded ${noun}: ${reason.matchedLabels.join(", ")}.`;
+    }
+
+    case "parent-issue": {
+      const noun = reason.subIssueCount === 1 ? "sub-issue" : "sub-issues";
+
+      return `Issue is a parent issue with ${reason.subIssueCount} ${noun} (skipParentIssues is enabled).`;
+    }
+
+    case "blocked-issue": {
+      const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
+
+      return `Issue is blocked by ${reason.openBlockerCount} open ${noun} (skipBlockedIssues is enabled).`;
+    }
+
+    case "excluded-issue-type": {
+      return `Has excluded Issue Type: ${reason.issueType}.`;
+    }
+
+    default: {
+      return "Excluded by Flow Filter.";
+    }
+  }
+};
+
+export const formatFlowFilterWarningReasons = (
+  issueState: string,
+  evaluation: FlowFilterEvaluation
+): string[] => {
+  const reasons: string[] = [];
+
+  if (issueState.toUpperCase() === "CLOSED") {
+    reasons.push("Issue is closed.");
+  }
+
+  if (!evaluation.eligible) {
+    for (const reason of evaluation.reasons) {
+      reasons.push(formatSingleFlowFilterReason(reason));
+    }
+  }
+
+  return reasons;
+};
+
+const formatSingleCompactFlowFilterReason = (
+  reason: FlowFilterExclusionReason
+): string => {
+  switch (reason.kind) {
+    case "missing-required-labels": {
+      if (reason.mode === "match-all") {
+        const noun = reason.missingOrExpected.length === 1 ? "label" : "labels";
+
+        return `missing required ${noun}: ${reason.missingOrExpected.join(", ")}`;
+      }
+
+      return `missing required label (${reason.missingOrExpected.join(", ")})`;
+    }
+
+    case "excluded-label": {
+      const noun = reason.matchedLabels.length === 1 ? "label" : "labels";
+
+      return `excluded ${noun}: ${reason.matchedLabels.join(", ")}`;
+    }
+
+    case "parent-issue": {
+      const noun = reason.subIssueCount === 1 ? "sub-issue" : "sub-issues";
+
+      return `parent issue (${reason.subIssueCount} ${noun})`;
+    }
+
+    case "blocked-issue": {
+      const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
+
+      return `blocked by ${reason.openBlockerCount} open ${noun}`;
+    }
+
+    case "excluded-issue-type": {
+      return `excluded Issue Type: ${reason.issueType}`;
+    }
+
+    default: {
+      return "excluded by Flow Filter";
+    }
+  }
+};
+
+export const formatFlowFilterDriftReasons = (
+  issueState: string,
+  evaluation: FlowFilterEvaluation
+): string[] => {
+  const reasons: string[] = [];
+
+  if (issueState.toUpperCase() === "CLOSED") {
+    reasons.push("closed");
+  }
+
+  if (!evaluation.eligible) {
+    for (const reason of evaluation.reasons) {
+      reasons.push(formatSingleCompactFlowFilterReason(reason));
+    }
+  }
+
+  return reasons;
+};
+
+export const formatFlowFilterBreakdownLabel = (
+  kind: FlowFilterExclusionReason["kind"],
+  count: number
+): string => {
+  switch (kind) {
+    case "missing-required-labels": {
+      return "missing required labels";
+    }
+
+    case "excluded-label": {
+      return count === 1 ? "excluded label" : "excluded labels";
+    }
+
+    case "parent-issue": {
+      return count === 1 ? "parent issue" : "parent issues";
+    }
+
+    case "blocked-issue": {
+      return "blocked";
+    }
+
+    case "excluded-issue-type": {
+      return count === 1 ? "excluded Issue Type" : "excluded Issue Types";
+    }
+
+    default: {
+      return "excluded";
+    }
+  }
+};

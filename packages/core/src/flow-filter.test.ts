@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { evaluateFlowFilter } from "./flow-filter.ts";
+import {
+  evaluateFlowFilter,
+  formatFlowFilterBreakdownLabel,
+  formatFlowFilterDriftReasons,
+  formatFlowFilterWarningReasons,
+} from "./flow-filter.ts";
 import type { FlowFilterIssueInput } from "./flow-filter.ts";
 import type { FlowFilter } from "./hopper-config-schema.ts";
 
@@ -265,5 +270,142 @@ describe("evaluateFlowFilter", () => {
         },
       ],
     });
+  });
+});
+
+describe("formatFlowFilterWarningReasons", () => {
+  test("combines CLOSED state and all Flow Filter exclusion reasons in plain English", () => {
+    const reasons = formatFlowFilterWarningReasons("CLOSED", {
+      eligible: false,
+      reasons: [
+        {
+          kind: "missing-required-labels",
+          mode: "match-all",
+          missingOrExpected: ["ready", "backend"],
+        },
+        {
+          kind: "excluded-label",
+          matchedLabels: ["blocked"],
+        },
+        {
+          kind: "parent-issue",
+          subIssueCount: 3,
+        },
+        {
+          kind: "blocked-issue",
+          openBlockerCount: 2,
+        },
+        {
+          kind: "excluded-issue-type",
+          issueType: "Epic",
+        },
+      ],
+    });
+
+    expect(reasons).toEqual([
+      "Issue is closed.",
+      "Missing required labels: ready, backend.",
+      "Has excluded label: blocked.",
+      "Issue is a parent issue with 3 sub-issues (skipParentIssues is enabled).",
+      "Issue is blocked by 2 open issues (skipBlockedIssues is enabled).",
+      "Has excluded Issue Type: Epic.",
+    ]);
+  });
+
+  test("uses singular 'issue' when blocked by 1 open issue", () => {
+    const reasons = formatFlowFilterWarningReasons("OPEN", {
+      eligible: false,
+      reasons: [
+        {
+          kind: "blocked-issue",
+          openBlockerCount: 1,
+        },
+      ],
+    });
+
+    expect(reasons).toEqual([
+      "Issue is blocked by 1 open issue (skipBlockedIssues is enabled).",
+    ]);
+  });
+
+  test("returns empty list for an open eligible issue", () => {
+    expect(formatFlowFilterWarningReasons("OPEN", { eligible: true })).toEqual(
+      []
+    );
+  });
+});
+
+describe("formatFlowFilterDriftReasons and formatFlowFilterBreakdownLabel", () => {
+  test("formats compact inline drift reasons for hopper flow", () => {
+    const reasons = formatFlowFilterDriftReasons("CLOSED", {
+      eligible: false,
+      reasons: [
+        {
+          kind: "missing-required-labels",
+          mode: "match-all",
+          missingOrExpected: ["ready", "backend"],
+        },
+        {
+          kind: "missing-required-labels",
+          mode: "match-any",
+          missingOrExpected: ["bug", "enhancement"],
+        },
+        {
+          kind: "excluded-label",
+          matchedLabels: ["blocked"],
+        },
+        {
+          kind: "parent-issue",
+          subIssueCount: 1,
+        },
+        {
+          kind: "blocked-issue",
+          openBlockerCount: 3,
+        },
+        {
+          kind: "excluded-issue-type",
+          issueType: "Epic",
+        },
+      ],
+    });
+
+    expect(reasons).toEqual([
+      "closed",
+      "missing required labels: ready, backend",
+      "missing required label (bug, enhancement)",
+      "excluded label: blocked",
+      "parent issue (1 sub-issue)",
+      "blocked by 3 open issues",
+      "excluded Issue Type: Epic",
+    ]);
+  });
+
+  test("formats pluralized --dry-run breakdown labels for every exclusion kind", () => {
+    expect(formatFlowFilterBreakdownLabel("missing-required-labels", 1)).toBe(
+      "missing required labels"
+    );
+    expect(formatFlowFilterBreakdownLabel("missing-required-labels", 3)).toBe(
+      "missing required labels"
+    );
+    expect(formatFlowFilterBreakdownLabel("excluded-label", 1)).toBe(
+      "excluded label"
+    );
+    expect(formatFlowFilterBreakdownLabel("excluded-label", 2)).toBe(
+      "excluded labels"
+    );
+    expect(formatFlowFilterBreakdownLabel("parent-issue", 1)).toBe(
+      "parent issue"
+    );
+    expect(formatFlowFilterBreakdownLabel("parent-issue", 2)).toBe(
+      "parent issues"
+    );
+    expect(formatFlowFilterBreakdownLabel("blocked-issue", 1)).toBe("blocked");
+    expect(formatFlowFilterBreakdownLabel("blocked-issue", 4)).toBe("blocked");
+    expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 1)).toBe(
+      "excluded Issue Type"
+    );
+    expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 2)).toBe(
+      "excluded Issue Types"
+    );
   });
 });
