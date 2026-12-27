@@ -16,6 +16,7 @@
     "link": "bun link --cwd=packages/cli",
     "unlink": "bun unlink --cwd=packages/cli",
     "test": "turbo run test",
+    "test:e2e:live": "HOPPER_LIVE_E2E=1 bun test packages/cli/src/agent-questions-live-e2e.test.ts",
     "typecheck": "bun check --no-script .",
     "lint": "bun lint",
     "rules:sync": "bun scripts/sync-rules.ts",

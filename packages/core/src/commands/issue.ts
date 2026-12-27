@@ -2,7 +2,7 @@ import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
 import { executeIssue } from "../issue.ts";
-import { recordInterruptedExitCode } from "../runtime.ts";
+import { EXIT_TERMINATED, recordInterruptedExitCode } from "../runtime.ts";
 
 export const issueCommand = defineCommand({
   name: "issue",
@@ -35,6 +35,11 @@ export const issueCommand = defineCommand({
         signal,
       }
     );
+
+    if (result.exitCode === EXIT_TERMINATED) {
+      recordInterruptedExitCode(result.exitCode);
+      process.exit(EXIT_TERMINATED);
+    }
 
     if (result.exitCode !== 0) {
       recordInterruptedExitCode(result.exitCode);

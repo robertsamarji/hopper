@@ -93,6 +93,29 @@ describe("createTwoStageSignalController", () => {
     controller.dispose();
   });
 
+  it("absorbs a single immediate OS SIGINT echo after raw-mode triggerSigint without force-killing, while still escalating on a second SIGINT", () => {
+    const emitter = createFakeSignalTarget();
+
+    const controller = createTwoStageSignalController({
+      target: emitter,
+      rawCtrlCEchoWindowMs: 100,
+    });
+
+    controller.triggerSigint();
+    expect(controller.signal.aborted).toBe(true);
+    expect(controller.forceKillSignal.aborted).toBe(false);
+
+    // Immediate echo from the same keypress is absorbed once.
+    emitter.emit("SIGINT");
+    expect(controller.forceKillSignal.aborted).toBe(false);
+
+    // A genuine second Ctrl+C still escalates to forceKillSignal.
+    emitter.emit("SIGINT");
+    expect(controller.forceKillSignal.aborted).toBe(true);
+
+    controller.dispose();
+  });
+
   it("records SIGTERM and aborts signal without aborting forceKillSignal on repeated SIGTERM", () => {
     const emitter = createFakeSignalTarget();
     const controller = createTwoStageSignalController({ target: emitter });
