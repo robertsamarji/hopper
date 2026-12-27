@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { parseAgyModelsOutput } from "./agy-readiness.ts";
 import {
   checkAgyAuthStatus,
   DEFAULT_AGY_TIMEOUT_MS,
@@ -35,9 +36,6 @@ import {
   AbortableProcessInterruptedError,
   isAnySignalAborted,
 } from "./process-group.ts";
-
-const LINE_SPLIT_PATTERN = /\r?\n/u;
-const WHITESPACE_PATTERN = /\s/u;
 
 const AGY_MODELS_HINT = "Run `agy models` to see available model slugs";
 
@@ -413,18 +411,12 @@ export const runPromptFilesystemPreflight = async (
   };
 };
 
-export interface AgyModelCatalogEntry {
-  slug: string;
-  label: string;
-}
+export { parseAgyModelsOutput } from "./agy-readiness.ts";
 
-export type ParseAgyModelsResult =
-  | {
-      ok: true;
-      slugs: ReadonlySet<string>;
-      models: readonly AgyModelCatalogEntry[];
-    }
-  | { ok: false; reason: string };
+export type {
+  AgyModelCatalogEntry,
+  ParseAgyModelsResult,
+} from "./agy-readiness.ts";
 
 export interface RunAgyPreflightOptions {
   detectAgy?: (options?: DetectAgyCliOptions) => Promise<AgyCliStatus>;
@@ -479,53 +471,6 @@ interface ModelRef {
   jsonPath: string;
   model: string;
 }
-
-export const parseAgyModelsOutput = (stdout: string): ParseAgyModelsResult => {
-  const lines = stdout
-    .split(LINE_SPLIT_PATTERN)
-    .filter((line) => line.trim().length > 0);
-
-  if (lines.length === 0) {
-    return {
-      ok: false,
-      reason: "`agy models` returned empty output.",
-    };
-  }
-
-  const slugs = new Set<string>();
-  const models: AgyModelCatalogEntry[] = [];
-
-  for (const line of lines) {
-    const tabIndex = line.indexOf("\t");
-
-    if (tabIndex <= 0) {
-      return {
-        ok: false,
-        reason: `Unexpected \`agy models\` output format (expected "<slug>\\t<label>" lines): ${JSON.stringify(line)}.`,
-      };
-    }
-
-    const slug = line.slice(0, tabIndex);
-    const rawLabel = line.slice(tabIndex + 1).trim();
-
-    if (slug.length === 0 || WHITESPACE_PATTERN.test(slug)) {
-      return {
-        ok: false,
-        reason: `Unparseable \`agy models\` entry (expected "<slug>\\t<label>"): ${JSON.stringify(line)}.`,
-      };
-    }
-
-    if (!slugs.has(slug)) {
-      slugs.add(slug);
-      models.push({
-        slug,
-        label: rawLabel.length > 0 ? rawLabel : slug,
-      });
-    }
-  }
-
-  return { ok: true, slugs, models };
-};
 
 const collectCommandStepModelRefs = (
   stepBasePath: readonly (string | number)[],
