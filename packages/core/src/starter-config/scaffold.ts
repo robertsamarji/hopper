@@ -1,28 +1,13 @@
-import { parseAgyModelsOutput } from "../agy-readiness.ts";
-import type { AgyModelCatalogEntry } from "../agy-readiness.ts";
-import {
-  checkAgyAuthStatus,
-  DEFAULT_AGY_TIMEOUT_MS,
-  defaultAgyProcessRunner,
-  detectAgyCli,
-} from "../external-cli.ts";
+import { createAgyReadiness } from "../agy-readiness.ts";
 import type {
-  AgyAuthStatus,
-  AgyCliStatus,
-  AgyProcessResult,
-  AgyProcessRunner,
-  BinaryLookup,
-  CheckAgyAuthStatusOptions,
-  DetectAgyCliOptions,
-  FileExistsCheck,
-} from "../external-cli.ts";
+  AgyModelCatalogEntry,
+  AgyReadiness,
+  AgyReadinessFailure,
+} from "../agy-readiness.ts";
 import { HOPPER_CONFIG_FILENAME } from "../hopper-config-schema.ts";
 import { resolveHopperConfigLocation } from "../hopper-config.ts";
 import type { HopperConfigLocation } from "../hopper-config.ts";
-import {
-  AbortableProcessInterruptedError,
-  isAnySignalAborted,
-} from "../process-group.ts";
+import { isAnySignalAborted } from "../process-group.ts";
 import {
   buildStarterConfig,
   getStarterConfigPromptAssets,
@@ -99,7 +84,8 @@ export interface ScaffoldStarterConfigOptions {
   defaultPipeline?: string;
   model?: string;
   summarizerModel?: string;
-  agyReadiness?: "check" | "ready";
+  agyReadiness?: AgyReadiness;
+  agyCheckMode?: "full" | "models-only";
   agyTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
@@ -108,11 +94,6 @@ export interface ScaffoldStarterConfigOptions {
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   resolveConfigLocation?: (cwd: string) => Promise<HopperConfigLocation>;
-  detectAgy?: (options?: DetectAgyCliOptions) => Promise<AgyCliStatus>;
-  checkAuth?: (options?: CheckAgyAuthStatusOptions) => Promise<AgyAuthStatus>;
-  runAgyProcess?: AgyProcessRunner;
-  which?: BinaryLookup;
-  fileExists?: FileExistsCheck;
   readPackageJsonFile?: (filePath: string) => Promise<string>;
   fs?: Partial<StarterConfigFilesystemAdapter>;
   tempId?: () => string;
@@ -263,90 +244,34 @@ const createPlaceholderManifest = () => [
   },
 ];
 
-const ensureAgyCliAndAuthReady = async (
-  options: ScaffoldStarterConfigOptions,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number
-): Promise<
-  { ok: true } | ScaffoldStarterConfigCancelled | ScaffoldStarterConfigFailure
-> => {
-  if (options.agyReadiness === "ready") {
-    return { ok: true };
-  }
-
-  if (isAnySignalAborted(options.signal)) {
-    return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
-  }
-
-  const detectAgy = options.detectAgy ?? detectAgyCli;
-
-  const cliStatus = await detectAgy({
-    which: options.which,
-    homeDir: options.homeDir,
-    fileExists: options.fileExists,
-  });
-
-  if (isAnySignalAborted(options.signal)) {
-    return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
-  }
-
-  if (cliStatus.status === "missing") {
+const mapAgyReadinessFailure = (
+  failure: AgyReadinessFailure
+): ScaffoldStarterConfigFailure => {
+  if (failure.kind === "cli-missing") {
     return createFailure(
       "agy-unavailable",
-      "`agy` CLI is not installed or not found on PATH.",
-      `${cliStatus.installHint}. ${AGY_SETUP_HINT}`
+      failure.message,
+      `${failure.installHint}. ${AGY_SETUP_HINT}`
     );
   }
 
-  if (cliStatus.status === "off-path") {
+  if (failure.kind === "cli-off-path") {
     return createFailure(
       "agy-unavailable",
-      `\`agy\` CLI was found at ${cliStatus.detectedPath} but is not on PATH.`,
-      `${cliStatus.pathHint}. ${AGY_SETUP_HINT}`
+      failure.message,
+      `${failure.pathHint}. ${AGY_SETUP_HINT}`
     );
   }
 
-  const checkAuth = options.checkAuth ?? checkAgyAuthStatus;
-
-  const authStatus = await checkAuth({
-    env,
-    timeoutMs,
-    signal: options.signal,
-    runProcess: options.runAgyProcess,
-  });
-
-  if (
-    authStatus.status === "interrupted" ||
-    isAnySignalAborted(options.signal)
-  ) {
-    return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
-  }
-
-  if (authStatus.status === "outdated") {
+  if (failure.kind === "cli-outdated") {
     return createFailure(
       "agy-unavailable",
-      `\`agy\` CLI is outdated: ${authStatus.detail}`,
-      `${authStatus.upgradeHint}. ${AGY_SETUP_HINT}`
+      failure.message,
+      `${failure.upgradeHint}. ${AGY_SETUP_HINT}`
     );
   }
 
-  if (authStatus.status === "unauthenticated") {
-    return createFailure(
-      "agy-unavailable",
-      `\`agy\` CLI is not signed in: ${authStatus.detail}`,
-      AGY_SETUP_HINT
-    );
-  }
-
-  if (authStatus.status === "error") {
-    return createFailure(
-      "agy-unavailable",
-      `Failed to verify \`agy\` authentication: ${authStatus.detail}`,
-      AGY_SETUP_HINT
-    );
-  }
-
-  return { ok: true };
+  return createFailure("agy-unavailable", failure.message, AGY_SETUP_HINT);
 };
 
 const discoverLiveAgyModels = async (
@@ -356,74 +281,48 @@ const discoverLiveAgyModels = async (
     return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
   }
 
-  const env = options.env ?? process.env;
-  const timeoutMs = options.agyTimeoutMs ?? DEFAULT_AGY_TIMEOUT_MS;
+  const agyReadiness = options.agyReadiness ?? createAgyReadiness();
+  const checkMode = options.agyCheckMode ?? "full";
 
-  const readiness = await ensureAgyCliAndAuthReady(options, env, timeoutMs);
+  const result =
+    checkMode === "models-only"
+      ? await agyReadiness.fetchModels({
+          env: options.env,
+          timeoutMs: options.agyTimeoutMs,
+          signal: options.signal,
+        })
+      : await agyReadiness.discoverModels({
+          env: options.env,
+          timeoutMs: options.agyTimeoutMs,
+          signal: options.signal,
+          homeDir: options.homeDir,
+        });
 
-  if (!readiness.ok) {
-    return readiness;
-  }
-
-  const runProcess = options.runAgyProcess ?? defaultAgyProcessRunner;
-  let modelsResult: AgyProcessResult;
-
-  try {
-    modelsResult = await runProcess(["agy", "models"], {
-      env,
-      timeoutMs,
-      signal: options.signal,
-    });
-  } catch (error) {
-    if (
-      isAnySignalAborted(options.signal) ||
-      error instanceof AbortableProcessInterruptedError
-    ) {
+  if (!result.ok) {
+    if (result.interrupted || isAnySignalAborted(options.signal)) {
       return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
     }
 
-    const detail = error instanceof Error ? error.message : String(error);
-
-    return createFailure(
-      "agy-unavailable",
-      `Failed to run \`agy models\`: ${detail}`,
-      AGY_SETUP_HINT
-    );
+    return mapAgyReadinessFailure(result.failure);
   }
 
   if (isAnySignalAborted(options.signal)) {
     return { ok: false, cancelled: true, exitCode: EXIT_CANCELLED };
   }
 
-  if (modelsResult.exitCode !== 0) {
-    const detail = [modelsResult.stderr.trim(), modelsResult.stdout.trim()]
-      .filter((part) => part.length > 0)
-      .join("\n");
-
+  if (result.models.length === 0) {
     return createFailure(
       "agy-unavailable",
-      detail.length > 0
-        ? `\`agy models\` failed with exit code ${modelsResult.exitCode}: ${detail}`
-        : `\`agy models\` failed with exit code ${modelsResult.exitCode}.`,
+      "`agy models` returned no available models.",
       AGY_SETUP_HINT
     );
-  }
-
-  const parsed = parseAgyModelsOutput(modelsResult.stdout);
-
-  if (!parsed.ok || parsed.models.length === 0) {
-    const reason = parsed.ok
-      ? "`agy models` returned no available models."
-      : parsed.reason;
-
-    return createFailure("agy-unavailable", reason, AGY_SETUP_HINT);
   }
 
   return {
     ok: true,
     catalog: {
-      models: parsed.models,
-      slugs: parsed.slugs,
+      models: result.models,
+      slugs: result.slugs,
     },
   };
 };

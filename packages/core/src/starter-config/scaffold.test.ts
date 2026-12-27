@@ -10,13 +10,10 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import type {
-  AgyAuthStatus,
-  AgyCliStatus,
-  AgyProcessResult,
-  AgyProcessRunner,
-} from "../external-cli.ts";
+import { parseAgyModelsOutput } from "../agy-readiness.ts";
 import { HopperConfigSchema } from "../hopper-config-schema.ts";
+import { createFakeAgyReadiness } from "../testing/fake-agy-readiness.ts";
+import type { FakeAgyReadinessHandlers } from "../testing/fake-agy-readiness.ts";
 import {
   formatStarterConfigSummary,
   scaffoldStarterConfig,
@@ -51,50 +48,32 @@ const resolveFixedLocation = (projectRoot: string) => async () =>
     configPath: path.join(projectRoot, "hopper.json"),
   });
 
-const createReadyAgySeams = (
+const createReadyAgyReadiness = (
   modelsStdout: string,
-  overrides?: {
-    detectAgy?: () => Promise<AgyCliStatus>;
-    checkAuth?: () => Promise<AgyAuthStatus>;
-    runAgyProcess?: AgyProcessRunner;
-  }
+  overrides?: FakeAgyReadinessHandlers
 ) => {
-  const calls: string[] = [];
+  const parsed = parseAgyModelsOutput(modelsStdout);
 
-  return {
-    calls,
-    detectAgy:
-      overrides?.detectAgy ??
-      (async (): Promise<AgyCliStatus> => {
-        calls.push("detectAgy");
+  const catalogResult = parsed.ok
+    ? ({
+        ok: true,
+        models: parsed.models,
+        slugs: parsed.slugs,
+      } as const)
+    : ({
+        ok: false,
+        interrupted: false,
+        failure: {
+          kind: "models-parse-error",
+          message: parsed.reason,
+        },
+      } as const);
 
-        return await Promise.resolve({
-          status: "installed",
-          path: "/usr/local/bin/agy",
-        });
-      }),
-    checkAuth:
-      overrides?.checkAuth ??
-      (async (): Promise<AgyAuthStatus> => {
-        calls.push("checkAuth");
-
-        return await Promise.resolve({
-          status: "authenticated",
-          detail: "Signed in",
-        });
-      }),
-    runAgyProcess:
-      overrides?.runAgyProcess ??
-      (async (args, options): Promise<AgyProcessResult> => {
-        calls.push(`runAgy:${args.join(" ")}:${options.timeoutMs}`);
-
-        return await Promise.resolve({
-          exitCode: 0,
-          stdout: modelsStdout,
-          stderr: "",
-        });
-      }),
-  };
+  return createFakeAgyReadiness({
+    discoverModels: catalogResult,
+    fetchModels: catalogResult,
+    ...overrides,
+  });
 };
 
 const createOutputCapture = () => {
@@ -140,7 +119,7 @@ describe("scaffoldStarterConfig", () => {
       "utf-8"
     );
 
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
 
     const promptCalls: {
@@ -166,9 +145,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: true,
       prompt,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -200,11 +177,7 @@ describe("scaffoldStarterConfig", () => {
     expect(result.defaultPipeline).toBe("implement-and-ship-isolated");
     expect(result.primaryModel).toBe("gemini-3-pro");
     expect(result.summarizerModel).toBe("gemini-3-pro");
-    expect(agy.calls).toEqual([
-      "detectAgy",
-      "checkAuth",
-      "runAgy:agy models:15000",
-    ]);
+    expect(agy.calls.map((call) => call.method)).toEqual(["discoverModels"]);
 
     const summary = output.stdoutText();
     expect(summary).toContain(
@@ -241,7 +214,7 @@ describe("scaffoldStarterConfig", () => {
   it("prompts for default Pipeline before Primary and Summarizer when 2+ models are returned, defaulting Summarizer to chosen Primary", async () => {
     const projectRoot = await createTempProjectDir();
 
-    const agy = createReadyAgySeams(
+    const agy = createReadyAgyReadiness(
       "gemini-3-pro\tGemini 3 Pro\ngemini-3-flash\tGemini 3 Flash\n"
     );
 
@@ -281,9 +254,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: true,
       prompt,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -330,7 +301,7 @@ describe("scaffoldStarterConfig", () => {
   it("skips only the pre-selected role prompt and validates supplied slugs case-sensitively", async () => {
     const projectRoot = await createTempProjectDir();
 
-    const agy = createReadyAgySeams(
+    const agy = createReadyAgyReadiness(
       "gemini-3-pro\tGemini 3 Pro\ngemini-3-flash\tGemini 3 Flash\n"
     );
 
@@ -353,9 +324,7 @@ describe("scaffoldStarterConfig", () => {
       model: "gemini-3-pro",
       prompt,
       dryRun: true,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -373,9 +342,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: false,
       model: "Gemini-3-Pro",
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: badOutput.stdout,
       stderr: badOutput.stderr,
     });
@@ -391,10 +358,10 @@ describe("scaffoldStarterConfig", () => {
     expect(badOutput.stderrText()).toContain("agy models");
   });
 
-  it("supports caller-supplied pre-checked agy readiness and non-interactive defaults", async () => {
+  it("supports models-only agyCheckMode (calling fetchModels without discoverModels) and non-interactive defaults", async () => {
     const projectRoot = await createTempProjectDir();
 
-    const agy = createReadyAgySeams(
+    const agy = createReadyAgyReadiness(
       "gemini-3-pro\tGemini 3 Pro\ngemini-3-flash\tGemini 3 Flash\n"
     );
 
@@ -404,10 +371,8 @@ describe("scaffoldStarterConfig", () => {
       cwd: projectRoot,
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: false,
-      agyReadiness: "ready",
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyCheckMode: "models-only",
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -418,79 +383,144 @@ describe("scaffoldStarterConfig", () => {
       return;
     }
 
-    expect(agy.calls).toEqual(["runAgy:agy models:15000"]);
+    expect(agy.calls.map((call) => call.method)).toEqual(["fetchModels"]);
     expect(result.primaryModel).toBe("gemini-3-pro");
     expect(result.summarizerModel).toBe("gemini-3-pro");
   });
 
-  it("fails fast with exit 1 and actionable hint when agy is missing, unauthenticated, or returns 0 models", async () => {
+  it("maps AgyReadinessFailure variants with Setup hints and maps interrupted results to exit 130", async () => {
     const projectRoot = await createTempProjectDir();
 
-    const missingOutput = createOutputCapture();
-
-    const missingResult = await scaffoldStarterConfig({
-      cwd: projectRoot,
-      resolveConfigLocation: resolveFixedLocation(projectRoot),
-      interactive: false,
-      detectAgy: async () =>
-        await Promise.resolve({
-          status: "missing",
+    const failureCases = [
+      {
+        failure: {
+          kind: "cli-missing" as const,
+          message: "`agy` CLI is not installed or not found on PATH.",
           installHint: "Install agy",
-        }),
-      stdout: missingOutput.stdout,
-      stderr: missingOutput.stderr,
-    });
-
-    expect(missingResult.ok).toBe(false);
-    expect(missingResult.exitCode).toBe(1);
-    expect(missingOutput.stderrText()).toContain("hopper setup");
-
-    const unauthOutput = createOutputCapture();
-
-    const unauthResult = await scaffoldStarterConfig({
-      cwd: projectRoot,
-      resolveConfigLocation: resolveFixedLocation(projectRoot),
-      interactive: false,
-      detectAgy: async () =>
-        await Promise.resolve({
-          status: "installed",
-          path: "/usr/local/bin/agy",
-        }),
-      checkAuth: async () =>
-        await Promise.resolve({
-          status: "unauthenticated",
+        },
+        expectedStderr: ["Install agy", "hopper setup"],
+      },
+      {
+        failure: {
+          kind: "cli-off-path" as const,
+          detectedPath: "/Users/grace/.local/bin/agy",
+          message:
+            "`agy` CLI was found at /Users/grace/.local/bin/agy but is not on PATH.",
+          pathHint: 'Add to PATH with: export PATH="$HOME/.local/bin:$PATH"',
+        },
+        expectedStderr: [
+          "/Users/grace/.local/bin/agy",
+          'export PATH="$HOME/.local/bin:$PATH"',
+          "hopper setup",
+        ],
+      },
+      {
+        failure: {
+          kind: "cli-outdated" as const,
+          detail: "unknown flag --status",
+          message: "`agy` CLI is outdated: unknown flag --status",
+          upgradeHint: "agy >= 1.6.4 is required.",
+        },
+        expectedStderr: [
+          "outdated",
+          "agy >= 1.6.4 is required.",
+          "hopper setup",
+        ],
+      },
+      {
+        failure: {
+          kind: "unauthenticated" as const,
           detail: "Not signed in",
-        }),
-      stdout: unauthOutput.stdout,
-      stderr: unauthOutput.stderr,
+          message: "`agy` CLI is not signed in: Not signed in",
+          loginHint: "Run `agy login` to sign in to agy.",
+        },
+        expectedStderr: ["not signed in", "agy login", "hopper setup"],
+      },
+      {
+        failure: {
+          kind: "auth-error" as const,
+          detail: "auth probe failed",
+          message: "Failed to verify `agy` authentication: auth probe failed",
+        },
+        expectedStderr: ["auth probe failed", "hopper setup"],
+      },
+      {
+        failure: {
+          kind: "models-error" as const,
+          message: "`agy models` failed with exit code 1: boom",
+        },
+        expectedStderr: ["agy models", "boom", "hopper setup"],
+      },
+      {
+        failure: {
+          kind: "models-parse-error" as const,
+          message: "`agy models` returned empty output.",
+        },
+        expectedStderr: ["empty output", "hopper setup"],
+      },
+    ];
+
+    await Promise.all(
+      failureCases.map(async (testCase) => {
+        const out = createOutputCapture();
+
+        const fakeAgy = createFakeAgyReadiness({
+          discoverModels: {
+            ok: false,
+            interrupted: false,
+            failure: testCase.failure,
+          },
+        });
+
+        const res = await scaffoldStarterConfig({
+          cwd: projectRoot,
+          resolveConfigLocation: resolveFixedLocation(projectRoot),
+          interactive: false,
+          agyReadiness: fakeAgy.readiness,
+          stdout: out.stdout,
+          stderr: out.stderr,
+        });
+
+        expect(res.ok).toBe(false);
+
+        if (!res.ok && !res.cancelled) {
+          expect(res.exitCode).toBe(1);
+          expect(res.reason).toBe("agy-unavailable");
+        }
+
+        for (const expectedText of testCase.expectedStderr) {
+          expect(out.stderrText()).toContain(expectedText);
+        }
+      })
+    );
+
+    const interruptedOut = createOutputCapture();
+
+    const interruptedAgy = createFakeAgyReadiness({
+      discoverModels: { ok: false, interrupted: true },
     });
 
-    expect(unauthResult.ok).toBe(false);
-    expect(unauthResult.exitCode).toBe(1);
-    expect(unauthOutput.stderrText()).toContain("agy login");
-
-    const emptyOutput = createOutputCapture();
-    const emptyAgy = createReadyAgySeams("   \n");
-
-    const emptyResult = await scaffoldStarterConfig({
+    const interruptedResult = await scaffoldStarterConfig({
       cwd: projectRoot,
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: false,
-      detectAgy: emptyAgy.detectAgy,
-      checkAuth: emptyAgy.checkAuth,
-      runAgyProcess: emptyAgy.runAgyProcess,
-      stdout: emptyOutput.stdout,
-      stderr: emptyOutput.stderr,
+      agyReadiness: interruptedAgy.readiness,
+      stdout: interruptedOut.stdout,
+      stderr: interruptedOut.stderr,
     });
 
-    expect(emptyResult.ok).toBe(false);
-    expect(emptyResult.exitCode).toBe(1);
+    expect(interruptedResult).toEqual({
+      ok: false,
+      cancelled: true,
+      exitCode: 130,
+    });
+    expect(interruptedOut.stderrLines).toEqual([]);
   });
 
   it("exits 130 on Ctrl+C prompt cancellation or AbortSignal", async () => {
     const projectRoot = await createTempProjectDir();
 
-    const agy = createReadyAgySeams(
+    const agy = createReadyAgyReadiness(
       "gemini-3-pro\tGemini 3 Pro\ngemini-3-flash\tGemini 3 Flash\n"
     );
 
@@ -511,9 +541,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: true,
       prompt: cancelledPrompt,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -532,9 +560,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: false,
       signal: controller.signal,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -553,7 +579,7 @@ describe("scaffoldStarterConfig", () => {
       '{"existing":true}\n',
       "utf-8"
     );
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
 
     const conflictOutput = createOutputCapture();
 
@@ -563,9 +589,7 @@ describe("scaffoldStarterConfig", () => {
       dryRun: true,
       force: false,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: conflictOutput.stdout,
       stderr: conflictOutput.stderr,
     });
@@ -589,9 +613,7 @@ describe("scaffoldStarterConfig", () => {
       dryRun: true,
       force: true,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: forceOutput.stdout,
       stderr: forceOutput.stderr,
     });
@@ -612,7 +634,7 @@ describe("scaffoldStarterConfig", () => {
       JSON.stringify({ scripts: { test: "bun test" } }),
       "utf-8"
     );
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
 
     const result = await scaffoldStarterConfig({
@@ -620,9 +642,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       dryRun: true,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -644,9 +664,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(missingPkgRoot),
       dryRun: true,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: missingPkgOutput.stdout,
       stderr: missingPkgOutput.stderr,
     });
@@ -668,9 +686,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(malformedPkgRoot),
       dryRun: true,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: malformedOutput.stdout,
       stderr: malformedOutput.stderr,
     });
@@ -691,9 +707,7 @@ describe("scaffoldStarterConfig", () => {
         const err = new Error("EACCES: permission denied");
         throw err;
       },
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: unreadableOutput.stdout,
       stderr: unreadableOutput.stderr,
     });
@@ -706,7 +720,7 @@ describe("scaffoldStarterConfig", () => {
   it("validates --summarizer-model case-sensitively and skips only Summarizer prompt when pre-selected", async () => {
     const projectRoot = await createTempProjectDir();
 
-    const agy = createReadyAgySeams(
+    const agy = createReadyAgyReadiness(
       "gemini-3-pro\tGemini 3 Pro\ngemini-3-flash\tGemini 3 Flash\n"
     );
 
@@ -727,9 +741,7 @@ describe("scaffoldStarterConfig", () => {
         },
       },
       dryRun: true,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -744,9 +756,7 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       interactive: false,
       summarizerModel: "GEMINI-3-FLASH",
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: badSumOutput.stdout,
       stderr: badSumOutput.stderr,
     });
@@ -763,7 +773,7 @@ describe("scaffoldStarterConfig", () => {
       '{"existing":true}\n',
       "utf-8"
     );
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
 
     const result = await scaffoldStarterConfig({
@@ -771,15 +781,14 @@ describe("scaffoldStarterConfig", () => {
       resolveConfigLocation: resolveFixedLocation(projectRoot),
       force: false,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
 
     expect(result.ok).toBe(false);
     expect(result.exitCode).toBe(1);
+    expect(agy.calls).toEqual([]);
     expect(output.stderrText()).toContain("hopper.json");
     expect(output.stderrText()).toContain(
       "Re-run with --force to overwrite existing Starter Config files."
@@ -789,16 +798,14 @@ describe("scaffoldStarterConfig", () => {
 
   it("reuses resolveHopperConfigLocation(cwd) by default when resolveConfigLocation is omitted", async () => {
     const projectRoot = await createTempProjectDir();
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
 
     const result = await scaffoldStarterConfig({
       cwd: projectRoot,
       dryRun: true,
       interactive: false,
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -822,7 +829,7 @@ describe("scaffoldStarterConfig", () => {
       '{"existing":true}\n',
       "utf-8"
     );
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
     let resolveLocationCalled = false;
 
@@ -835,9 +842,7 @@ describe("scaffoldStarterConfig", () => {
 
         return await resolveFixedLocation(projectRoot)();
       },
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });
@@ -879,7 +884,7 @@ describe("scaffoldStarterConfig", () => {
     await Promise.all(
       cases.map(async (testCase) => {
         const projectRoot = await createTempProjectDir();
-        const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+        const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
         const output = createOutputCapture();
         let selectCalled = false;
 
@@ -898,9 +903,7 @@ describe("scaffoldStarterConfig", () => {
               );
             },
           },
-          detectAgy: agy.detectAgy,
-          checkAuth: agy.checkAuth,
-          runAgyProcess: agy.runAgyProcess,
+          agyReadiness: agy.readiness,
           stdout: output.stdout,
           stderr: output.stderr,
         });
@@ -930,7 +933,7 @@ describe("scaffoldStarterConfig", () => {
 
   it("exits 130 on Ctrl+C during default Pipeline selection even when only 1 model exists", async () => {
     const projectRoot = await createTempProjectDir();
-    const agy = createReadyAgySeams("gemini-3-pro\tGemini 3 Pro\n");
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
     const output = createOutputCapture();
     const promptedMessages: string[] = [];
 
@@ -948,9 +951,7 @@ describe("scaffoldStarterConfig", () => {
           throw err;
         },
       },
-      detectAgy: agy.detectAgy,
-      checkAuth: agy.checkAuth,
-      runAgyProcess: agy.runAgyProcess,
+      agyReadiness: agy.readiness,
       stdout: output.stdout,
       stderr: output.stderr,
     });

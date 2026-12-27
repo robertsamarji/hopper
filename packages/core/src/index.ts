@@ -109,19 +109,6 @@ export type {
   ParseAgyModelsResult,
 } from "./agy-readiness.ts";
 
-export {
-  checkAgyAuthStatus,
-  detectAgyCli,
-  detectExternalClis,
-} from "./external-cli.ts";
-
-export type {
-  CheckAgyAuthStatusOptions,
-  DetectAgyCliOptions,
-  DetectExternalClisOptions,
-  ExternalCliDetectionResult,
-} from "./external-cli.ts";
-
 export { executeSetup, parseSetupMode, runSetup } from "./setup.ts";
 
 export type {

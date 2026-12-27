@@ -38,7 +38,7 @@ export interface InitPrompt extends StarterConfigScaffoldPrompt {
 
 type InheritedScaffoldOptions = Omit<
   ScaffoldStarterConfigOptions,
-  | "agyReadiness"
+  | "agyCheckMode"
   | "defaultPipeline"
   | "dryRun"
   | "force"

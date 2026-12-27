@@ -5,6 +5,13 @@ import path from "node:path";
 import type { PromptSpinnerFactory } from "@bunli/core";
 import { z } from "zod";
 
+import { createAgyReadiness } from "./agy-readiness.ts";
+import type {
+  AgyAuthStatus,
+  AgyCliStatus,
+  AgyReadiness,
+  BinaryLookup,
+} from "./agy-readiness.ts";
 import {
   clearGitHubToken,
   CredentialsStoreError,
@@ -12,23 +19,16 @@ import {
   resolveCredentialsStorePath,
   saveGitHubToken,
 } from "./credentials-store.ts";
-import { checkAgyAuthStatus, detectExternalClis } from "./external-cli.ts";
-import type {
-  AgyAuthStatus,
-  AgyCliStatus,
-  AgyProcessRunner,
-  BinaryLookup,
-  FileExistsCheck,
-  GhCliStatus,
-} from "./external-cli.ts";
 import { redactSensitiveTokens, resolveGitHubAuth } from "./github-auth.ts";
 import type { GitHubTokenSource } from "./github-auth.ts";
 import {
   checkGhAuthSession,
+  detectGhCli,
   validateGitHubToken,
 } from "./github-validation.ts";
 import type {
   GhAuthSessionResult,
+  GhCliStatus,
   GhProcessRunner,
   GitHubFetch,
   GitHubTokenValidationResult,
@@ -124,11 +124,10 @@ export interface SetupRunOptions {
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   which?: BinaryLookup;
-  fileExists?: FileExistsCheck;
   fetch?: GitHubFetch;
   now?: Date;
   runGhProcess?: GhProcessRunner;
-  runAgyProcess?: AgyProcessRunner;
+  agyReadiness?: AgyReadiness;
   runInteractiveProcess?: InteractiveProcessRunner;
   findGitRoot?: (cwd: string) => Promise<string | null>;
   prompt?: SetupPrompt;
@@ -151,11 +150,10 @@ interface SetupContext {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   which?: BinaryLookup;
-  fileExists?: FileExistsCheck;
   fetch?: GitHubFetch;
   now?: Date;
   runGhProcess?: GhProcessRunner;
-  runAgyProcess?: AgyProcessRunner;
+  agyReadiness: AgyReadiness;
   runInteractiveProcess: InteractiveProcessRunner;
   findGitRoot: (cwd: string) => Promise<string | null>;
   prompt?: SetupPrompt;
@@ -304,11 +302,10 @@ const createSetupContext = (options: SetupRunOptions): SetupContext => {
     stdout,
     stderr,
     which: options.which,
-    fileExists: options.fileExists,
     fetch: options.fetch,
     now: options.now,
     runGhProcess: options.runGhProcess,
-    runAgyProcess: options.runAgyProcess,
+    agyReadiness: options.agyReadiness ?? createAgyReadiness(),
     runInteractiveProcess:
       options.runInteractiveProcess ?? defaultInteractiveProcessRunner,
     findGitRoot: options.findGitRoot ?? findGitRoot,
@@ -343,9 +340,9 @@ const checkGhAuth = async (ctx: SetupContext): Promise<GhAuthSessionResult> =>
   });
 
 const checkAgyAuth = async (ctx: SetupContext): Promise<AgyAuthStatus> =>
-  await checkAgyAuthStatus({
+  await ctx.agyReadiness.checkAuth({
     env: ctx.env,
-    runProcess: ctx.runAgyProcess,
+    signal: ctx.signal,
   });
 
 export const parseSetupMode = (flags: SetupFlagInput): SetupModeParseResult => {
@@ -801,11 +798,13 @@ const probeAgyState = async (
 };
 
 const runStatusMode = async (ctx: SetupContext): Promise<SetupResult> => {
-  const { gh: ghStatus, agy: agyStatus } = await detectExternalClis({
+  const ghStatus = detectGhCli({
     which: ctx.which,
     platform: ctx.platform,
+  });
+
+  const agyStatus = await ctx.agyReadiness.detectCli({
     homeDir: ctx.homeDir,
-    fileExists: ctx.fileExists,
   });
 
   const agyState = await probeAgyState(ctx, agyStatus);
@@ -1212,6 +1211,10 @@ const runInteractiveAgyStep = async (
   const preflight = await checkAgyAuth(ctx);
   assertNotAborted(ctx);
 
+  if (preflight.status === "interrupted") {
+    throw createCancelledError();
+  }
+
   if (preflight.status === "authenticated") {
     ctx.stdout(
       `${preflight.detail} (run \`agy login\` directly to switch accounts).`
@@ -1260,6 +1263,11 @@ const runInteractiveAgyStep = async (
   }
 
   const recheck = await checkAgyAuth(ctx);
+  assertNotAborted(ctx);
+
+  if (recheck.status === "interrupted") {
+    throw createCancelledError();
+  }
 
   if (recheck.status === "authenticated") {
     ctx.stdout(recheck.detail);
@@ -1360,14 +1368,14 @@ const runInteractiveStarterConfigStep = async (
     dryRun: false,
     force: false,
     interactive: true,
-    agyReadiness: "ready",
+    agyReadiness: ctx.agyReadiness,
+    agyCheckMode: "models-only",
     env: ctx.env,
     homeDir: ctx.homeDir,
     signal: ctx.signal,
     prompt,
     stdout: ctx.stdout,
     stderr: ctx.stderr,
-    runAgyProcess: ctx.runAgyProcess,
     resolveConfigLocation: async () =>
       await Promise.resolve({
         projectRoot: gitRoot,
@@ -1439,11 +1447,13 @@ const runInteractiveMode = async (
   try {
     ctx.stdout("Step 1: Checking external CLIs (`gh` and `agy`)");
 
-    const { gh: ghStatus, agy: agyStatus } = await detectExternalClis({
+    const ghStatus = detectGhCli({
       which: ctx.which,
       platform: ctx.platform,
+    });
+
+    const agyStatus = await ctx.agyReadiness.detectCli({
       homeDir: ctx.homeDir,
-      fileExists: ctx.fileExists,
     });
 
     const ghReady = ghStatus.status === "installed";
