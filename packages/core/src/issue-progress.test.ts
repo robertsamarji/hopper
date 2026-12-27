@@ -49,8 +49,10 @@ const createFakeSpinnerFactory = () => {
       start: (text) => {
         calls.push(`start:${text ?? initialText ?? ""}`);
       },
-      stop: () => {
-        calls.push("stop");
+      stop: (text) => {
+        calls.push(
+          text === undefined ? "stop" : `stop:${JSON.stringify(text)}`
+        );
       },
       update: (text) => {
         calls.push(`update:${text}`);
@@ -903,6 +905,542 @@ describe("createIssueProgressRenderer", () => {
     );
     expect(acpPlainOutput).toContain("  | Shell command was rejected.");
     expect(acpPlainOutput).not.toContain("ghp_secret_partial_token");
+  });
+
+  it('pauses active spinner with stop(""), prints redacted buffered context above composable prompt Step headers, restores spinner text, and appends wait duration', () => {
+    const lines: string[] = [];
+    const { factory, calls } = createFakeSpinnerFactory();
+
+    const redactor = createSecretRedactor({
+      literals: ["ghp_secret_context_token"],
+    });
+
+    const renderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        lines.push(line);
+      },
+      isTTY: true,
+      spinner: factory,
+      redactor,
+    });
+
+    renderer.onEvent({
+      type: "step-started",
+      at: "2026-12-23T12:00:00.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      stepType: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+    });
+
+    // Round 1 (visit 1, 2 questions) with redacted buffered context.
+    renderer.onEvent({
+      type: "agent-question-asked",
+      at: "2026-12-23T12:00:03.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      attended: true,
+      round: {
+        round: 1,
+        askedAt: "2026-12-23T12:00:03.000Z",
+        precedingContext: {
+          text: "\nChecked config with ghp_secret_context_token.\n",
+          truncated: false,
+          omittedChars: 0,
+        },
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Which storage?",
+            selectionMode: "single",
+            options: ["SQLite", "Postgres"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+          {
+            prompt: "Add tests?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    expect(calls).toEqual([
+      "create:implement (prompt · claude-sonnet-4)...",
+      "start:implement (prompt · claude-sonnet-4)...",
+      'stop:""',
+    ]);
+    expect(lines).toEqual([
+      "Checked config with [REDACTED].",
+      "? implement: Agent has 2 questions",
+    ]);
+
+    // Submission restores active prompt step spinner text immediately.
+    renderer.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-12-23T12:00:33.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      round: {
+        round: 1,
+        askedAt: "2026-12-23T12:00:03.000Z",
+        resolvedAt: "2026-12-23T12:00:33.000Z",
+        waitMs: 30_000,
+        precedingContext: null,
+        outcome: "answered",
+        questions: [],
+      },
+    });
+
+    expect(calls.slice(-2)).toEqual([
+      "create:implement (prompt · claude-sonnet-4)...",
+      "start:implement (prompt · claude-sonnet-4)...",
+    ]);
+
+    // Round 2 on same visit (whitespace-only context omitted, round 2 shown).
+    renderer.onEvent({
+      type: "agent-question-asked",
+      at: "2026-12-23T12:00:35.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      attended: true,
+      round: {
+        round: 2,
+        askedAt: "2026-12-23T12:00:35.000Z",
+        precedingContext: {
+          text: "   \n  ",
+          truncated: false,
+          omittedChars: 0,
+        },
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Confirm migration?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    expect(lines.at(-1)).toBe("? implement (round 2): Agent has a question");
+
+    // Declined round also restores spinner text.
+    renderer.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-12-23T12:00:50.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      round: {
+        round: 2,
+        askedAt: "2026-12-23T12:00:35.000Z",
+        resolvedAt: "2026-12-23T12:00:50.000Z",
+        waitMs: 15_000,
+        precedingContext: null,
+        outcome: "declined",
+        questions: [],
+      },
+    });
+
+    renderer.onEvent({
+      type: "step-finished",
+      at: "2026-12-23T12:00:53.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      stepType: "prompt",
+      status: "succeeded",
+      durationMs: 53_000,
+      humanWaitMs: 45_000,
+      activeExecutionMs: 8000,
+      includedPreamble: true,
+      mainTurn: {
+        conversationId: "conv-1",
+        response: "Implemented",
+        stderr: "",
+        humanWaitMs: 45_000,
+        activeExecutionMs: 8000,
+      },
+      failure: null,
+      summarization: null,
+    });
+
+    expect(lines.at(-1)).toBe(
+      "✓ implement (prompt · claude-sonnet-4, 53.0s, 45.0s wait)"
+    );
+    expect(calls.at(-1)).toBe("stop");
+  });
+
+  it("renders revisited prompt Step headers, prompt Outcome Handler headers across retries, restores handler spinner text, and omits wait when humanWaitMs === 0", () => {
+    const lines: string[] = [];
+    const { factory, calls } = createFakeSpinnerFactory();
+
+    const renderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        lines.push(line);
+      },
+      isTTY: true,
+      spinner: factory,
+    });
+
+    // Revisited prompt step (visit #2, round 2)
+    renderer.onEvent({
+      type: "step-started",
+      at: "2026-12-23T12:00:00.000Z",
+      sequence: 3,
+      stepName: "implement",
+      visit: 2,
+      stepType: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+    });
+
+    renderer.onEvent({
+      type: "agent-question-asked",
+      at: "2026-12-23T12:00:01.000Z",
+      sequence: 3,
+      stepName: "implement",
+      visit: 2,
+      target: { kind: "prompt-step" },
+      attended: true,
+      round: {
+        round: 2,
+        askedAt: "2026-12-23T12:00:01.000Z",
+        precedingContext: null,
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Keep old API?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    expect(lines).toContain(
+      "? implement (visit #2, round 2): Agent has a question"
+    );
+
+    // Interrupted resolution must NOT restart the spinner.
+    const callsBeforeInterrupt = calls.length;
+
+    renderer.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-12-23T12:00:02.000Z",
+      sequence: 3,
+      stepName: "implement",
+      visit: 2,
+      target: { kind: "prompt-step" },
+      round: {
+        round: 2,
+        askedAt: "2026-12-23T12:00:01.000Z",
+        resolvedAt: "2026-12-23T12:00:02.000Z",
+        waitMs: 1000,
+        precedingContext: null,
+        outcome: "interrupted",
+        questions: [],
+      },
+    });
+
+    expect(calls).toHaveLength(callsBeforeInterrupt);
+
+    // Prompt Outcome Handler with maxAttempts === 1, visit === 1, round === 1
+    renderer.onEvent({
+      type: "step-started",
+      at: "2026-12-23T12:01:00.000Z",
+      sequence: 4,
+      stepName: "test",
+      visit: 1,
+      stepType: "command",
+      maxRetries: 0,
+    });
+
+    renderer.onEvent({
+      type: "outcome-handler-started",
+      at: "2026-12-23T12:01:01.000Z",
+      sequence: 4,
+      stepName: "test",
+      visit: 1,
+      attempt: 1,
+      branch: "onFail",
+      handlerAction: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+    });
+
+    renderer.onEvent({
+      type: "agent-question-asked",
+      at: "2026-12-23T12:01:02.000Z",
+      sequence: 4,
+      stepName: "test",
+      visit: 1,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 1,
+        maxAttempts: 1,
+      },
+      attended: true,
+      round: {
+        round: 1,
+        askedAt: "2026-12-23T12:01:02.000Z",
+        precedingContext: null,
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Update snapshot?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    expect(lines.at(-1)).toBe("? test › onFail: Agent has a question");
+    expect(calls.at(-1)).toBe('stop:""');
+
+    renderer.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-12-23T12:01:47.000Z",
+      sequence: 4,
+      stepName: "test",
+      visit: 1,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 1,
+        maxAttempts: 1,
+      },
+      round: {
+        round: 1,
+        askedAt: "2026-12-23T12:01:02.000Z",
+        resolvedAt: "2026-12-23T12:01:47.000Z",
+        waitMs: 45_000,
+        precedingContext: null,
+        outcome: "answered",
+        questions: [],
+      },
+    });
+
+    expect(calls.slice(-2)).toEqual([
+      "create:test: onFail (prompt · claude-sonnet-4)...",
+      "start:test: onFail (prompt · claude-sonnet-4)...",
+    ]);
+
+    renderer.onEvent({
+      type: "outcome-handler-finished",
+      at: "2026-12-23T12:01:54.000Z",
+      sequence: 4,
+      stepName: "test",
+      visit: 1,
+      attempt: 1,
+      branch: "onFail",
+      handlerAction: "prompt",
+      durationMs: 53_000,
+      humanWaitMs: 45_000,
+      activeExecutionMs: 8000,
+      includedPreamble: false,
+      result: {
+        ok: true,
+        conversationId: "conv-1",
+        response: "Fixed",
+        stderr: "",
+      },
+      nextAction: { action: "continue" },
+    });
+
+    expect(lines.at(-1)).toBe(
+      "  ✓ onFail (prompt · claude-sonnet-4) (53.0s, 45.0s wait)"
+    );
+
+    // Revisited prompt Outcome Handler with attempt 2/3, round 2, and zero-wait completion
+    renderer.onEvent({
+      type: "step-started",
+      at: "2026-12-23T12:02:00.000Z",
+      sequence: 5,
+      stepName: "test",
+      visit: 2,
+      stepType: "command",
+      maxRetries: 2,
+    });
+
+    renderer.onEvent({
+      type: "outcome-handler-started",
+      at: "2026-12-23T12:02:01.000Z",
+      sequence: 5,
+      stepName: "test",
+      visit: 2,
+      attempt: 2,
+      branch: "onFail",
+      handlerAction: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+    });
+
+    renderer.onEvent({
+      type: "agent-question-asked",
+      at: "2026-12-23T12:02:02.000Z",
+      sequence: 5,
+      stepName: "test",
+      visit: 2,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 2,
+        maxAttempts: 3,
+      },
+      attended: true,
+      round: {
+        round: 2,
+        askedAt: "2026-12-23T12:02:02.000Z",
+        precedingContext: null,
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Retry with verbose logs?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    expect(lines.at(-1)).toBe(
+      "? test (visit #2) › onFail (attempt 2/3, round 2): Agent has a question"
+    );
+
+    renderer.onEvent({
+      type: "outcome-handler-finished",
+      at: "2026-12-23T12:02:05.000Z",
+      sequence: 5,
+      stepName: "test",
+      visit: 2,
+      attempt: 2,
+      branch: "onFail",
+      handlerAction: "prompt",
+      durationMs: 4000,
+      humanWaitMs: 0,
+      activeExecutionMs: 4000,
+      includedPreamble: false,
+      result: {
+        ok: true,
+        conversationId: "conv-1",
+        response: "Fixed",
+        stderr: "",
+      },
+      nextAction: { action: "continue" },
+    });
+
+    expect(lines.at(-1)).toBe("  ✓ onFail (prompt · claude-sonnet-4) (4.0s)");
+  });
+
+  it("stays quiet behind the spinner when 0 questions occur and ignores unattended question events", () => {
+    const lines: string[] = [];
+    const { factory, calls } = createFakeSpinnerFactory();
+
+    const renderer = createIssueProgressRenderer({
+      stdout: (line) => {
+        lines.push(line);
+      },
+      isTTY: true,
+      spinner: factory,
+    });
+
+    renderer.onEvent({
+      type: "step-started",
+      at: "2026-12-23T12:00:00.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      stepType: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "plan",
+      promptSource: { source: "inline" },
+    });
+
+    // Unattended question event must not stop spinner with "" or print header/context.
+    renderer.onEvent({
+      type: "agent-question-asked",
+      at: "2026-12-23T12:00:01.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      attended: false,
+      round: {
+        round: 1,
+        askedAt: "2026-12-23T12:00:01.000Z",
+        precedingContext: {
+          text: "Should stay quiet",
+          truncated: false,
+          omittedChars: 0,
+        },
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Unattended?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    expect(lines).toEqual([]);
+    expect(calls).not.toContain('stop:""');
+
+    renderer.onEvent({
+      type: "step-finished",
+      at: "2026-12-23T12:00:05.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      stepType: "prompt",
+      status: "succeeded",
+      durationMs: 5000,
+      humanWaitMs: 0,
+      activeExecutionMs: 5000,
+      includedPreamble: true,
+      mainTurn: {
+        conversationId: "conv-1",
+        response: "Done",
+        stderr: "",
+        humanWaitMs: 0,
+        activeExecutionMs: 5000,
+      },
+      failure: null,
+      summarization: null,
+    });
+
+    expect(lines).toEqual(["✓ plan (prompt · claude-sonnet-4, 5.0s)"]);
   });
 });
 

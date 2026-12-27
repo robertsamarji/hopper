@@ -836,4 +836,751 @@ describe("createRunRecorder", () => {
       );
     }
   });
+
+  it("progressively upserts waiting rounds with 64 KiB tail-capped precedingContext and survives hard kills", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const issueContext = makeIssueContext();
+
+    using store = createRunStore({ dbPath });
+
+    const recorder = createRunRecorder({
+      store,
+      repo: "Acme/Hopper",
+      projectRoot: "/tmp/hopper",
+      pipelineName: "default",
+      conversation: "isolated",
+      trigger: "issue",
+      issueContext,
+    });
+
+    const runId = recorder.runId ?? "";
+
+    recorder.onEvent({
+      type: "step-started",
+      at: "2026-05-01T12:00:00.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      stepType: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+    });
+
+    const oversizedContext = `DROPPED_HEAD${"c".repeat(RUN_CAPTURE_MAX_CHARS)}KEPT_TAIL`;
+
+    recorder.onEvent({
+      type: "agent-question-asked",
+      at: "2026-05-01T12:00:05.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      attended: true,
+      round: {
+        round: 1,
+        askedAt: "2026-05-01T12:00:05.000Z",
+        precedingContext: {
+          text: oversizedContext,
+          truncated: false,
+          omittedChars: 0,
+        },
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Which database driver?",
+            selectionMode: "single",
+            options: ["bun:sqlite", "pg"],
+            allowOther: true,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    // Concurrent reader sees live "waiting" round with 64 KiB truncateTail cap.
+    const whileWaiting = store.getRun(runId);
+
+    if (whileWaiting === null) {
+      throw new Error("Expected run while waiting.");
+    }
+
+    expect(whileWaiting.humanWaitMs).toBe(0);
+    const waitingDetail = whileWaiting.steps[0]?.detail;
+
+    if (waitingDetail?.stepType !== "prompt") {
+      throw new Error("Expected prompt step detail while waiting.");
+    }
+
+    expect(waitingDetail.agentQuestions).toHaveLength(1);
+    const [round1] = waitingDetail.agentQuestions;
+
+    if (round1 === undefined || round1.precedingContext === null) {
+      throw new Error("Expected waiting round with precedingContext.");
+    }
+
+    expect(round1.outcome).toBe("waiting");
+    expect(round1.precedingContext.truncated).toBe(true);
+    expect(round1.precedingContext.text.length).toBe(RUN_CAPTURE_MAX_CHARS);
+    expect(round1.precedingContext.text.endsWith("KEPT_TAIL")).toBe(true);
+    expect(round1.precedingContext.text.startsWith("DROPPED_HEAD")).toBe(false);
+    expect(round1.precedingContext.omittedChars).toBe(
+      oversizedContext.length - RUN_CAPTURE_MAX_CHARS
+    );
+    expect(round1.questions[0]?.answer).toEqual({ status: "unanswered" });
+
+    // Round 1 resolves -> immediately updates round, step humanWaitMs, and runs.human_wait_ms.
+    recorder.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-05-01T12:00:20.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      round: {
+        round: 1,
+        askedAt: "2026-05-01T12:00:05.000Z",
+        resolvedAt: "2026-05-01T12:00:20.000Z",
+        waitMs: 15_000,
+        precedingContext: {
+          text: oversizedContext,
+          truncated: false,
+          omittedChars: 0,
+        },
+        outcome: "answered",
+        questions: [
+          {
+            prompt: "Which database driver?",
+            selectionMode: "single",
+            options: ["bun:sqlite", "pg"],
+            allowOther: true,
+            answer: {
+              status: "answered",
+              selectedOptions: ["bun:sqlite"],
+              otherText: null,
+            },
+          },
+        ],
+      },
+    });
+
+    // Round 2 starts waiting, then simulate hard kill (no step-finished, no complete).
+    recorder.onEvent({
+      type: "agent-question-asked",
+      at: "2026-05-01T12:00:25.000Z",
+      sequence: 1,
+      stepName: "implement",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      attended: true,
+      round: {
+        round: 2,
+        askedAt: "2026-05-01T12:00:25.000Z",
+        precedingContext: null,
+        outcome: "waiting",
+        questions: [
+          {
+            prompt: "Include migrations?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    // Re-open the database from disk to confirm crash survival of round 1 + live round 2.
+    using reopenedStore = createRunStore({ dbPath });
+    const afterCrash = reopenedStore.getRun(runId);
+
+    if (afterCrash === null) {
+      throw new Error("Expected persisted run after crash.");
+    }
+
+    expect(afterCrash.status).toBe("running");
+    expect(afterCrash.humanWaitMs).toBe(15_000);
+
+    const crashDetail = afterCrash.steps[0]?.detail;
+
+    if (crashDetail?.stepType !== "prompt") {
+      throw new Error("Expected prompt step detail after crash.");
+    }
+
+    expect(crashDetail.humanWaitMs).toBe(15_000);
+    expect(crashDetail.activeExecutionMs).toBeNull();
+    expect(crashDetail.agentQuestions).toHaveLength(2);
+    const [persistedRound1, persistedRound2] = crashDetail.agentQuestions;
+
+    if (
+      persistedRound1 === undefined ||
+      persistedRound1.precedingContext === null ||
+      persistedRound2 === undefined
+    ) {
+      throw new Error("Expected both persisted rounds after crash.");
+    }
+
+    expect(persistedRound1.outcome).toBe("answered");
+    expect(persistedRound1.precedingContext.truncated).toBe(true);
+    expect(persistedRound1.precedingContext.text.length).toBe(
+      RUN_CAPTURE_MAX_CHARS
+    );
+    expect(persistedRound1.questions[0]?.answer).toEqual({
+      status: "answered",
+      selectedOptions: ["bun:sqlite"],
+      otherText: null,
+    });
+    expect(persistedRound2.outcome).toBe("waiting");
+  });
+
+  it("persists all resolved question outcomes, early conversationId on session/new failure, and final activeExecutionMs", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const issueContext = makeIssueContext();
+
+    let clockMs = Date.parse("2026-05-01T12:00:00.000Z");
+    const now = (): Date => new Date(clockMs);
+
+    using store = createRunStore({ dbPath, now });
+
+    const recorder = createRunRecorder({
+      store,
+      repo: "Acme/Hopper",
+      projectRoot: "/tmp/hopper",
+      pipelineName: "default",
+      conversation: "isolated",
+      trigger: "issue",
+      issueContext,
+      now,
+    });
+
+    const runId = recorder.runId ?? "";
+
+    // Step 1: prompt step with early conversationId, declined round, then answered round -> succeeds.
+    recorder.onEvent({
+      type: "step-started",
+      at: "2026-05-01T12:00:00.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      stepType: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "plan",
+      promptSource: { source: "inline" },
+    });
+
+    recorder.onEvent({
+      type: "prompt-session-established",
+      at: "2026-05-01T12:00:00.500Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      conversationId: "conv-early-step-1",
+    });
+
+    const afterSessionNew = store.getRun(runId)?.steps[0]?.detail;
+
+    if (afterSessionNew?.stepType !== "prompt") {
+      throw new Error("Expected prompt step detail after session/new.");
+    }
+
+    expect(afterSessionNew.conversationId).toBe("conv-early-step-1");
+
+    recorder.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-05-01T12:00:10.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      target: { kind: "prompt-step" },
+      round: {
+        round: 1,
+        askedAt: "2026-05-01T12:00:02.000Z",
+        resolvedAt: "2026-05-01T12:00:10.000Z",
+        waitMs: 8000,
+        precedingContext: null,
+        outcome: "declined",
+        questions: [
+          {
+            prompt: "Need docs?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "skipped" },
+          },
+        ],
+      },
+    });
+
+    recorder.onEvent({
+      type: "step-finished",
+      at: "2026-05-01T12:00:15.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      stepType: "prompt",
+      status: "failed",
+      durationMs: 15_000,
+      humanWaitMs: 8000,
+      activeExecutionMs: 7000,
+      includedPreamble: true,
+      mainTurn: null,
+      failure: {
+        ok: false,
+        kind: "agy-error",
+        message: "Prompt failed after session/new",
+        exitCode: 1,
+        status: null,
+        finishedReason: null,
+        agyError: null,
+        deniedActions: [],
+        stdout: "",
+        stderr: "boom",
+      },
+      summarization: null,
+    });
+
+    // Step 2: command step with prompt outcome handler -> early conversationId, unattended-rejected + interrupted rounds.
+    recorder.onEvent({
+      type: "step-started",
+      at: "2026-05-01T12:00:15.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      stepType: "command",
+      maxRetries: 1,
+    });
+
+    recorder.onEvent({
+      type: "command-attempt-started",
+      at: "2026-05-01T12:00:15.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      attempt: 1,
+      maxAttempts: 2,
+      command: "bun test",
+    });
+
+    recorder.onEvent({
+      type: "command-attempt-finished",
+      at: "2026-05-01T12:00:16.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      attempt: 1,
+      durationMs: 1000,
+      result: {
+        ok: false,
+        status: "failed",
+        command: "bun test",
+        exitCode: 1,
+        signal: null,
+        stdout: "",
+        stderr: "failed",
+      },
+    });
+
+    recorder.onEvent({
+      type: "outcome-handler-started",
+      at: "2026-05-01T12:00:16.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      attempt: 1,
+      branch: "onFail",
+      handlerAction: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+    });
+
+    recorder.onEvent({
+      type: "prompt-session-established",
+      at: "2026-05-01T12:00:16.200Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 1,
+        maxAttempts: 2,
+      },
+      conversationId: "conv-handler-early",
+    });
+
+    recorder.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-05-01T12:00:20.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 1,
+        maxAttempts: 2,
+      },
+      round: {
+        round: 1,
+        askedAt: "2026-05-01T12:00:17.000Z",
+        resolvedAt: "2026-05-01T12:00:20.000Z",
+        waitMs: 3000,
+        precedingContext: null,
+        outcome: "interrupted",
+        questions: [
+          {
+            prompt: "Keep existing fixture?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    // Also test unattended-rejected round (no waitMs field).
+    recorder.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-05-01T12:00:21.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 1,
+        maxAttempts: 2,
+      },
+      round: {
+        round: 2,
+        askedAt: "2026-05-01T12:00:21.000Z",
+        resolvedAt: "2026-05-01T12:00:21.000Z",
+        precedingContext: null,
+        outcome: "unattended-rejected",
+        questions: [
+          {
+            prompt: "Proceed without tty?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      },
+    });
+
+    recorder.onEvent({
+      type: "outcome-handler-finished",
+      at: "2026-05-01T12:00:22.000Z",
+      sequence: 2,
+      stepName: "test",
+      visit: 1,
+      attempt: 1,
+      branch: "onFail",
+      handlerAction: "prompt",
+      durationMs: 6000,
+      humanWaitMs: 3000,
+      activeExecutionMs: 3000,
+      includedPreamble: false,
+      result: {
+        ok: false,
+        kind: "interrupted",
+        message: "Interrupted",
+        exitCode: null,
+        status: null,
+        finishedReason: "cancelled",
+        agyError: null,
+        deniedActions: [],
+        stdout: "",
+        stderr: "",
+      },
+    });
+
+    clockMs = Date.parse("2026-05-01T12:00:22.000Z");
+
+    recorder.complete({
+      ok: false,
+      kind: "interrupted",
+      stepName: "test",
+      message: "Interrupted",
+      issueContext,
+      sharedConversationId: null,
+      completedSteps: [],
+      runContext: [],
+    });
+
+    const saved = store.getRun(runId);
+
+    if (saved === null) {
+      throw new Error("Expected saved run.");
+    }
+
+    expect(saved.status).toBe("interrupted");
+    expect(saved.humanWaitMs).toBe(11_000);
+
+    const step1 = saved.steps[0]?.detail;
+
+    if (step1?.stepType !== "prompt") {
+      throw new Error("Expected prompt step 1.");
+    }
+
+    expect(step1.conversationId).toBe("conv-early-step-1");
+    expect(step1.humanWaitMs).toBe(8000);
+    expect(step1.activeExecutionMs).toBe(7000);
+    expect(step1.agentQuestions[0]?.outcome).toBe("declined");
+
+    const step2 = saved.steps[1]?.detail;
+
+    if (step2?.stepType !== "command") {
+      throw new Error("Expected command step 2.");
+    }
+
+    const handler = step2.attempts[0]?.outcomeHandler;
+
+    if (handler?.handlerAction !== "prompt") {
+      throw new Error("Expected prompt outcome handler.");
+    }
+
+    expect(handler.conversationId).toBe("conv-handler-early");
+    expect(handler.humanWaitMs).toBe(3000);
+    expect(handler.activeExecutionMs).toBe(3000);
+    expect(handler.agentQuestions.map((round) => round.outcome)).toEqual([
+      "interrupted",
+      "unattended-rejected",
+    ]);
+  });
+
+  it("propagates reconciled humanWaitMs deltas to runs.human_wait_ms and ignores unknown prompt targets", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const issueContext = makeIssueContext();
+
+    using store = createRunStore({ dbPath });
+
+    const recorder = createRunRecorder({
+      store,
+      repo: "Acme/Hopper",
+      projectRoot: "/tmp/hopper",
+      pipelineName: "default",
+      conversation: "isolated",
+      trigger: "issue",
+      issueContext,
+    });
+
+    const runId = recorder.runId ?? "";
+
+    recorder.onEvent({
+      type: "step-started",
+      at: "2026-05-01T12:00:00.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      stepType: "prompt",
+      model: "claude-sonnet-4",
+      permissions: "plan",
+      promptSource: { source: "inline" },
+    });
+
+    // Event targeting mismatched outcome-handler on a prompt step must not drift runs.human_wait_ms.
+    recorder.onEvent({
+      type: "agent-question-resolved",
+      at: "2026-05-01T12:00:05.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      target: {
+        kind: "outcome-handler",
+        branch: "onFail",
+        attempt: 1,
+        maxAttempts: 1,
+      },
+      round: {
+        round: 1,
+        askedAt: "2026-05-01T12:00:01.000Z",
+        resolvedAt: "2026-05-01T12:00:05.000Z",
+        waitMs: 4000,
+        precedingContext: null,
+        outcome: "declined",
+        questions: [],
+      },
+    });
+
+    expect(store.getRun(runId)?.humanWaitMs).toBe(0);
+
+    // Step finishes with a higher reconciled humanWaitMs -> runs.human_wait_ms reflects it.
+    recorder.onEvent({
+      type: "step-finished",
+      at: "2026-05-01T12:00:10.000Z",
+      sequence: 1,
+      stepName: "plan",
+      visit: 1,
+      stepType: "prompt",
+      status: "succeeded",
+      durationMs: 10_000,
+      humanWaitMs: 6000,
+      activeExecutionMs: 4000,
+      includedPreamble: true,
+      mainTurn: {
+        conversationId: "conv-1",
+        response: "Done",
+        stderr: "",
+        humanWaitMs: 6000,
+        activeExecutionMs: 4000,
+      },
+      failure: null,
+      summarization: null,
+    });
+
+    expect(store.getRun(runId)?.humanWaitMs).toBe(6000);
+  });
+
+  it("integrates with runPipeline to expose live waiting rounds mid-prompt and finalize wait/active timings", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const issueContext = makeIssueContext();
+
+    let clockMs = Date.parse("2026-05-01T12:00:00.000Z");
+    const now = (): Date => new Date(clockMs);
+
+    using store = createRunStore({ dbPath, now });
+
+    const recorder = createRunRecorder({
+      store,
+      repo: "Acme/Hopper",
+      projectRoot: dir,
+      pipelineName: "aq-live",
+      conversation: "isolated",
+      trigger: "issue",
+      issueContext,
+      now,
+    });
+
+    const runId = recorder.runId ?? "";
+
+    const observedSnapshots: {
+      waitingOutcome: string | null;
+      earlyConversationId: string | null;
+    }[] = [];
+
+    const result = await runPipeline({
+      pipeline: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "implement",
+            type: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "accept-edits",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Implement #{{issueNumber}}" },
+            addToContext: { mode: "none" },
+          },
+        ],
+      },
+      issueNumber: 68,
+      repo: { owner: "Acme", repo: "Hopper" },
+      auth: { kind: "gh-cli" },
+      projectRoot: dir,
+      promptSnapshot: new Map(),
+      issueContext,
+      now,
+      onEvent: recorder.onEvent,
+      agentQuestionPolicy: {
+        mode: "attended",
+        promptQuestions: async (promptOptions) => {
+          // Inspect SQLite while the user is answering the question.
+          const liveRun = store.getRun(runId);
+          const liveDetail = liveRun?.steps[0]?.detail;
+
+          if (liveDetail?.stepType === "prompt") {
+            observedSnapshots.push({
+              earlyConversationId: liveDetail.conversationId,
+              waitingOutcome: liveDetail.agentQuestions[0]?.outcome ?? null,
+            });
+          }
+
+          clockMs += 12_000;
+
+          return await Promise.resolve({
+            status: "completed",
+            answers: promptOptions.questions.map((question) => ({
+              status: "answered" as const,
+              question,
+              selectedConstValues: ["SQLite"],
+              otherText: null,
+            })),
+            wireResponse: {
+              action: "accept",
+              content: { q1: "SQLite" },
+            },
+            scrollbackLines: ["  Q1: Which store? -> SQLite"],
+          });
+        },
+      },
+      runAgyAcpTurn: async (options) => {
+        clockMs += 1000;
+        await options.onSessionEstablished?.("conv-live-aq");
+        clockMs += 2000;
+        await options.onAskQuestion?.({
+          id: 1,
+          sessionId: "conv-live-aq",
+          toolCallId: "tool-1",
+          message: "Which store?",
+          round: 1,
+          precedingContext: "Need storage choice before editing.",
+          questions: [
+            {
+              index: 1,
+              key: "q1",
+              otherKey: null,
+              prompt: "Which store?",
+              selectionMode: "single",
+              options: [{ constValue: "SQLite", title: "SQLite" }],
+            },
+          ],
+        });
+        clockMs += 3000;
+
+        return {
+          ok: true,
+          conversationId: "conv-live-aq",
+          response: "Implemented with SQLite.",
+          stderr: "",
+          humanWaitMs: 12_000,
+          activeExecutionMs: 6000,
+        };
+      },
+    });
+
+    recorder.complete(result);
+
+    expect(result.ok).toBe(true);
+    expect(observedSnapshots).toEqual([
+      {
+        earlyConversationId: "conv-live-aq",
+        waitingOutcome: "waiting",
+      },
+    ]);
+
+    const saved = store.getRun(runId);
+    expect(saved?.status).toBe("succeeded");
+    expect(saved?.humanWaitMs).toBe(12_000);
+    expect(saved?.durationMs).toBe(18_000);
+
+    const detail = saved?.steps[0]?.detail;
+    expect(detail?.stepType).toBe("prompt");
+
+    if (detail?.stepType === "prompt") {
+      expect(detail.conversationId).toBe("conv-live-aq");
+      expect(detail.humanWaitMs).toBe(12_000);
+      expect(detail.activeExecutionMs).toBe(6000);
+      expect(detail.agentQuestions).toHaveLength(1);
+      expect(detail.agentQuestions[0]?.outcome).toBe("answered");
+    }
+  });
 });

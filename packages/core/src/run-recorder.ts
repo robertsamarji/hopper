@@ -8,8 +8,14 @@ import type {
   PipelinePromptSummarizationResult,
   RunPipelineResult,
 } from "./pipeline-runner.ts";
-import { RunStoreError, truncateHead, truncateTail } from "./run-store.ts";
+import {
+  RUN_CAPTURE_MAX_CHARS,
+  RunStoreError,
+  truncateHead,
+  truncateTail,
+} from "./run-store.ts";
 import type {
+  CapturedText,
   RunAgentQuestionRound,
   RunCommandAttempt,
   RunCommandOutcome,
@@ -348,19 +354,60 @@ export const formatRunStoreDegradationWarning = (
   return `Run Store persistence disabled for this ${scopeLabel} (${error.reason}): ${error.message}`;
 };
 
+const capPrecedingContext = (
+  precedingContext: CapturedText | null
+): CapturedText | null => {
+  if (
+    precedingContext === null ||
+    precedingContext.text.length <= RUN_CAPTURE_MAX_CHARS
+  ) {
+    return precedingContext;
+  }
+
+  const capped = truncateTail(precedingContext.text);
+
+  return {
+    text: capped.text,
+    truncated: true,
+    omittedChars: capped.omittedChars + precedingContext.omittedChars,
+  };
+};
+
+const capAgentQuestionRound = (
+  round: RunAgentQuestionRound
+): RunAgentQuestionRound => ({
+  ...round,
+  precedingContext: capPrecedingContext(round.precedingContext),
+});
+
+const getRoundWaitMs = (round: RunAgentQuestionRound): number =>
+  "waitMs" in round ? round.waitMs : 0;
+
+interface UpsertAgentQuestionRoundResult {
+  previousWaitMs: number;
+}
+
 const upsertAgentQuestionRound = (
   rounds: RunAgentQuestionRound[],
   round: RunAgentQuestionRound
-): void => {
+): UpsertAgentQuestionRoundResult => {
+  const cappedRound = capAgentQuestionRound(round);
+
   const existingIndex = rounds.findIndex(
-    (entry) => entry.round === round.round
+    (entry) => entry.round === cappedRound.round
   );
 
   if (existingIndex === -1) {
-    rounds.push(round);
-  } else {
-    rounds[existingIndex] = round;
+    rounds.push(cappedRound);
+
+    return { previousWaitMs: 0 };
   }
+
+  const existing = rounds[existingIndex];
+  const previousWaitMs = existing === undefined ? 0 : getRoundWaitMs(existing);
+  rounds[existingIndex] = cappedRound;
+
+  return { previousWaitMs };
 };
 
 export const createRunRecorder = (
@@ -432,6 +479,17 @@ export const createRunRecorder = (
   const persistStep = (state: ActiveStepState): void => {
     runStoreWrite((activeRunId) => {
       options.store.upsertRunStep(activeRunId, toUpsertStepInput(state));
+    });
+  };
+
+  const adjustTotalHumanWaitMs = (deltaMs: number): void => {
+    if (deltaMs === 0) {
+      return;
+    }
+
+    totalHumanWaitMs = Math.max(0, totalHumanWaitMs + deltaMs);
+    runStoreWrite((activeRunId) => {
+      options.store.setHumanWaitMs(activeRunId, totalHumanWaitMs);
     });
   };
 
@@ -621,11 +679,27 @@ export const createRunRecorder = (
       return;
     }
 
+    const previousHandler = attempt.outcomeHandler;
+
+    const previousHumanWaitMs =
+      previousHandler.handlerAction === "prompt"
+        ? previousHandler.humanWaitMs
+        : 0;
+
     attempt.outcomeHandler = updateOutcomeHandlerFinished(
-      attempt.outcomeHandler,
+      previousHandler,
       event
     );
     persistStep(state);
+
+    if (
+      attempt.outcomeHandler.handlerAction === "prompt" &&
+      attempt.outcomeHandler.humanWaitMs > previousHumanWaitMs
+    ) {
+      adjustTotalHumanWaitMs(
+        attempt.outcomeHandler.humanWaitMs - previousHumanWaitMs
+      );
+    }
   };
 
   const handlePromptSessionEstablished = (
@@ -671,21 +745,27 @@ export const createRunRecorder = (
       return;
     }
 
-    const roundWaitMs = "waitMs" in event.round ? event.round.waitMs : 0;
     const promptTarget = resolveMutablePromptTarget(state, event.target);
 
-    if (promptTarget !== null) {
-      upsertAgentQuestionRound(promptTarget.agentQuestions, event.round);
-      promptTarget.humanWaitMs += roundWaitMs;
-      persistStep(state);
+    if (promptTarget === null) {
+      return;
     }
 
-    if (roundWaitMs > 0) {
-      totalHumanWaitMs += roundWaitMs;
-      runStoreWrite((activeRunId) => {
-        options.store.setHumanWaitMs(activeRunId, totalHumanWaitMs);
-      });
-    }
+    const roundWaitMs = getRoundWaitMs(event.round);
+
+    const { previousWaitMs } = upsertAgentQuestionRound(
+      promptTarget.agentQuestions,
+      event.round
+    );
+
+    const deltaWaitMs = roundWaitMs - previousWaitMs;
+
+    promptTarget.humanWaitMs = Math.max(
+      0,
+      promptTarget.humanWaitMs + deltaWaitMs
+    );
+    persistStep(state);
+    adjustTotalHumanWaitMs(deltaWaitMs);
   };
 
   const handleStepFinished = (
@@ -701,11 +781,15 @@ export const createRunRecorder = (
     state.finishedAt = event.at;
     state.durationMs = event.durationMs;
 
+    let humanWaitDelta = 0;
+
     if (event.stepType === "prompt" && state.stepType === "prompt") {
       state.detail.includedPreamble = event.includedPreamble;
 
+      const previousHumanWaitMs = state.detail.humanWaitMs;
+
       const { humanWaitMs, activeExecutionMs } = reconcilePromptTimings({
-        existingHumanWaitMs: state.detail.humanWaitMs,
+        existingHumanWaitMs: previousHumanWaitMs,
         eventHumanWaitMs: event.humanWaitMs,
         eventActiveExecutionMs: event.activeExecutionMs,
         eventDurationMs: event.durationMs,
@@ -713,6 +797,10 @@ export const createRunRecorder = (
 
       state.detail.humanWaitMs = humanWaitMs;
       state.detail.activeExecutionMs = activeExecutionMs;
+
+      if (humanWaitMs > previousHumanWaitMs) {
+        humanWaitDelta = humanWaitMs - previousHumanWaitMs;
+      }
 
       if (event.mainTurn !== null) {
         applyMainTurnToPromptDetail(state.detail, event.mainTurn);
@@ -733,6 +821,10 @@ export const createRunRecorder = (
     }
 
     persistStep(state);
+
+    if (humanWaitDelta > 0) {
+      adjustTotalHumanWaitMs(humanWaitDelta);
+    }
   };
 
   const onEvent = (event: PipelineEvent): void => {
