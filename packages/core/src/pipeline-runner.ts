@@ -1048,7 +1048,10 @@ const createAskQuestionHandler = (params: {
     const waitMs = Math.max(0, resolvedDate.getTime() - askedAtMs);
 
     if (promptOutcome.status === "cancelled") {
-      if (promptOutcome.reason === "ctrl-c") {
+      if (
+        promptOutcome.reason === "ctrl-c" &&
+        ctx.options.signal?.aborted !== true
+      ) {
         policy.onRawCtrlC?.();
       }
 

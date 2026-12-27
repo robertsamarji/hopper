@@ -84,6 +84,7 @@ export interface SignalEventTarget {
 
 export interface TwoStageSignalControllerOptions {
   target?: SignalEventTarget;
+  rawCtrlCEchoWindowMs?: number;
 }
 
 export interface TwoStageSignalController {
@@ -170,11 +171,18 @@ export const createTwoStageSignalController = (
   const controller = new AbortController();
   const forceKillController = new AbortController();
 
+  const DEFAULT_RAW_CTRL_C_ECHO_WINDOW_MS = 100;
+
+  const rawCtrlCEchoWindowMs =
+    options.rawCtrlCEchoWindowMs ??
+    (options.target === undefined ? DEFAULT_RAW_CTRL_C_ECHO_WINDOW_MS : 0);
+
   let terminationSignal: TerminationSignal | null = null;
   let sigintCount = 0;
+  let rawCtrlCEchoDeadlineMs: number | null = null;
   let disposed = false;
 
-  const onSigint = (): void => {
+  const triggerFirstOrForceSigint = (): void => {
     sigintCount += 1;
     terminationSignal ??= "SIGINT";
 
@@ -185,6 +193,25 @@ export const createTwoStageSignalController = (
     if (sigintCount >= 2 && !forceKillController.signal.aborted) {
       forceKillController.abort("SIGINT");
     }
+  };
+
+  const onSigint = (): void => {
+    if (
+      rawCtrlCEchoDeadlineMs !== null &&
+      Date.now() <= rawCtrlCEchoDeadlineMs
+    ) {
+      rawCtrlCEchoDeadlineMs = null;
+
+      return;
+    }
+
+    triggerFirstOrForceSigint();
+  };
+
+  const triggerSigint = (): void => {
+    rawCtrlCEchoDeadlineMs =
+      rawCtrlCEchoWindowMs > 0 ? Date.now() + rawCtrlCEchoWindowMs : null;
+    triggerFirstOrForceSigint();
   };
 
   const onSigterm = (): void => {
@@ -208,7 +235,7 @@ export const createTwoStageSignalController = (
     get terminationSignal(): TerminationSignal | null {
       return terminationSignal;
     },
-    triggerSigint: onSigint,
+    triggerSigint,
     dispose: () => {
       if (disposed) {
         return;

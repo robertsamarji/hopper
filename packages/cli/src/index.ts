@@ -33,7 +33,20 @@ export const runCliWithExitCodePreservation = async (
   run: () => Promise<void>
 ): Promise<void> => {
   resetInterruptedExitCode();
-  await run();
+
+  try {
+    await run();
+  } catch (error) {
+    const interruptedExitCode = consumeInterruptedExitCode();
+
+    if (interruptedExitCode !== null) {
+      process.exitCode = interruptedExitCode;
+
+      return;
+    }
+
+    throw error;
+  }
 
   const interruptedExitCode = consumeInterruptedExitCode();
 
