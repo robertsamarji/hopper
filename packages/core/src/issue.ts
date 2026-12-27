@@ -1,7 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
-import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
-import type { AgyPromptProcessRunner } from "./agy-runner.ts";
+import type { AgyTurnTransport } from "./agy-turn-transport.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import {
   evaluateFlowFilter,
@@ -29,11 +28,9 @@ import {
   verifyIssueTargetRepo,
 } from "./issue-target.ts";
 import type { ParsedIssueTarget } from "./issue-target.ts";
-import type { PauseableTimerClock } from "./pauseable-timer.ts";
 import type {
   AgentQuestionPolicy,
   AgentQuestionPromptDriver,
-  AgyAcpTurnRunner,
 } from "./pipeline-runner.ts";
 import {
   createRunExecutionSession,
@@ -102,10 +99,7 @@ export interface IssueRunOptions {
   runStore?: RunStore;
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
-  runAgyProcess?: AgyPromptProcessRunner;
-  runAgyAcpTurn?: AgyAcpTurnRunner;
-  spawnAcpProcess?: AgyAcpProcessSpawner;
-  clock?: PauseableTimerClock;
+  agyTransport?: AgyTurnTransport;
   runCommandProcess?: ShellCommandProcessRunner;
 }
 
@@ -286,10 +280,7 @@ const runRecordedPipeline = async (params: {
     runStore: options.runStore,
     fetch: options.fetch,
     runGhProcess: options.runGhProcess,
-    runAgyProcess: options.runAgyProcess,
-    runAgyAcpTurn: options.runAgyAcpTurn,
-    spawnAcpProcess: options.spawnAcpProcess,
-    clock: options.clock,
+    agyTransport: options.agyTransport,
     agentQuestionPolicy: params.agentQuestionPolicy,
     runCommandProcess: options.runCommandProcess,
   });

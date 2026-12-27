@@ -1,11 +1,9 @@
 import { emitKeypressEvents } from "node:readline";
 
-import { encodeAskQuestionWireResponse } from "./ask-question.ts";
 import type {
-  AskQuestionAnswerInput,
-  AskQuestionWireResponse,
-  ParsedAskQuestion,
-} from "./ask-question.ts";
+  AgentQuestion,
+  AgentQuestionAnswer,
+} from "./agy-turn-transport.ts";
 import type { SecretRedactor } from "./redaction.ts";
 
 const HIDE_CURSOR = "\u001B[?25l";
@@ -35,8 +33,7 @@ export type AgentQuestionCancelReason = "ctrl-c" | "escape" | "abort";
 export type PromptAgentQuestionsResult =
   | {
       status: "completed";
-      answers: AskQuestionAnswerInput[];
-      wireResponse: AskQuestionWireResponse;
+      answers: AgentQuestionAnswer[];
       scrollbackLines: string[];
     }
   | {
@@ -45,7 +42,7 @@ export type PromptAgentQuestionsResult =
     };
 
 export interface PromptAgentQuestionsOptions {
-  questions: readonly ParsedAskQuestion[];
+  questions: readonly AgentQuestion[];
   stdin?: RawTtyInputStream;
   stdout?: RawTtyOutputStream;
   signal?: AbortSignal;
@@ -72,18 +69,18 @@ interface PromptIo {
 }
 
 interface QuestionPromptContext {
-  question: ParsedAskQuestion;
+  question: AgentQuestion;
   prefix: string;
   io: PromptIo;
 }
 
 type SingleSelectItem =
-  | { kind: "option"; label: string; constValue: string }
+  | { kind: "option"; label: string; value: string }
   | { kind: "other"; label: string }
   | { kind: "skip"; label: string };
 
 type MultiSelectItem =
-  | { kind: "option"; label: string; constValue: string }
+  | { kind: "option"; label: string; value: string }
   | { kind: "other"; label: string };
 
 const sanitizeSingleLine = (text: string): string =>
@@ -169,30 +166,30 @@ const moveListCursor = (
 };
 
 interface QuestionPromptValue {
-  answer: AskQuestionAnswerInput;
+  answer: AgentQuestionAnswer;
   scrollbackLine: string;
 }
 
 const buildSkippedQuestionResult = (
-  question: ParsedAskQuestion,
+  question: AgentQuestion,
   displayPrompt: string
 ): QuestionPromptValue => ({
-  answer: { status: "skipped", question },
+  answer: { status: "skipped", questionIndex: question.index },
   scrollbackLine: `  Q${question.index}: ${displayPrompt} -> (skipped)`,
 });
 
 const buildBaseSelectItems = (
-  question: ParsedAskQuestion,
+  question: AgentQuestion,
   redactor?: SecretRedactor
 ): MultiSelectItem[] => [
   ...question.options.map((opt) => ({
     kind: "option" as const,
     label: formatDisplayText(opt.title, redactor),
-    constValue: opt.constValue,
+    value: opt.value,
   })),
-  ...(question.otherKey === null
-    ? []
-    : [{ kind: "other" as const, label: "Other (free text)" }]),
+  ...(question.allowOther
+    ? [{ kind: "other" as const, label: "Other (free text)" }]
+    : []),
 ];
 
 const runSingleSelectPicker = async (params: {
@@ -425,8 +422,8 @@ const promptSingleQuestion = async (
       value: {
         answer: {
           status: "answered",
-          question,
-          selectedConstValues: [],
+          questionIndex: question.index,
+          selectedValues: [],
           otherText: entered.value,
         },
         scrollbackLine: `  Q${question.index}: ${displayPrompt} -> ${displayOther}`,
@@ -439,8 +436,8 @@ const promptSingleQuestion = async (
     value: {
       answer: {
         status: "answered",
-        question,
-        selectedConstValues: [picked.value.constValue],
+        questionIndex: question.index,
+        selectedValues: [picked.value.value],
         otherText: null,
       },
       scrollbackLine: `  Q${question.index}: ${displayPrompt} -> ${picked.value.label}`,
@@ -465,7 +462,7 @@ const promptMultiQuestion = async (
     return picked;
   }
 
-  const selectedConstValues: string[] = [];
+  const selectedValues: string[] = [];
   const selectedLabels: string[] = [];
   let wantsOther = false;
 
@@ -473,7 +470,7 @@ const promptMultiQuestion = async (
     if (item.kind === "other") {
       wantsOther = true;
     } else {
-      selectedConstValues.push(item.constValue);
+      selectedValues.push(item.value);
       selectedLabels.push(item.label);
     }
   }
@@ -497,7 +494,7 @@ const promptMultiQuestion = async (
     }
   }
 
-  if (selectedConstValues.length === 0 && otherText === null) {
+  if (selectedValues.length === 0 && otherText === null) {
     return {
       ok: true,
       value: buildSkippedQuestionResult(question, displayPrompt),
@@ -509,8 +506,8 @@ const promptMultiQuestion = async (
     value: {
       answer: {
         status: "answered",
-        question,
-        selectedConstValues,
+        questionIndex: question.index,
+        selectedValues,
         otherText,
       },
       scrollbackLine: `  Q${question.index}: ${displayPrompt} -> ${selectedLabels.join(", ")}`,
@@ -622,7 +619,6 @@ export const promptAgentQuestions = async (
     return {
       status: "completed",
       answers: [],
-      wireResponse: { action: "decline" },
       scrollbackLines: [],
     };
   }
@@ -634,7 +630,7 @@ export const promptAgentQuestions = async (
   return await withRawTtySession(
     { stdin, stdout, signal },
     async (readKey): Promise<PromptAgentQuestionsResult> => {
-      const answers: AskQuestionAnswerInput[] = [];
+      const answers: AgentQuestionAnswer[] = [];
       const scrollbackLines: string[] = [];
 
       const io: PromptIo = { stdout, readKey, redactor };
@@ -663,7 +659,6 @@ export const promptAgentQuestions = async (
       return {
         status: "completed",
         answers,
-        wireResponse: encodeAskQuestionWireResponse(answers),
         scrollbackLines,
       };
     }

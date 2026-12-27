@@ -11,6 +11,7 @@ import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
 import { executeRunsShow } from "./runs.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
+import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 
 const tempDirs: string[] = [];
 
@@ -482,19 +483,21 @@ describe("executeIssue", () => {
               });
             },
           },
-          runAgyAcpTurn: async (options) => {
-            trace.push("run-agy");
-            await options.onSessionEstablished?.("conv-42");
+          agyTransport: createFakeAgyTurnTransport({
+            promptTurn: async (options) => {
+              trace.push("run-agy");
+              await options.onSessionEstablished?.("conv-42");
 
-            return await Promise.resolve({
-              ok: true,
-              conversationId: "conv-42",
-              response: "Done",
-              stderr: "non-fatal stderr",
-              activeExecutionMs: 1200,
-              humanWaitMs: 0,
-            });
-          },
+              return await Promise.resolve({
+                ok: true,
+                conversationId: "conv-42",
+                response: "Done",
+                stderr: "non-fatal stderr",
+                activeExecutionMs: 1200,
+                humanWaitMs: 0,
+              });
+            },
+          }).transport,
           stdout: () => {},
           stderr: () => {},
         }
@@ -919,23 +922,25 @@ describe("executeIssue", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
-          runAgyAcpTurn: async () =>
-            await Promise.resolve({
-              ok: false,
-              kind: "permission-denied",
-              message:
-                '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
-              conversationId: "conv-soft-deny-step",
-              exitCode: 0,
-              status: null,
-              finishedReason: "end_turn",
-              agyError: null,
-              deniedActions: [{ action: "command", display_name: "Bash" }],
-              stdout: "Intermediate message before sub-agent denial",
-              stderr: null,
-              activeExecutionMs: 100,
-              humanWaitMs: 0,
-            }),
+          agyTransport: createFakeAgyTurnTransport({
+            promptTurn: async () =>
+              await Promise.resolve({
+                ok: false,
+                kind: "permission-denied",
+                message:
+                  '`agy` prompt turn denied actions under `permissions: "auto"`: command (Bash).',
+                exitCode: 0,
+                status: null,
+                finishedReason: "end_turn",
+                agyError: null,
+                deniedActions: [{ action: "command", display_name: "Bash" }],
+                stdout: "Intermediate message before sub-agent denial",
+                stderr: "",
+                excerpt: "Intermediate message before sub-agent denial",
+                activeExecutionMs: 100,
+                humanWaitMs: 0,
+              }),
+          }).transport,
           runCommandProcess: async () => {
             downstreamRan = true;
 
@@ -1046,23 +1051,25 @@ describe("executeIssue", () => {
               stderr: "test failed",
             });
           },
-          runAgyAcpTurn: async () =>
-            await Promise.resolve({
-              ok: false,
-              kind: "permission-denied",
-              message:
-                '`agy` prompt turn denied actions under `permissions: "accept-edits"`: command (Bash).',
-              conversationId: "conv-handler-denied",
-              exitCode: 0,
-              status: null,
-              finishedReason: "end_turn",
-              agyError: null,
-              deniedActions: [{ action: "command", display_name: "Bash" }],
-              stdout: "Attempted repair",
-              stderr: null,
-              activeExecutionMs: 100,
-              humanWaitMs: 0,
-            }),
+          agyTransport: createFakeAgyTurnTransport({
+            promptTurn: async () =>
+              await Promise.resolve({
+                ok: false,
+                kind: "permission-denied",
+                message:
+                  '`agy` prompt turn denied actions under `permissions: "accept-edits"`: command (Bash).',
+                exitCode: 0,
+                status: null,
+                finishedReason: "end_turn",
+                agyError: null,
+                deniedActions: [{ action: "command", display_name: "Bash" }],
+                stdout: "Attempted repair",
+                stderr: "",
+                excerpt: "Attempted repair",
+                activeExecutionMs: 100,
+                humanWaitMs: 0,
+              }),
+          }).transport,
           stdout: () => {},
           stderr: () => {},
         }
@@ -1151,35 +1158,50 @@ describe("executeIssue", () => {
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
           agy: createReadyAgyPreflight(),
-          runAgyAcpTurn: async (options) => {
-            agyCallCount += 1;
-            await options.onSessionEstablished?.("conv-main-ok");
+          agyTransport: createFakeAgyTurnTransport({
+            promptTurn: async (options) => {
+              agyCallCount += 1;
+              await options.onSessionEstablished?.("conv-main-ok");
 
-            return await Promise.resolve({
-              ok: true,
-              conversationId: "conv-main-ok",
-              response: "Implemented changes",
-              stderr: "",
-              activeExecutionMs: 100,
-              humanWaitMs: 0,
-            });
-          },
-          runAgyProcess: async () => {
-            agyCallCount += 1;
+              return await Promise.resolve({
+                ok: true,
+                conversationId: "conv-main-ok",
+                response: "Implemented changes",
+                stderr: "",
+                activeExecutionMs: 100,
+                humanWaitMs: 0,
+              });
+            },
+            summarizeTurn: async () => {
+              agyCallCount += 1;
 
-            return await Promise.resolve({
-              exitCode: 0,
-              stdout: JSON.stringify({
-                conversation_id: "conv-main-ok",
+              return await Promise.resolve({
+                ok: false,
+                kind: "permission-denied",
+                message:
+                  "`agy` summarization turn denied actions under `--mode auto`: read_file (ReadFile).",
+                exitCode: 0,
                 status: "SUCCESS",
-                response: "Partial summary before denial",
-                denied_actions: [
+                finishedReason: null,
+                agyError: null,
+                deniedActions: [
                   { action: "read_file", display_name: "ReadFile" },
                 ],
-              }),
-              stderr: "",
-            });
-          },
+                stdout: JSON.stringify({
+                  conversation_id: "conv-main-ok",
+                  status: "SUCCESS",
+                  response: "Partial summary before denial",
+                  denied_actions: [
+                    { action: "read_file", display_name: "ReadFile" },
+                  ],
+                }),
+                stderr: "",
+                excerpt: "Partial summary before denial",
+                activeExecutionMs: 0,
+                humanWaitMs: 0,
+              });
+            },
+          }).transport,
           runCommandProcess: async () => {
             downstreamRan = true;
 

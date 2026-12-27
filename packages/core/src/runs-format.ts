@@ -1,4 +1,4 @@
-import { formatDeniedActionsSummary } from "./agy-runner.ts";
+import { formatDeniedActionsSummary } from "./agy-turn-transport.ts";
 import type {
   CapturedText,
   RunAgentQuestionAnswer,

@@ -1,7 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
-import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
-import type { AgyPromptProcessRunner } from "./agy-runner.ts";
+import type { AgyTurnTransport } from "./agy-turn-transport.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
@@ -24,11 +23,9 @@ import {
   loadHopperConfig,
 } from "./hopper-config.ts";
 import type { HopperConfigLocation } from "./hopper-config.ts";
-import type { PauseableTimerClock } from "./pauseable-timer.ts";
 import { runPipeline } from "./pipeline-runner.ts";
 import type {
   AgentQuestionPolicy,
-  AgyAcpTurnRunner,
   RunPipelineResult,
 } from "./pipeline-runner.ts";
 import { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
@@ -109,10 +106,7 @@ interface CreateRunExecutionSessionBaseOptions {
   openRunStore?: (options: CreateRunStoreOptions) => RunStore;
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
-  runAgyProcess?: AgyPromptProcessRunner;
-  runAgyAcpTurn?: AgyAcpTurnRunner;
-  spawnAcpProcess?: AgyAcpProcessSpawner;
-  clock?: PauseableTimerClock;
+  agyTransport?: AgyTurnTransport;
   agentQuestionPolicy?: AgentQuestionPolicy;
   runCommandProcess?: ShellCommandProcessRunner;
 }
@@ -352,10 +346,7 @@ export const createRunExecutionSession = async (
       env: options.env,
       fetch: options.fetch,
       runGhProcess: options.runGhProcess,
-      runAgyProcess: options.runAgyProcess,
-      runAgyAcpTurn: options.runAgyAcpTurn,
-      spawnAcpProcess: options.spawnAcpProcess,
-      clock: options.clock,
+      agyTransport: options.agyTransport,
       agentQuestionPolicy: options.agentQuestionPolicy,
       runCommandProcess: options.runCommandProcess,
       onNonAskQuestionDeclined: (warning) => {

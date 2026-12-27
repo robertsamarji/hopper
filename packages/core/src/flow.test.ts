@@ -12,6 +12,7 @@ import type { HopperConfig } from "./hopper-config-schema.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
+import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 
 const tempDirs: string[] = [];
 
@@ -524,19 +525,21 @@ describe("executeFlow confirmation gate", () => {
             });
           },
         },
-        runAgyAcpTurn: async (turnOptions) => {
-          callOrder.push("run:agy-step");
-          await turnOptions.onSessionEstablished?.("conv-1");
+        agyTransport: createFakeAgyTurnTransport({
+          promptTurn: async (turnOptions) => {
+            callOrder.push("run:agy-step");
+            await turnOptions.onSessionEstablished?.("conv-1");
 
-          return await Promise.resolve({
-            ok: true,
-            conversationId: "conv-1",
-            response: "Planned #7",
-            stderr: "",
-            activeExecutionMs: 1000,
-            humanWaitMs: 0,
-          });
-        },
+            return await Promise.resolve({
+              ok: true,
+              conversationId: "conv-1",
+              response: "Planned #7",
+              stderr: "",
+              activeExecutionMs: 1000,
+              humanWaitMs: 0,
+            });
+          },
+        }).transport,
       }
     );
 

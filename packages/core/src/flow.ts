@@ -1,7 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
-import type { AgyAcpProcessSpawner } from "./agy-acp.ts";
-import type { AgyPromptProcessRunner } from "./agy-runner.ts";
+import type { AgyTurnTransport } from "./agy-turn-transport.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import {
   evaluateFlowFilter,
@@ -49,8 +48,6 @@ import type {
   PromptFilesystemAdapter,
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
-import type { PauseableTimerClock } from "./pauseable-timer.ts";
-import type { AgyAcpTurnRunner } from "./pipeline-runner.ts";
 import {
   createRunExecutionSession,
   isPromptCancelledError,
@@ -133,10 +130,7 @@ export interface FlowRunOptions {
   openRunStore?: (options: CreateRunStoreOptions) => RunStore;
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
-  runAgyProcess?: AgyPromptProcessRunner;
-  runAgyAcpTurn?: AgyAcpTurnRunner;
-  spawnAcpProcess?: AgyAcpProcessSpawner;
-  clock?: PauseableTimerClock;
+  agyTransport?: AgyTurnTransport;
   runCommandProcess?: ShellCommandProcessRunner;
 }
 
@@ -846,10 +840,7 @@ const executeAuthenticatedFlow = async (params: {
     openRunStore: options.openRunStore,
     fetch: options.fetch,
     runGhProcess: options.runGhProcess,
-    runAgyProcess: options.runAgyProcess,
-    runAgyAcpTurn: options.runAgyAcpTurn,
-    spawnAcpProcess: options.spawnAcpProcess,
-    clock: options.clock,
+    agyTransport: options.agyTransport,
     agentQuestionPolicy: { mode: "unattended", context: "flow" },
     runCommandProcess: options.runCommandProcess,
   });

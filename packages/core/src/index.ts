@@ -387,27 +387,6 @@ export type {
 } from "./github-issue-preamble.ts";
 
 export {
-  AgyDeniedActionSchema,
-  buildAgyPromptArgs,
-  defaultAgyPromptProcessRunner,
-  mapPermissionsToAgyFlags,
-  parseAgyErrorFromStderr,
-  runAgyPromptTurn,
-  runAgySummarizationTurn,
-} from "./agy-runner.ts";
-
-export type {
-  AgyPromptProcessOptions,
-  AgyPromptProcessResult,
-  AgyPromptProcessRunner,
-  AgyPromptTurnFailure,
-  AgyPromptTurnFailureKind,
-  BuildAgyPromptArgsOptions,
-  RunAgyPromptTurnOptions,
-  RunAgySummarizationTurnOptions,
-} from "./agy-runner.ts";
-
-export {
   createAgyTurnTransport,
   formatDeniedActionsSummary,
 } from "./agy-turn-transport.ts";
@@ -440,30 +419,6 @@ export type {
   CreateAgyTurnTransportDeps,
 } from "./agy-turn-transport.ts";
 
-export { createPauseableTimer } from "./pauseable-timer.ts";
-
-export type {
-  CreatePauseableTimerOptions,
-  PauseableTimer,
-  PauseableTimerClock,
-  PauseableTimerElapsed,
-} from "./pauseable-timer.ts";
-
-export {
-  encodeAskQuestionWireResponse,
-  isAskQuestionElicitation,
-  parseAskQuestionSchema,
-} from "./ask-question.ts";
-
-export type {
-  AskQuestionAnswerInput,
-  AskQuestionOption,
-  AskQuestionSelectionMode,
-  AskQuestionWireResponse,
-  IsAskQuestionElicitationInput,
-  ParsedAskQuestion,
-} from "./ask-question.ts";
-
 export { promptAgentQuestions } from "./agent-question-prompt.ts";
 
 export type {
@@ -473,23 +428,6 @@ export type {
   RawTtyInputStream,
   RawTtyOutputStream,
 } from "./agent-question-prompt.ts";
-
-export {
-  buildAgyAcpArgs,
-  defaultAgyAcpProcessSpawner,
-  guardAcpPromptLeadingSlash,
-  runAgyAcpTurn,
-} from "./agy-acp.ts";
-
-export type {
-  AgyAcpAgentQuestionDecision,
-  AgyAcpAgentQuestionRequest,
-  AgyAcpTurnFailure,
-  AgyAcpTurnFailureKind,
-  AgyAcpTurnResult,
-  AgyAcpTurnSuccess,
-  RunAgyAcpTurnOptions,
-} from "./agy-acp.ts";
 
 export {
   DEFAULT_COMMAND_KILL_GRACE_PERIOD_MS,
@@ -536,7 +474,6 @@ export { runPipeline } from "./pipeline-runner.ts";
 export type {
   AgentQuestionPolicy,
   AgentQuestionPromptDriver,
-  AgyAcpTurnRunner,
   CompletedCommandStepResult,
   CompletedPromptStepResult,
   CompletedStepResult,
