@@ -709,6 +709,7 @@ export const createIssueProgressRenderer = (
     event: Extract<PipelineEvent, { type: "outcome-handler-finished" }>
   ): void => {
     stopActiveSpinner();
+    activeSpinnerText = null;
 
     const meta = stepsBySequence.get(event.sequence);
 
