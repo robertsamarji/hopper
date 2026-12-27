@@ -173,7 +173,7 @@ describe("checkAgyAuthStatus", () => {
     expect(result.status).toBe("outdated");
 
     if (result.status === "outdated") {
-      expect(result.upgradeHint).toContain("1.5.28");
+      expect(result.upgradeHint).toContain("1.6.4");
       expect(result.upgradeHint).toContain(
         "curl -fsSL https://antigravity.google/cli/install.sh | bash"
       );
@@ -192,7 +192,7 @@ describe("checkAgyAuthStatus", () => {
     expect(result.status).toBe("outdated");
 
     if (result.status === "outdated") {
-      expect(result.upgradeHint).toContain("1.5.28");
+      expect(result.upgradeHint).toContain("1.6.4");
       expect(result.upgradeHint).toContain(
         "curl -fsSL https://antigravity.google/cli/install.sh | bash"
       );

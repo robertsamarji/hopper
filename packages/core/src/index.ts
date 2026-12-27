@@ -400,6 +400,50 @@ export type {
   RunAgySummarizationTurnOptions,
 } from "./agy-runner.ts";
 
+export { createPauseableTimer } from "./pauseable-timer.ts";
+
+export type {
+  CreatePauseableTimerOptions,
+  PauseableTimer,
+  PauseableTimerClock,
+  PauseableTimerElapsed,
+} from "./pauseable-timer.ts";
+
+export {
+  encodeAskQuestionWireResponse,
+  isAskQuestionElicitation,
+  parseAskQuestionSchema,
+} from "./ask-question.ts";
+
+export type {
+  AskQuestionAnswerInput,
+  AskQuestionOption,
+  AskQuestionSelectionMode,
+  AskQuestionWireResponse,
+  IsAskQuestionElicitationInput,
+  ParsedAskQuestion,
+} from "./ask-question.ts";
+
+export {
+  buildAgyAcpArgs,
+  defaultAgyAcpProcessSpawner,
+  guardAcpPromptLeadingSlash,
+  runAgyAcpTurn,
+} from "./agy-acp.ts";
+
+export type {
+  AgyAcpAgentQuestionDecision,
+  AgyAcpAgentQuestionRequest,
+  AgyAcpProcessHandle,
+  AgyAcpProcessSpawner,
+  AgyAcpProcessSpawnOptions,
+  AgyAcpTurnFailure,
+  AgyAcpTurnFailureKind,
+  AgyAcpTurnResult,
+  AgyAcpTurnSuccess,
+  RunAgyAcpTurnOptions,
+} from "./agy-acp.ts";
+
 export {
   DEFAULT_COMMAND_KILL_GRACE_PERIOD_MS,
   defaultShellCommandProcessRunner,
