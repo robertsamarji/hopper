@@ -390,7 +390,6 @@ export {
   AgyDeniedActionSchema,
   buildAgyPromptArgs,
   defaultAgyPromptProcessRunner,
-  formatDeniedActionsSummary,
   mapPermissionsToAgyFlags,
   parseAgyErrorFromStderr,
   runAgyPromptTurn,
@@ -398,19 +397,48 @@ export {
 } from "./agy-runner.ts";
 
 export type {
-  AgyDeniedAction,
   AgyPromptProcessOptions,
   AgyPromptProcessResult,
   AgyPromptProcessRunner,
   AgyPromptTurnFailure,
   AgyPromptTurnFailureKind,
-  AgyPromptTurnResult,
-  AgyPromptTurnSuccess,
-  AgyStructuredError,
   BuildAgyPromptArgsOptions,
   RunAgyPromptTurnOptions,
   RunAgySummarizationTurnOptions,
 } from "./agy-runner.ts";
+
+export {
+  createAgyTurnTransport,
+  formatDeniedActionsSummary,
+} from "./agy-turn-transport.ts";
+
+export type {
+  AgentQuestion,
+  AgentQuestionAnswer,
+  AgentQuestionOption,
+  AgentQuestionSelectionMode,
+  AgyAcpProcessHandle,
+  AgyAcpProcessSpawner,
+  AgyAcpProcessSpawnOptions,
+  AgyDeniedAction,
+  AgyPrintProcessOptions,
+  AgyPrintProcessResult,
+  AgyPrintProcessRunner,
+  AgyPromptTurnOptions,
+  AgyPromptTurnResult,
+  AgyPromptTurnSuccess,
+  AgyStructuredError,
+  AgySummarizeTurnOptions,
+  AgySummarizeTurnResult,
+  AgySummarizeTurnSuccess,
+  AgyTurnAgentQuestionDecision,
+  AgyTurnAgentQuestionRequest,
+  AgyTurnClock,
+  AgyTurnFailure,
+  AgyTurnFailureKind,
+  AgyTurnTransport,
+  CreateAgyTurnTransportDeps,
+} from "./agy-turn-transport.ts";
 
 export { createPauseableTimer } from "./pauseable-timer.ts";
 
@@ -456,9 +484,6 @@ export {
 export type {
   AgyAcpAgentQuestionDecision,
   AgyAcpAgentQuestionRequest,
-  AgyAcpProcessHandle,
-  AgyAcpProcessSpawner,
-  AgyAcpProcessSpawnOptions,
   AgyAcpTurnFailure,
   AgyAcpTurnFailureKind,
   AgyAcpTurnResult,
