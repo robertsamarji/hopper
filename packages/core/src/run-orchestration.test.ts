@@ -20,6 +20,7 @@ import type {
 } from "./run-progress-view.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import type { RunStore } from "./run-store.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 
 const tempDirs: string[] = [];
 
@@ -250,7 +251,6 @@ describe("runAgyReadinessCheck", () => {
     const controller = new AbortController();
 
     const result = await runAgyReadinessCheck({
-      config: COMMAND_ONLY_CONFIG,
       selectedPipelineName: "ci",
       selectedPipeline: CI_PIPELINE,
       location: {
@@ -277,26 +277,22 @@ describe("runAgyReadinessCheck", () => {
     const stderrLines: string[] = [];
     const controller = new AbortController();
 
+    const fakeAgy = createFakeAgyReadiness({
+      discoverModels: () => {
+        controller.abort();
+
+        return { ok: false, interrupted: true };
+      },
+    });
+
     const result = await runAgyReadinessCheck({
-      config: PROMPT_PIPELINE_CONFIG,
       selectedPipelineName: "work",
       selectedPipeline: WORK_PIPELINE,
       location: {
         projectRoot,
         configPath: path.join(projectRoot, "hopper.json"),
       },
-      agy: {
-        detectAgy: async () =>
-          await Promise.resolve({
-            status: "installed",
-            path: "/usr/local/bin/agy",
-          }),
-        checkAuth: async () => {
-          controller.abort();
-
-          return await Promise.resolve({ status: "interrupted" });
-        },
-      },
+      agyReadiness: fakeAgy.readiness,
       env: {},
       stdoutIsTTY: false,
       stderr: (line) => {
@@ -315,21 +311,26 @@ describe("runAgyReadinessCheck", () => {
     const stderrLines: string[] = [];
     const controller = new AbortController();
 
+    const fakeAgy = createFakeAgyReadiness({
+      discoverModels: {
+        ok: false,
+        interrupted: false,
+        failure: {
+          kind: "cli-missing",
+          message: "`agy` CLI is not installed or not found on PATH.",
+          installHint: "Install agy",
+        },
+      },
+    });
+
     const result = await runAgyReadinessCheck({
-      config: PROMPT_PIPELINE_CONFIG,
       selectedPipelineName: "work",
       selectedPipeline: WORK_PIPELINE,
       location: {
         projectRoot,
         configPath: path.join(projectRoot, "hopper.json"),
       },
-      agy: {
-        detectAgy: async () =>
-          await Promise.resolve({
-            status: "missing",
-            installHint: "Install agy",
-          }),
-      },
+      agyReadiness: fakeAgy.readiness,
       env: {},
       stdoutIsTTY: false,
       stderr: (line) => {

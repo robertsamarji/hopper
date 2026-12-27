@@ -10,12 +10,13 @@ import {
   HOPPER_CONFIG_FILENAME,
 } from "@hopper/core";
 import type {
+  AgyReadiness,
   GitHubIssueContext,
   HopperConfig,
-  IssueRunOptions,
 } from "@hopper/core";
 
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
+import { createFakeAgyReadiness } from "../../core/src/testing/fake-agy-readiness.ts";
 import {
   buildAccordionRows,
   buildDefaultExpandedNodes,
@@ -53,24 +54,14 @@ const makeIssueContext = (): GitHubIssueContext => ({
   parent: null,
 });
 
-const createReadyAgyPreflight = (): NonNullable<IssueRunOptions["agy"]> => ({
-  detectAgy: async () =>
-    await Promise.resolve({
-      status: "installed",
-      path: "/usr/local/bin/agy",
-    }),
-  checkAuth: async () =>
-    await Promise.resolve({
-      status: "authenticated",
-      detail: "signed in",
-    }),
-  runProcess: async () =>
-    await Promise.resolve({
-      exitCode: 0,
-      stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
-      stderr: "",
-    }),
-});
+const createReadyAgyReadiness = (): AgyReadiness =>
+  createFakeAgyReadiness({
+    discoverModels: {
+      ok: true,
+      models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+      slugs: new Set(["claude-sonnet-4"]),
+    },
+  }).readiness;
 
 const DEFAULT_FLOW_FILTER: HopperConfig["flow"] = {
   includeLabels: { mode: "match-all", labels: ["ready-for-agent"] },
@@ -185,7 +176,7 @@ describe("denied_actions end-to-end surfacing", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLines.push(line);
           },
@@ -293,7 +284,7 @@ describe("denied_actions end-to-end surfacing", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLinesA.push(line);
           },
@@ -369,7 +360,7 @@ describe("denied_actions end-to-end surfacing", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLinesB.push(line);
           },
@@ -458,7 +449,7 @@ describe("denied_actions end-to-end surfacing", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           runCommandProcess: async () =>
             await Promise.resolve({
               status: "exited",

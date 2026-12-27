@@ -334,18 +334,18 @@ export type {
 export {
   pipelineUsesAgy,
   runAgyPreflight,
+  runLocalStartupPreflight,
   runPromptFilesystemPreflight,
   selectHopperPipeline,
-  validateHopperStartup,
 } from "./hopper-config-preflight.ts";
 
 export type {
   AgyPreflightInterrupted,
   AgyPreflightResult,
   AgyPreflightSuccess,
-  HopperStartupValidationOptions,
-  HopperStartupValidationResult,
-  HopperStartupValidationSuccess,
+  LocalStartupPreflightOptions,
+  LocalStartupPreflightResult,
+  LocalStartupPreflightSuccess,
   PipelineSelectionResult,
   PipelineSelectionSuccess,
   PromptFilesystemAdapter,

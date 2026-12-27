@@ -15,15 +15,16 @@ import {
 import type {
   AgentQuestionAnswer,
   AgentQuestionPromptDriver,
+  AgyReadiness,
   GitHubIssueContext,
   HopperConfig,
-  IssueRunOptions,
   OpenRepositoryIssue,
   RunWithSteps,
 } from "@hopper/core";
 
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import type { FakeAgyJsonObject } from "../../core/src/testing/fake-agy-harness.ts";
+import { createFakeAgyReadiness } from "../../core/src/testing/fake-agy-readiness.ts";
 import {
   buildAccordionRows,
   buildAllExpandedNodes,
@@ -83,25 +84,17 @@ const makeOpenIssue = (issueNumber: number): OpenRepositoryIssue => ({
   issueDependenciesSummary: { blockedBy: 0 },
 });
 
-const createReadyAgyPreflight = (): NonNullable<IssueRunOptions["agy"]> => ({
-  detectAgy: async () =>
-    await Promise.resolve({
-      status: "installed",
-      path: "/usr/local/bin/agy",
-    }),
-  checkAuth: async () =>
-    await Promise.resolve({
-      status: "authenticated",
-      detail: "signed in",
-    }),
-  runProcess: async () =>
-    await Promise.resolve({
-      exitCode: 0,
-      stdout:
-        "claude-sonnet-4\tClaude Sonnet 4\ngemini-4-hydrogen-low\tGemini 4 Hydrogen Low\n",
-      stderr: "",
-    }),
-});
+const createReadyAgyReadiness = (): AgyReadiness =>
+  createFakeAgyReadiness({
+    discoverModels: {
+      ok: true,
+      models: [
+        { slug: "claude-sonnet-4", label: "Claude Sonnet 4" },
+        { slug: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen Low" },
+      ],
+      slugs: new Set(["claude-sonnet-4", "gemini-4-hydrogen-low"]),
+    },
+  }).readiness;
 
 const makeSingleSelectSchema = (
   prompt: string,
@@ -418,7 +411,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLines.push(line);
           },
@@ -601,7 +594,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: () => {},
           stderr: () => {},
         }
@@ -723,7 +716,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
             resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
             fetchIssueContext: async () =>
               await Promise.resolve({ ok: true, context: makeIssueContext() }),
-            agy: createReadyAgyPreflight(),
+            agyReadiness: createReadyAgyReadiness(),
             stdout: (line) => {
               liveLines.push(line);
             },
@@ -857,7 +850,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: () => {},
           stderr: () => {},
         }
@@ -936,7 +929,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: () => {},
           stderr: () => {},
         }
@@ -1065,7 +1058,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: () => {},
           stderr: () => {},
         }
@@ -1202,7 +1195,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: () => {},
           stderr: () => {},
         }
@@ -1418,7 +1411,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLines.push(line);
           },
@@ -1532,7 +1525,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
               ok: true,
               context: makeIssueContext(issueNumber),
             }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLines.push(line);
           },
@@ -1674,7 +1667,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
           resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
           fetchIssueContext: async () =>
             await Promise.resolve({ ok: true, context: makeIssueContext() }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLines.push(line);
           },

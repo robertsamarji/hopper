@@ -1,5 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
+import type { AgyReadiness } from "./agy-readiness.ts";
 import type { AgyTurnTransport } from "./agy-turn-transport.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
@@ -10,18 +11,11 @@ import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
 import {
   pipelineUsesAgy,
   runAgyPreflight,
-  runPromptFilesystemPreflight,
-  selectHopperPipeline,
+  runLocalStartupPreflight,
 } from "./hopper-config-preflight.ts";
-import type {
-  PromptFilesystemAdapter,
-  RunAgyPreflightOptions,
-} from "./hopper-config-preflight.ts";
+import type { PromptFilesystemAdapter } from "./hopper-config-preflight.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
-import {
-  formatHopperConfigValidationReport,
-  loadHopperConfig,
-} from "./hopper-config.ts";
+import { formatHopperConfigValidationReport } from "./hopper-config.ts";
 import type { HopperConfigLocation } from "./hopper-config.ts";
 import { runPipeline } from "./pipeline-runner.ts";
 import type {
@@ -66,11 +60,10 @@ export interface ProjectPreflightSuccess {
 export type ProjectPreflightResult = ProjectPreflightSuccess | { ok: false };
 
 export interface RunAgyReadinessCheckOptions {
-  config: HopperConfig;
   selectedPipelineName: string;
   selectedPipeline: Pipeline;
   location: HopperConfigLocation;
-  agy?: RunAgyPreflightOptions;
+  agyReadiness?: AgyReadiness;
   env: NodeJS.ProcessEnv;
   homeDir?: string;
   stdoutIsTTY: boolean;
@@ -177,49 +170,24 @@ export const withTtySpinner = async <T>(
 export const runProjectPreflight = async (
   options: RunProjectPreflightOptions
 ): Promise<ProjectPreflightResult> => {
-  const loaded = await loadHopperConfig({ cwd: options.cwd });
+  const localPreflight = await runLocalStartupPreflight({
+    cwd: options.cwd,
+    pipeline: options.pipeline,
+    fs: options.fs,
+  });
 
-  if (!loaded.ok) {
-    options.stderr(formatHopperConfigValidationReport(loaded));
-
-    return { ok: false };
-  }
-
-  const location: HopperConfigLocation = {
-    projectRoot: loaded.projectRoot,
-    configPath: loaded.configPath,
-  };
-
-  const selection = selectHopperPipeline(
-    loaded.config,
-    location,
-    options.pipeline
-  );
-
-  if (!selection.ok) {
-    options.stderr(formatHopperConfigValidationReport(selection));
-
-    return { ok: false };
-  }
-
-  const fsPreflight = await runPromptFilesystemPreflight(
-    loaded.config,
-    location,
-    { fs: options.fs }
-  );
-
-  if (!fsPreflight.ok) {
-    options.stderr(formatHopperConfigValidationReport(fsPreflight));
+  if (!localPreflight.ok) {
+    options.stderr(formatHopperConfigValidationReport(localPreflight));
 
     return { ok: false };
   }
 
   const detectOrigin = options.detectOriginRepo ?? detectGitHubOriginRepo;
-  const originRepo = await detectOrigin(loaded.projectRoot);
+  const originRepo = await detectOrigin(localPreflight.projectRoot);
 
   if (originRepo === null) {
     options.stderr(
-      `Could not detect a GitHub \`origin\` repository at ${loaded.projectRoot}. Run \`${options.commandLabel}\` inside a git repository with a GitHub \`origin\` remote.`
+      `Could not detect a GitHub \`origin\` repository at ${localPreflight.projectRoot}. Run \`${options.commandLabel}\` inside a git repository with a GitHub \`origin\` remote.`
     );
 
     return { ok: false };
@@ -227,11 +195,11 @@ export const runProjectPreflight = async (
 
   return {
     ok: true,
-    config: loaded.config,
-    location,
-    selectedPipelineName: selection.selectedPipelineName,
-    selectedPipeline: selection.selectedPipeline,
-    promptSnapshot: fsPreflight.promptSnapshot,
+    config: localPreflight.config,
+    location: localPreflight.location,
+    selectedPipelineName: localPreflight.selectedPipelineName,
+    selectedPipeline: localPreflight.selectedPipeline,
+    promptSnapshot: localPreflight.promptSnapshot,
     originRepo,
   };
 };
@@ -239,25 +207,20 @@ export const runProjectPreflight = async (
 export const runAgyReadinessCheck = async (
   options: RunAgyReadinessCheckOptions
 ): Promise<AgyReadinessCheckResult> => {
-  const agySignal =
-    options.agy?.signal === undefined
-      ? options.signal
-      : AbortSignal.any([options.agy.signal, options.signal]);
-
   const agyResult = await withTtySpinner(
     options.stdoutIsTTY && pipelineUsesAgy(options.selectedPipeline),
     options.spinnerFactory,
     "Checking agy readiness...",
     async () =>
       await runAgyPreflight(
-        options.config,
         options.selectedPipelineName,
+        options.selectedPipeline,
         options.location,
         {
-          ...options.agy,
-          env: options.agy?.env ?? options.env,
-          homeDir: options.agy?.homeDir ?? options.homeDir,
-          signal: agySignal,
+          agyReadiness: options.agyReadiness,
+          env: options.env,
+          homeDir: options.homeDir,
+          signal: options.signal,
         }
       )
   );

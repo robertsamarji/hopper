@@ -1,5 +1,6 @@
 import type { PromptSpinnerFactory } from "@bunli/core";
 
+import type { AgyReadiness } from "./agy-readiness.ts";
 import type { AgyTurnTransport } from "./agy-turn-transport.ts";
 import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import {
@@ -19,10 +20,7 @@ import type {
 } from "./github-issue-preamble.ts";
 import type { GhGraphqlProcessRunner } from "./github-issues.ts";
 import type { GitHubFetch, GitHubOriginRepo } from "./github-validation.ts";
-import type {
-  PromptFilesystemAdapter,
-  RunAgyPreflightOptions,
-} from "./hopper-config-preflight.ts";
+import type { PromptFilesystemAdapter } from "./hopper-config-preflight.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
@@ -88,7 +86,6 @@ export interface IssueRunOptions {
   signalTarget?: SignalEventTarget;
   cancelGracePeriodMs?: number;
   fs?: PromptFilesystemAdapter;
-  agy?: RunAgyPreflightOptions;
   detectOriginRepo?: (cwd: string) => Promise<GitHubOriginRepo | null>;
   resolveAuth?: (
     options?: ResolveGitHubAuthOptions
@@ -99,6 +96,7 @@ export interface IssueRunOptions {
   runStore?: RunStore;
   fetch?: GitHubFetch;
   runGhProcess?: GhGraphqlProcessRunner;
+  agyReadiness?: AgyReadiness;
   agyTransport?: AgyTurnTransport;
   runCommandProcess?: ShellCommandProcessRunner;
 }
@@ -410,11 +408,10 @@ const runRemotePreflightAndGate = async (params: {
 
   // 6. runAgyPreflight (skipped automatically for command-only pipelines)
   const agyCheck = await runAgyReadinessCheck({
-    config: preflight.config,
     selectedPipelineName: preflight.selectedPipelineName,
     selectedPipeline: preflight.selectedPipeline,
     location: preflight.location,
-    agy: options.agy,
+    agyReadiness: options.agyReadiness,
     env,
     homeDir: options.homeDir,
     stdoutIsTTY: params.stdoutIsTTY,

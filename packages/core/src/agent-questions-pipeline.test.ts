@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { AgyReadiness } from "./agy-readiness.ts";
 import { createAgyTurnTransport } from "./agy-turn-transport.ts";
 import type {
   AgentQuestion,
@@ -19,7 +20,6 @@ import type {
   SharedPipeline,
 } from "./hopper-config-schema.ts";
 import { executeIssue } from "./issue.ts";
-import type { IssueRunOptions } from "./issue.ts";
 import { runPipeline } from "./pipeline-runner.ts";
 import type { AgentQuestionPromptDriver } from "./pipeline-runner.ts";
 import { createSecretRedactor } from "./redaction.ts";
@@ -35,6 +35,7 @@ import {
 } from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 import { createLifecycleSpy } from "./testing/run-lifecycle-spy.ts";
 
@@ -92,24 +93,14 @@ const makeOpenIssue = (issueNumber: number): OpenRepositoryIssue => ({
   issueDependenciesSummary: { blockedBy: 0 },
 });
 
-const createReadyAgyPreflight = (): NonNullable<IssueRunOptions["agy"]> => ({
-  detectAgy: async () =>
-    await Promise.resolve({
-      status: "installed",
-      path: "/usr/local/bin/agy",
-    }),
-  checkAuth: async () =>
-    await Promise.resolve({
-      status: "authenticated",
-      detail: "signed in",
-    }),
-  runProcess: async () =>
-    await Promise.resolve({
-      exitCode: 0,
-      stdout: "claude-sonnet-4\tClaude Sonnet 4\n",
-      stderr: "",
-    }),
-});
+const createReadyAgyReadiness = (): AgyReadiness =>
+  createFakeAgyReadiness({
+    discoverModels: {
+      ok: true,
+      models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+      slugs: new Set(["claude-sonnet-4"]),
+    },
+  }).readiness;
 
 interface MockSignalTarget {
   target: SignalEventTarget;
@@ -318,7 +309,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
                 ok: true,
                 context: makeIssueContext(42),
               }),
-            agy: createReadyAgyPreflight(),
+            agyReadiness: createReadyAgyReadiness(),
             promptAgentQuestions: makeAnswerDriver((questions) => {
               promptCalled += 1;
               const [q1] = questions;
@@ -445,7 +436,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
                 ok: true,
                 context: makeIssueContext(42),
               }),
-            agy: createReadyAgyPreflight(),
+            agyReadiness: createReadyAgyReadiness(),
             stdout: (line) => {
               liveLines.push(line);
             },
@@ -550,7 +541,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
               ok: true,
               context: makeIssueContext(issueNumber),
             }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           stdout: (line) => {
             liveLines.push(line);
           },
@@ -619,7 +610,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
                 ok: true,
                 context: makeIssueContext(42),
               }),
-            agy: createReadyAgyPreflight(),
+            agyReadiness: createReadyAgyReadiness(),
             promptAgentQuestions: async () =>
               await Promise.resolve({ status: "cancelled", reason: "escape" }),
             stdout: () => {},
@@ -683,7 +674,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
                 ok: true,
                 context: makeIssueContext(42),
               }),
-            agy: createReadyAgyPreflight(),
+            agyReadiness: createReadyAgyReadiness(),
             promptAgentQuestions: async ({ signal }) => {
               const { promise, resolve } = Promise.withResolvers<{
                 status: "cancelled";
@@ -744,7 +735,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
               ok: true,
               context: makeIssueContext(42),
             }),
-          agy: createReadyAgyPreflight(),
+          agyReadiness: createReadyAgyReadiness(),
           promptAgentQuestions: async () =>
             await Promise.resolve({ status: "cancelled", reason: "ctrl-c" }),
           agyTransport: createFakeAgyTurnTransport({

@@ -11,6 +11,7 @@ import {
 import { HopperConfigSchema } from "../hopper-config-schema.ts";
 import type { HopperConfig } from "../hopper-config-schema.ts";
 import { loadHopperConfig } from "../hopper-config.ts";
+import { createFakeAgyReadiness } from "../testing/fake-agy-readiness.ts";
 import {
   buildStarterConfig,
   getStarterConfigPromptAssets,
@@ -551,40 +552,31 @@ describe("buildStarterConfig", () => {
 
       expect(fsPreflight.promptSnapshot.size).toBe(9);
 
-      const agyOptions = {
-        detectAgy: async () =>
-          await Promise.resolve({
-            status: "installed" as const,
-            path: "/usr/local/bin/agy",
-          }),
-        checkAuth: async () =>
-          await Promise.resolve({
-            status: "authenticated" as const,
-            detail: "Signed in",
-          }),
-        runProcess: async () =>
-          await Promise.resolve({
-            exitCode: 0,
-            stdout:
-              "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-helium-low\tGemini Helium (Low)\n",
-            stderr: "",
-          }),
-      };
+      const fakeAgy = createFakeAgyReadiness({
+        discoverModels: {
+          ok: true,
+          models: [
+            { slug: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+            { slug: "gemini-helium-low", label: "Gemini Helium (Low)" },
+          ],
+          slugs: new Set(["gemini-4-neon-high", "gemini-helium-low"]),
+        },
+      });
 
       const isolatedAgyPreflight = await runAgyPreflight(
-        loadResult.config,
         isolatedSelection.selectedPipelineName,
+        isolatedSelection.selectedPipeline,
         location,
-        agyOptions
+        { agyReadiness: fakeAgy.readiness }
       );
 
       expect(isolatedAgyPreflight).toEqual({ ok: true, skipped: false });
 
       const sharedAgyPreflight = await runAgyPreflight(
-        loadResult.config,
         sharedSelection.selectedPipelineName,
+        sharedSelection.selectedPipeline,
         location,
-        agyOptions
+        { agyReadiness: fakeAgy.readiness }
       );
 
       expect(sharedAgyPreflight).toEqual({ ok: true, skipped: false });
