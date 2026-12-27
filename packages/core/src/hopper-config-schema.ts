@@ -42,8 +42,12 @@ export type PromptSource = z.infer<typeof PromptSourceSchema>;
 export const PromptPermissionsSchema = z
   .enum(["plan", "accept-edits", "auto", "dangerously-skip"])
   .describe(
-    'Permission mode for headless `agy` prompt turns. "plan" runs `agy --mode plan` and omits `--disable-slash-commands` so `/plan` activates; on stock `agy` settings it denies shell commands (such as `git` or `gh`), so reserve it for read-only file analysis or planning. "accept-edits" auto-accepts file edits while keeping `--disable-slash-commands`. "auto" runs `agy --mode auto` with `--disable-slash-commands` (recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox). "dangerously-skip" passes `--dangerously-skip-permissions` with `--disable-slash-commands`.'
+    'Permission mode for `agy acp` prompt turns. "plan", "accept-edits", and "auto" apply their ACP mode via `session/set_mode`: "plan" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; "accept-edits" auto-accepts file edits; "auto" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. "dangerously-skip" spawns `agy acp --dangerously-skip-permissions`. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands.'
   );
+
+const PromptTimeoutSecondsSchema = PositiveIntSchema.describe(
+  "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+);
 
 export type PromptPermissions = z.infer<typeof PromptPermissionsSchema>;
 
@@ -127,7 +131,7 @@ const createPromptOutcomeHandlerSchema = <TThen extends z.ZodType>(
     action: z.literal("prompt"),
     model: TrimmedNonEmptyStringSchema,
     permissions: PromptPermissionsSchema,
-    timeoutSeconds: PositiveIntSchema,
+    timeoutSeconds: PromptTimeoutSecondsSchema,
     prompt: PromptSourceSchema,
     maxOutputChars: PositiveIntSchema,
     // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
@@ -194,7 +198,7 @@ const PromptStepBaseFields = {
   type: z.literal("prompt"),
   model: TrimmedNonEmptyStringSchema,
   permissions: PromptPermissionsSchema,
-  timeoutSeconds: PositiveIntSchema,
+  timeoutSeconds: PromptTimeoutSecondsSchema,
   prompt: PromptSourceSchema,
 };
 

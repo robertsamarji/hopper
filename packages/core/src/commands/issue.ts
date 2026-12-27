@@ -2,6 +2,7 @@ import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
 import { executeIssue } from "../issue.ts";
+import { recordInterruptedExitCode } from "../runtime.ts";
 
 export const issueCommand = defineCommand({
   name: "issue",
@@ -15,7 +16,7 @@ export const issueCommand = defineCommand({
     yes: option(z.boolean().default(false), {
       short: "y",
       description:
-        "Proceed without prompting when an issue is closed or excluded by the Flow Filter",
+        "Proceed without prompting when an issue is closed or excluded by the Flow Filter (does not suppress mid-step Agent Questions)",
       argumentKind: "flag",
     }),
   },
@@ -36,6 +37,7 @@ export const issueCommand = defineCommand({
     );
 
     if (result.exitCode !== 0) {
+      recordInterruptedExitCode(result.exitCode);
       process.exitCode = result.exitCode;
     }
   },

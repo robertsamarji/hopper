@@ -1,6 +1,16 @@
 import { describe, expect, it } from "bun:test";
 
-import { createTwoStageSignalController, resolveStateDir } from "./runtime.ts";
+import {
+  consumeInterruptedExitCode,
+  createTwoStageSignalController,
+  EXIT_CANCELLED,
+  EXIT_FAILURE,
+  EXIT_OK,
+  EXIT_TERMINATED,
+  recordInterruptedExitCode,
+  resetInterruptedExitCode,
+  resolveStateDir,
+} from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 
 const createFakeSignalTarget = (): SignalEventTarget & {
@@ -120,5 +130,31 @@ describe("createTwoStageSignalController", () => {
 
     expect(process.listenerCount("SIGINT")).toBe(sigintBefore);
     expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore);
+  });
+});
+
+describe("interrupted exit-code side-channel", () => {
+  it("records and consumes 130 (SIGINT/cancel) and 143 (SIGTERM) while ignoring 0 and 1", () => {
+    resetInterruptedExitCode();
+    expect(consumeInterruptedExitCode()).toBeNull();
+
+    recordInterruptedExitCode(EXIT_OK);
+    expect(consumeInterruptedExitCode()).toBeNull();
+
+    recordInterruptedExitCode(EXIT_FAILURE);
+    expect(consumeInterruptedExitCode()).toBeNull();
+
+    recordInterruptedExitCode(EXIT_CANCELLED);
+    expect(consumeInterruptedExitCode()).toBe(130);
+    // Consuming clears the stored code so subsequent runs are unaffected.
+    expect(consumeInterruptedExitCode()).toBeNull();
+
+    recordInterruptedExitCode(EXIT_TERMINATED);
+    expect(consumeInterruptedExitCode()).toBe(143);
+    expect(consumeInterruptedExitCode()).toBeNull();
+
+    recordInterruptedExitCode(EXIT_CANCELLED);
+    resetInterruptedExitCode();
+    expect(consumeInterruptedExitCode()).toBeNull();
   });
 });

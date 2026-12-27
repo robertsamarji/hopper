@@ -128,13 +128,20 @@ const PermissionsNodeSchema = z.object({
   description: z.string(),
 });
 
-const collectPermissionsDescriptions = (
+const TimeoutSecondsNodeSchema = z.object({
+  type: z.literal("integer"),
+  description: z.string(),
+});
+
+const collectFieldDescriptions = (
   node: JsonSchemaValue,
+  fieldName: string,
+  nodeSchema: z.ZodType<{ description: string }>,
   descriptions: string[] = []
 ): string[] => {
   if (Array.isArray(node)) {
     for (const item of node) {
-      collectPermissionsDescriptions(item, descriptions);
+      collectFieldDescriptions(item, fieldName, nodeSchema, descriptions);
     }
 
     return descriptions;
@@ -147,15 +154,15 @@ const collectPermissionsDescriptions = (
   }
 
   for (const [key, value] of Object.entries(record.data)) {
-    if (key === "permissions") {
-      const parsed = PermissionsNodeSchema.safeParse(value);
+    if (key === fieldName) {
+      const parsed = nodeSchema.safeParse(value);
 
       if (parsed.success) {
         descriptions.push(parsed.data.description);
       }
     }
 
-    collectPermissionsDescriptions(value, descriptions);
+    collectFieldDescriptions(value, fieldName, nodeSchema, descriptions);
   }
 
   return descriptions;
@@ -559,23 +566,43 @@ describe("HopperConfigSchema", () => {
     }
   });
 
-  it("exports inline permissions descriptions in Draft 2020-12 JSON Schema", () => {
+  it("exports inline permissions and prompt timeoutSeconds descriptions in Draft 2020-12 JSON Schema", () => {
     const parsedSchema = JsonSchemaValueSchema.parse(
       JSON.parse(serializeHopperConfigJsonSchema())
     );
 
-    const permissionsDescriptions =
-      collectPermissionsDescriptions(parsedSchema);
+    const permissionsDescriptions = collectFieldDescriptions(
+      parsedSchema,
+      "permissions",
+      PermissionsNodeSchema
+    );
 
     // Isolated prompt step, isolated onSuccess/onFail prompt handlers,
     // shared prompt step, shared onSuccess/onFail prompt handlers (6 total).
     expect(permissionsDescriptions).toHaveLength(6);
 
     for (const description of permissionsDescriptions) {
-      expect(description).toContain("--disable-slash-commands");
+      expect(description).toContain("agy acp");
+      expect(description).toContain("session/set_mode");
+      expect(description).toContain("--dangerously-skip-permissions");
+      expect(description).toContain("<hopper-prompt>");
       expect(description).toContain("plan");
-      expect(description).toContain("shell");
       expect(description).toContain("auto");
+    }
+
+    const timeoutDescriptions = collectFieldDescriptions(
+      parsedSchema,
+      "timeoutSeconds",
+      TimeoutSecondsNodeSchema
+    );
+
+    // Same 6 prompt locations (isolated/shared prompt steps + onSuccess/onFail prompt handlers).
+    expect(timeoutDescriptions).toHaveLength(6);
+
+    for (const description of timeoutDescriptions) {
+      expect(description).toContain("active execution time");
+      expect(description).toContain("Agent Question");
+      expect(description).toContain("wall-clock");
     }
   });
 

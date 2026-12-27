@@ -2,11 +2,12 @@ import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
 import { executeFlow } from "../flow.ts";
+import { recordInterruptedExitCode } from "../runtime.ts";
 
 export const flowCommand = defineCommand({
   name: "flow",
   description:
-    "Run a Hopper Pipeline sequentially across eligible open GitHub issues",
+    "Run a Hopper Pipeline sequentially across eligible open GitHub issues (unattended for mid-step Agent Questions)",
   options: {
     pipeline: option(z.string().optional(), {
       short: "p",
@@ -53,6 +54,7 @@ export const flowCommand = defineCommand({
     );
 
     if (result.exitCode !== 0) {
+      recordInterruptedExitCode(result.exitCode);
       process.exitCode = result.exitCode;
     }
   },

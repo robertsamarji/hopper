@@ -1,6 +1,7 @@
 #!/usr/bin/env -S bun --no-env-file
 import { createCLI } from "@bunli/core";
 import {
+  consumeInterruptedExitCode,
   createUpgradeCommand,
   flowCommand,
   HOPPER_CLI_NAME,
@@ -8,6 +9,7 @@ import {
   INTERNAL_UPDATE_CHECK_ENV,
   issueCommand,
   refreshUpdateCheckCache,
+  resetInterruptedExitCode,
   runPeriodicUpdateCheck,
   setupCommand,
   uninstallCommand,
@@ -16,11 +18,6 @@ import { logger } from "@hopper/utils";
 
 import pkg from "../package.json" with { type: "json" };
 import { interactiveRunsCommand } from "./commands/runs.tsx";
-
-if (process.env[INTERNAL_UPDATE_CHECK_ENV] === "1") {
-  await refreshUpdateCheckCache();
-  process.exit(0);
-}
 
 const getInvokedCommandName = (argv: readonly string[]): string | undefined => {
   for (const arg of argv) {
@@ -32,39 +29,65 @@ const getInvokedCommandName = (argv: readonly string[]): string | undefined => {
   return undefined;
 };
 
-const cli = await createCLI({
-  name: HOPPER_CLI_NAME,
-  version: pkg.version,
-  description: pkg.description,
-  plugins: [],
-});
+export const runCliWithExitCodePreservation = async (
+  run: () => Promise<void>
+): Promise<void> => {
+  resetInterruptedExitCode();
+  await run();
 
-cli.command(setupCommand);
+  const interruptedExitCode = consumeInterruptedExitCode();
 
-cli.command(initCommand);
+  if (interruptedExitCode !== null) {
+    process.exitCode = interruptedExitCode;
+  }
+};
 
-cli.command(issueCommand);
+const runMain = async (): Promise<void> => {
+  if (process.env[INTERNAL_UPDATE_CHECK_ENV] === "1") {
+    await refreshUpdateCheckCache();
+    process.exit(0);
+  }
 
-cli.command(flowCommand);
+  const cli = await createCLI({
+    name: HOPPER_CLI_NAME,
+    version: pkg.version,
+    description: pkg.description,
+    plugins: [],
+  });
 
-cli.command(interactiveRunsCommand);
+  cli.command(setupCommand);
 
-cli.command(createUpgradeCommand(pkg.version));
+  cli.command(initCommand);
 
-cli.command(uninstallCommand);
+  cli.command(issueCommand);
 
-try {
-  await cli.run();
-} catch (error) {
-  logger.error("CLI failed:", error);
-  process.exit(1);
-}
+  cli.command(flowCommand);
 
-const updateCheck = runPeriodicUpdateCheck({
-  currentVersion: pkg.version,
-  commandName: getInvokedCommandName(process.argv.slice(2)),
-});
+  cli.command(interactiveRunsCommand);
 
-if (updateCheck.notice !== null) {
-  process.stderr.write(`${updateCheck.notice}\n`);
+  cli.command(createUpgradeCommand(pkg.version));
+
+  cli.command(uninstallCommand);
+
+  try {
+    await runCliWithExitCodePreservation(async () => {
+      await cli.run();
+    });
+  } catch (error) {
+    logger.error("CLI failed:", error);
+    process.exit(1);
+  }
+
+  const updateCheck = runPeriodicUpdateCheck({
+    currentVersion: pkg.version,
+    commandName: getInvokedCommandName(process.argv.slice(2)),
+  });
+
+  if (updateCheck.notice !== null) {
+    process.stderr.write(`${updateCheck.notice}\n`);
+  }
+};
+
+if (import.meta.main) {
+  await runMain();
 }
