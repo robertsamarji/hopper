@@ -5,6 +5,7 @@ import type {
   ResolvedRunsScope,
   RunHeader,
   RunStatus,
+  RunWithSteps,
 } from "@hopper/core";
 
 const LINE_SPLIT_PATTERN = /\r?\n/u;
@@ -17,6 +18,9 @@ const DROP_PIPELINE_THRESHOLD = 48;
 const ST_COL_WIDTH = 2;
 const DUR_COL_WIDTH = 7;
 const STARTED_COL_WIDTH = 11;
+
+// Top border + bottom border + header row
+const TABLE_CHROME_LINES = 3;
 
 export const PALETTE = {
   bg: "#121212",
@@ -383,4 +387,87 @@ export const formatDetailHeaderMetaLine = (run: RunHeader): string => {
   }
 
   return parts.join(" · ");
+};
+
+export interface ComputeListWindowInput {
+  totalRuns: number;
+  selectedIndex: number;
+  terminalHeight: number;
+  scopeBarLines: number;
+  drawerLines: number;
+  footerLines: number;
+}
+
+export interface ListWindow {
+  visibleCapacity: number;
+  windowStart: number;
+}
+
+export const computeListWindow = (
+  input: ComputeListWindowInput
+): ListWindow => {
+  const {
+    totalRuns,
+    selectedIndex,
+    terminalHeight,
+    scopeBarLines,
+    drawerLines,
+    footerLines,
+  } = input;
+
+  const occupiedLines =
+    scopeBarLines + drawerLines + footerLines + TABLE_CHROME_LINES;
+
+  const visibleCapacity = Math.max(1, terminalHeight - occupiedLines);
+
+  if (totalRuns <= visibleCapacity) {
+    return { visibleCapacity, windowStart: 0 };
+  }
+
+  const maxStart = Math.max(0, totalRuns - visibleCapacity);
+  const centeredStart = selectedIndex - Math.floor(visibleCapacity / 2);
+  const windowStart = Math.max(0, Math.min(centeredStart, maxStart));
+
+  return { visibleCapacity, windowStart };
+};
+
+export const formatPreviewMetadataLine = (run: RunHeader): string => {
+  const parts = [
+    run.id,
+    `conv=${run.conversation}`,
+    `labels=${run.issue.labels.length > 0 ? run.issue.labels.join(", ") : "none"}`,
+  ];
+
+  if (run.issue.issueType !== null) {
+    parts.push(`type=${run.issue.issueType}`);
+  }
+
+  if (run.issue.parentNumber !== null) {
+    parts.push(`parent=#${run.issue.parentNumber}`);
+  }
+
+  if (run.flowId !== null) {
+    parts.push(`flow=${run.flowId}`);
+  }
+
+  if (run.humanWaitMs > 0) {
+    parts.push(`wait=${formatRunDuration(run.humanWaitMs)}`);
+  }
+
+  return parts.join(" · ");
+};
+
+export const formatPipelineStepStrip = (run: RunWithSteps): string => {
+  if (run.steps.length === 0) {
+    return "(no steps recorded)";
+  }
+
+  const segments: string[] = [];
+
+  for (const step of run.steps) {
+    const visitTag = step.visit > 1 ? ` (#${step.visit})` : "";
+    segments.push(`${statusGlyph(step.status)} ${step.stepName}${visitTag}`);
+  }
+
+  return segments.join(" → ");
 };

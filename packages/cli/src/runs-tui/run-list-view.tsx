@@ -6,9 +6,13 @@ import type {
 } from "@hopper/core";
 import type { ReactNode } from "react";
 
+import type { NoticeTone, PreviewState, TuiNotice } from "./controller.ts";
 import {
+  computeListWindow,
   computeRunsTableColumns,
   formatActiveFiltersSummary,
+  formatPipelineStepStrip,
+  formatPreviewMetadataLine,
   formatRunsTableHeader,
   formatRunsTableRow,
   formatScopeLabel,
@@ -16,12 +20,6 @@ import {
   statusColor,
   truncateLine,
 } from "./layout.ts";
-import {
-  computeListWindow,
-  formatPipelineStepStrip,
-  formatPreviewMetadataLine,
-} from "./state.ts";
-import type { NoticeTone, PreviewState, TuiNotice } from "./state.ts";
 
 export interface RunListViewProps {
   width: number;
@@ -63,10 +61,6 @@ const formatPreviewStepStrip = (previewState: PreviewState): string => {
   switch (previewState.status) {
     case "ready": {
       return formatPipelineStepStrip(previewState.run);
-    }
-
-    case "loading": {
-      return "Loading steps…";
     }
 
     case "unavailable": {
