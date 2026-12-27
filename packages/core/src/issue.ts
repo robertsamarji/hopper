@@ -24,7 +24,6 @@ import type {
   PromptFilesystemAdapter,
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
-import type { IssueSpinnerFactory } from "./issue-progress.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
@@ -46,6 +45,7 @@ import {
   withTtySpinner,
 } from "./run-orchestration.ts";
 import type { ProjectPreflightSuccess } from "./run-orchestration.ts";
+import type { RunProgressSpinnerFactory } from "./run-progress-view.ts";
 import type { RunStore } from "./run-store.ts";
 import {
   createTwoStageSignalController,
@@ -85,7 +85,7 @@ export interface IssueRunOptions {
   stderr?: (line: string) => void;
   prompt?: IssuePrompt;
   promptAgentQuestions?: AgentQuestionPromptDriver;
-  spinner?: IssueSpinnerFactory | PromptSpinnerFactory;
+  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory;
   now?: () => Date;
   signal?: AbortSignal;
   signalTarget?: SignalEventTarget;
@@ -257,7 +257,7 @@ const runRecordedPipeline = async (params: {
   stderr: (line: string) => void;
   stdoutIsTTY: boolean;
   agentQuestionPolicy: AgentQuestionPolicy;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   combinedSignal: AbortSignal;
   signalController: TwoStageSignalController;
 }): Promise<IssueCommandResult> => {
@@ -330,7 +330,7 @@ const runRemotePreflightAndGate = async (params: {
   stderr: (line: string) => void;
   stdinIsTTY: boolean;
   stdoutIsTTY: boolean;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   combinedSignal: AbortSignal;
   signalController: TwoStageSignalController;
 }): Promise<RemotePreflightResult> => {
@@ -503,7 +503,7 @@ export const executeIssue = async (
       return { exitCode: remote.exitCode };
     }
 
-    // 7. Collect secrets -> createRunRecorder -> runPipeline
+    // 7. Create Run Execution Session -> runPipeline
     const agentQuestionPolicy: AgentQuestionPolicy = isAttended
       ? {
           mode: "attended",

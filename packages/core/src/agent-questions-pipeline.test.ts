@@ -18,18 +18,14 @@ import type {
   IsolatedPipeline,
   SharedPipeline,
 } from "./hopper-config-schema.ts";
-import { createIssueProgressRenderer } from "./issue-progress.ts";
-import type { IssueSpinner } from "./issue-progress.ts";
 import { executeIssue } from "./issue.ts";
 import type { IssueRunOptions } from "./issue.ts";
 import { runPipeline } from "./pipeline-runner.ts";
-import type {
-  AgentQuestionPromptDriver,
-  PipelineEvent,
-} from "./pipeline-runner.ts";
+import type { AgentQuestionPromptDriver } from "./pipeline-runner.ts";
 import { createSecretRedactor } from "./redaction.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
-import { createRunRecorder } from "./run-recorder.ts";
+import { createRunLifecycleSession } from "./run-lifecycle.ts";
+import type { RunProgressSpinner } from "./run-progress-view.ts";
 import { createRunStore } from "./run-store.ts";
 import {
   CI_ENV_VARS,
@@ -39,6 +35,7 @@ import {
 } from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import { createLifecycleSpy } from "./testing/run-lifecycle-spy.ts";
 
 const tempDirs: string[] = [];
 
@@ -812,7 +809,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
   it("keeps isolated summarization on agy -p, appends redacted <agent-questions> XML, and passes raw Other write-ins to agy acp stdin", async () => {
     const secret = "super_secret_writein_12345";
     const redactor = createSecretRedactor({ literals: [secret] });
-    const events: PipelineEvent[] = [];
+    const { observer, calls } = createLifecycleSpy();
 
     const harness = createFakeAgyHarness({
       acpTurns: [
@@ -915,9 +912,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
             stderr: "",
           });
         },
-        onEvent: (event) => {
-          events.push(event);
-        },
+        lifecycle: observer,
       });
 
       expect(result.ok).toBe(true);
@@ -946,10 +941,10 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
         },
       });
 
-      // Emitted events are redacted
-      const serializedEvents = JSON.stringify(events);
-      expect(serializedEvents).not.toContain(secret);
-      expect(serializedEvents).toContain("[REDACTED]");
+      // Lifecycle observer payloads are redacted
+      const serializedCalls = JSON.stringify(calls);
+      expect(serializedCalls).not.toContain(secret);
+      expect(serializedCalls).toContain("[REDACTED]");
 
       // Step 2 received redacted & XML-escaped <agent-questions> inside <step-context>
       const turn2PromptReq = wireIn.find(
@@ -969,8 +964,112 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
     }
   });
 
+  it("populates Run Context with resolved Agent Question exchanges even when no lifecycle observer is supplied", async () => {
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-no-observer-1",
+          elicitations: [
+            {
+              id: "elic-no-obs-1",
+              toolCallId: "tc-no-obs-1",
+              toolCallName: "ask_question",
+              mode: "form",
+              message: "Clarify auth",
+              requestedSchema: SINGLE_QUESTION_SCHEMA,
+            },
+          ],
+          finalChunks: ["Plan finished."],
+        },
+      ],
+    });
+
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "plan",
+          type: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "plan",
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-flash",
+            timeoutSeconds: 30,
+          },
+        },
+      ],
+    };
+
+    try {
+      const result = await runPipeline({
+        pipeline,
+        issueNumber: 42,
+        repo: TEST_REPO,
+        auth: TEST_AUTH,
+        projectRoot: harness.rootDir,
+        promptSnapshot: new Map(),
+        issueContext: makeIssueContext(42),
+        env: harness.env(),
+        agentQuestionPolicy: {
+          mode: "attended",
+          promptQuestions: makeAnswerDriver((questions) => {
+            const [q1] = questions;
+
+            return q1 === undefined
+              ? []
+              : [
+                  {
+                    status: "answered",
+                    question: q1,
+                    selectedConstValues: ["jwt"],
+                    otherText: null,
+                  },
+                ];
+          }),
+        },
+        runAgyProcess: async () =>
+          await Promise.resolve({
+            exitCode: 0,
+            stdout: JSON.stringify({
+              conversation_id: "conv-no-observer-1",
+              status: "SUCCESS",
+              response: "Plan summary.",
+            }),
+            stderr: "",
+          }),
+      });
+
+      expect(result.ok).toBe(true);
+
+      if (result.ok) {
+        expect(result.runContext).toHaveLength(1);
+        const [entry] = result.runContext;
+        expect(entry?.type).toBe("prompt");
+
+        if (entry?.type === "prompt") {
+          expect(entry.agentQuestions).toEqual([
+            {
+              round: 1,
+              questions: [
+                {
+                  prompt: "Which auth strategy should we use?",
+                  answer: { status: "answered", value: "JWT" },
+                },
+              ],
+            },
+          ]);
+        }
+      }
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("handles shared Turn 1 on a command Step prompt Outcome Handler, early session/new persistence, and unconditional model/mode on session/resume", async () => {
-    const events: PipelineEvent[] = [];
+    const { observer, calls } = createLifecycleSpy();
 
     const harness = createFakeAgyHarness({
       acpTurns: [
@@ -1063,9 +1162,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
             stdout: "",
             stderr: "1 test failed",
           }),
-        onEvent: (event) => {
-          events.push(event);
-        },
+        lifecycle: observer,
       });
 
       expect(result.ok).toBe(true);
@@ -1074,13 +1171,13 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
         expect(result.sharedConversationId).toBe("conv-shared-handler-turn1");
       }
 
-      // shared-conversation-established fired BEFORE agent-question-asked
-      const sharedIdx = events.findIndex(
-        (event) => event.type === "shared-conversation-established"
+      // recordSharedConversation fired BEFORE askAgentQuestion
+      const sharedIdx = calls.findIndex(
+        (call) => call.method === "recordSharedConversation"
       );
 
-      const askedIdx = events.findIndex(
-        (event) => event.type === "agent-question-asked"
+      const askedIdx = calls.findIndex(
+        (call) => call.method === "askAgentQuestion"
       );
 
       expect(sharedIdx).toBeGreaterThan(-1);
@@ -1188,7 +1285,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
 
     // 2. Interruption during prompt Outcome Handler marks both handler and parent command step interrupted
     {
-      const events: PipelineEvent[] = [];
+      const { observer, calls } = createLifecycleSpy();
 
       const harness = createFakeAgyHarness({
         acpTurns: [
@@ -1236,9 +1333,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
               stderr: "fail",
             });
           },
-          onEvent: (event) => {
-            events.push(event);
-          },
+          lifecycle: observer,
         });
 
         expect(commandAttempts).toBe(1);
@@ -1248,23 +1343,25 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
           expect(result.kind).toBe("interrupted");
         }
 
-        const handlerFinished = events.find(
-          (event) => event.type === "outcome-handler-finished"
+        const handlerFinished = calls.find(
+          (call) => call.method === "finishOutcomeHandler"
         );
 
-        const stepFinished = events.find(
-          (event) => event.type === "step-finished"
+        const stepFinished = calls.find(
+          (call) => call.method === "finishCommandStep"
         );
 
         expect(
-          handlerFinished?.type === "outcome-handler-finished" &&
-            handlerFinished.handlerAction === "prompt" &&
-            !handlerFinished.result.ok
-            ? handlerFinished.result.kind
+          handlerFinished?.method === "finishOutcomeHandler" &&
+            handlerFinished.input.handlerAction === "prompt" &&
+            !handlerFinished.input.result.ok
+            ? handlerFinished.input.result.kind
             : null
         ).toBe("interrupted");
         expect(
-          stepFinished?.type === "step-finished" ? stepFinished.status : null
+          stepFinished?.method === "finishCommandStep"
+            ? stepFinished.input.status
+            : null
         ).toBe("interrupted");
       } finally {
         harness.cleanup();
@@ -1272,7 +1369,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
     }
   });
 
-  it('renders spinner.stop("") handoff, composable headers, and wait durations in issue-progress and progressively persists waiting rounds in run-recorder', () => {
+  it('renders spinner.stop("") handoff, composable headers, and wait durations via Run Lifecycle and progressively persists waiting rounds', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "hopper-aq-progress-"));
     tempDirs.push(dir);
     using store = createRunStore({ dbPath: path.join(dir, "runs.db") });
@@ -1280,7 +1377,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
     const spinnerCalls: string[] = [];
     const lines: string[] = [];
 
-    const spinnerFactory = (initial?: string): IssueSpinner => {
+    const spinnerFactory = (initial?: string): RunProgressSpinner => {
       spinnerCalls.push(`create:${initial ?? ""}`);
 
       return {
@@ -1298,121 +1395,101 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
       };
     };
 
-    const renderer = createIssueProgressRenderer({
-      stdout: (line) => {
-        lines.push(line);
-      },
-      isTTY: true,
-      spinner: spinnerFactory,
-    });
+    const clockTimes = [
+      // beginRun
+      "2026-12-27T00:00:00.000Z",
+      // startPromptStep
+      "2026-12-27T00:00:00.000Z",
+      // askAgentQuestion
+      "2026-12-27T00:00:01.000Z",
+      // resolveAgentQuestion (45s wait)
+      "2026-12-27T00:00:46.000Z",
+      // finishPromptStep (53s total)
+      "2026-12-27T00:00:53.000Z",
+    ];
 
-    const recorder = createRunRecorder({
-      store,
+    let clockIdx = 0;
+
+    const now = (): Date => {
+      const iso =
+        clockTimes[Math.min(clockIdx, clockTimes.length - 1)] ??
+        "2026-12-27T00:00:53.000Z";
+
+      clockIdx += 1;
+
+      return new Date(iso);
+    };
+
+    using session = createRunLifecycleSession({
+      runStore: store,
       repo: "acme/hopper",
       projectRoot: dir,
       pipelineName: "work",
       conversation: "isolated",
       trigger: "issue",
+      stdout: (line) => {
+        lines.push(line);
+      },
+      stderr: () => {},
+      stdoutIsTTY: true,
+      spinnerFactory,
+      now,
+    });
+
+    using lifecycle = session.beginRun({
       issueContext: makeIssueContext(42),
     });
 
-    const emit = (event: PipelineEvent): void => {
-      recorder.onEvent(event);
-      renderer.onEvent(event);
-    };
-
-    emit({
-      type: "step-started",
-      at: "2026-12-27T00:00:00.000Z",
-      sequence: 1,
+    lifecycle.startPromptStep({
       stepName: "implement",
       visit: 2,
-      stepType: "prompt",
       model: "claude-sonnet-4",
       permissions: "auto",
       promptSource: { source: "inline" },
     });
 
-    emit({
-      type: "agent-question-asked",
-      at: "2026-12-27T00:00:01.000Z",
-      sequence: 1,
-      stepName: "implement",
-      visit: 2,
-      target: { kind: "prompt-step" },
+    lifecycle.askAgentQuestion({
+      round: 2,
       attended: true,
-      round: {
-        round: 2,
-        askedAt: "2026-12-27T00:00:01.000Z",
-        precedingContext: {
-          text: "Checking schema...",
-          truncated: false,
-          omittedChars: 0,
+      precedingContext: "Checking schema...",
+      questions: [
+        {
+          prompt: "Keep v1?",
+          selectionMode: "single",
+          options: ["Yes", "No"],
+          allowOther: false,
+          answer: { status: "unanswered" },
         },
-        outcome: "waiting",
-        questions: [
-          {
-            prompt: "Keep v1?",
-            selectionMode: "single",
-            options: ["Yes", "No"],
-            allowOther: false,
-            answer: { status: "unanswered" },
-          },
-        ],
-      },
+      ],
     });
 
     // Progressive "waiting" persistence visible immediately in RunStore
-    const midRun = store.getRun(recorder.runId ?? "");
+    const midRun = store.getRun(lifecycle.runId ?? "");
     expect(
       midRun?.steps[0]?.detail.stepType === "prompt"
         ? midRun.steps[0].detail.agentQuestions[0]?.outcome
         : null
     ).toBe("waiting");
 
-    emit({
-      type: "agent-question-resolved",
-      at: "2026-12-27T00:00:46.000Z",
-      sequence: 1,
-      stepName: "implement",
-      visit: 2,
-      target: { kind: "prompt-step" },
-      round: {
-        round: 2,
-        askedAt: "2026-12-27T00:00:01.000Z",
-        resolvedAt: "2026-12-27T00:00:46.000Z",
-        waitMs: 45_000,
-        precedingContext: {
-          text: "Checking schema...",
-          truncated: false,
-          omittedChars: 0,
-        },
-        outcome: "answered",
-        questions: [
-          {
-            prompt: "Keep v1?",
-            selectionMode: "single",
-            options: ["Yes", "No"],
-            allowOther: false,
-            answer: {
-              status: "answered",
-              selectedOptions: ["Yes"],
-              otherText: null,
-            },
+    lifecycle.resolveAgentQuestion({
+      outcome: "answered",
+      questions: [
+        {
+          prompt: "Keep v1?",
+          selectionMode: "single",
+          options: ["Yes", "No"],
+          allowOther: false,
+          answer: {
+            status: "answered",
+            selectedOptions: ["Yes"],
+            otherText: null,
           },
-        ],
-      },
+        },
+      ],
     });
 
-    emit({
-      type: "step-finished",
-      at: "2026-12-27T00:00:53.000Z",
-      sequence: 1,
-      stepName: "implement",
-      visit: 2,
-      stepType: "prompt",
+    lifecycle.finishPromptStep({
       status: "succeeded",
-      durationMs: 53_000,
       humanWaitMs: 45_000,
       activeExecutionMs: 8000,
       includedPreamble: true,
@@ -1436,12 +1513,12 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
       "✓ implement (visit #2) (prompt · claude-sonnet-4, 53.0s, 45.0s wait)"
     );
 
-    const saved = store.getRun(recorder.runId ?? "");
+    const saved = store.getRun(lifecycle.runId ?? "");
     expect(saved?.humanWaitMs).toBe(45_000);
   });
 
   it("advances attended retry loops and jump revisits with fresh round = 1 and timeoutSeconds, and omits <agent-questions> for 0-question steps, mode none, and isolated prompt Outcome Handlers", async () => {
-    const events: PipelineEvent[] = [];
+    const { observer, calls } = createLifecycleSpy();
 
     const harness = createFakeAgyHarness({
       acpTurns: [
@@ -1607,9 +1684,7 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
             stderr: gateCalls === 1 ? "gate failed once" : "",
           });
         },
-        onEvent: (event) => {
-          events.push(event);
-        },
+        lifecycle: observer,
       });
 
       expect(result.ok).toBe(true);
@@ -1618,16 +1693,16 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
       // Visit 1 (fail -> jump) + visit 2 (pass) = 2 gate runs.
       expect(gateCalls).toBe(2);
 
-      // Every asked event in a fresh turn/attempt/visit started at round = 1
-      const askedEvents = events.filter(
-        (event) => event.type === "agent-question-asked"
+      // Every askAgentQuestion call in a fresh turn/attempt/visit started at round = 1
+      const askedCalls = calls.filter(
+        (call) => call.method === "askAgentQuestion"
       );
 
-      expect(askedEvents.length).toBe(2);
+      expect(askedCalls.length).toBe(2);
 
-      for (const asked of askedEvents) {
-        if (asked.type === "agent-question-asked") {
-          expect(asked.round.round).toBe(1);
+      for (const asked of askedCalls) {
+        if (asked.method === "askAgentQuestion") {
+          expect(asked.input.round).toBe(1);
         }
       }
 
@@ -1663,13 +1738,19 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
       ],
     });
 
-    const recorder = createRunRecorder({
-      store,
+    using session = createRunLifecycleSession({
+      runStore: store,
       repo: "acme/hopper",
       projectRoot: dir,
       pipelineName: "shared-work",
       conversation: "shared",
       trigger: "issue",
+      stdout: () => {},
+      stderr: () => {},
+      stdoutIsTTY: false,
+    });
+
+    using lifecycle = session.beginRun({
       issueContext: makeIssueContext(42),
     });
 
@@ -1697,13 +1778,13 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
         promptSnapshot: new Map(),
         issueContext: makeIssueContext(42),
         env: harness.env(),
-        onEvent: recorder.onEvent,
+        lifecycle,
       });
 
-      recorder.complete(result);
+      lifecycle.complete(result);
       expect(result.ok).toBe(false);
 
-      const saved = store.getRun(recorder.runId ?? "");
+      const saved = store.getRun(lifecycle.runId ?? "");
       expect(saved?.status).toBe("failed");
       expect(saved?.sharedConversationId).toBe("conv-early-fail");
       expect(

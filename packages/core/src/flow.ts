@@ -49,10 +49,6 @@ import type {
   PromptFilesystemAdapter,
   RunAgyPreflightOptions,
 } from "./hopper-config-preflight.ts";
-import type {
-  IssueProgressMode,
-  IssueSpinnerFactory,
-} from "./issue-progress.ts";
 import type { PauseableTimerClock } from "./pauseable-timer.ts";
 import type { AgyAcpTurnRunner } from "./pipeline-runner.ts";
 import {
@@ -69,6 +65,10 @@ import type {
   ProjectPreflightSuccess,
   RunExecutionSession,
 } from "./run-orchestration.ts";
+import type {
+  RunProgressMode,
+  RunProgressSpinnerFactory,
+} from "./run-progress-view.ts";
 import { generateFlowId } from "./run-store.ts";
 import type { CreateRunStoreOptions, RunStore } from "./run-store.ts";
 import {
@@ -111,7 +111,7 @@ export interface FlowRunOptions {
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   prompt?: FlowPrompt;
-  spinner?: IssueSpinnerFactory | PromptSpinnerFactory;
+  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory;
   now?: () => Date;
   signal?: AbortSignal;
   signalTarget?: SignalEventTarget;
@@ -189,7 +189,7 @@ interface FlowLoopContext {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   stdoutIsTTY: boolean;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   combinedSignal: AbortSignal;
   signalController: TwoStageSignalController;
 }
@@ -271,7 +271,7 @@ const discoverInitialFlowQueue = async (params: {
   env: NodeJS.ProcessEnv;
   stderr: (line: string) => void;
   stdoutIsTTY: boolean;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   combinedSignal: AbortSignal;
   signalController: TwoStageSignalController;
 }): Promise<InitialDiscoveryResult> => {
@@ -413,7 +413,7 @@ const buildFlowProgressMode = (
   executedCount: number,
   remainingEligibleInQueue: number,
   limit: number | null
-): IssueProgressMode => {
+): RunProgressMode => {
   const index = executedCount + 1;
 
   if (limit === null) {
@@ -789,7 +789,7 @@ const executeAuthenticatedFlow = async (params: {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   stdoutIsTTY: boolean;
-  spinnerFactory?: IssueSpinnerFactory;
+  spinnerFactory?: RunProgressSpinnerFactory;
   combinedSignal: AbortSignal;
   signalController: TwoStageSignalController;
 }): Promise<FlowCommandResult> => {
