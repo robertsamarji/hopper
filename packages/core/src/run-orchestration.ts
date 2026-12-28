@@ -516,28 +516,43 @@ export const createRunExecutionSession = async (
     using lifecycle = lifecycleSession.beginRun({
       issueContext: input.issueContext,
       progressMode: input.progressMode,
+      signal: signals.signal,
     });
 
-    const pipelineResult = await runPipeline({
-      pipeline: options.selectedPipeline,
-      issueNumber: input.issueContext.issue.number,
-      repo: options.originRepo,
-      auth: options.auth,
-      projectRoot: options.projectRoot,
-      promptSnapshot: options.promptSnapshot,
-      issueContext: input.issueContext,
-      redactor,
-      signal: signals.signal,
-      forceKillSignal: signals.forceKillSignal,
-      env: host.env,
-      agyTransport: host.agy.transport,
-      agentQuestionPolicy: options.agentQuestionPolicy,
-      runCommandProcess: host.shell.runCommandProcess,
-      onNonAskQuestionDeclined: (warning) => {
-        host.tty.stderr(warning);
-      },
-      lifecycle,
-    });
+    let pipelineResult: RunPipelineResult;
+
+    try {
+      pipelineResult = await runPipeline({
+        pipeline: options.selectedPipeline,
+        issueNumber: input.issueContext.issue.number,
+        repo: options.originRepo,
+        auth: options.auth,
+        projectRoot: options.projectRoot,
+        promptSnapshot: options.promptSnapshot,
+        issueContext: input.issueContext,
+        redactor,
+        signal: signals.signal,
+        forceKillSignal: signals.forceKillSignal,
+        env: host.env,
+        agyTransport: host.agy.transport,
+        agentQuestionPolicy: options.agentQuestionPolicy,
+        runCommandProcess: host.shell.runCommandProcess,
+        onNonAskQuestionDeclined: (warning) => {
+          host.tty.stderr(warning);
+        },
+        lifecycle,
+      });
+    } catch (error) {
+      try {
+        lifecycle.failUnexpected(
+          error instanceof Error ? error : new Error(String(error))
+        );
+      } catch {
+        // Swallow secondary cleanup errors so the original pipeline error is always rethrown.
+      }
+
+      throw error;
+    }
 
     const completion = lifecycle.complete(pipelineResult);
 

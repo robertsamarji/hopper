@@ -876,6 +876,7 @@ describe("RunLifecycle — progressive persistence, timing parity, context cappi
       ]);
 
       // Defensive Symbol.dispose stops an active spinner if run exits unexpectedly
+      // and finalizes the unfinished command step and Run in the Run Store.
       calls.length = 0;
       run.startCommandStep({ stepName: "lint", visit: 1, maxRetries: 0 });
       run[Symbol.dispose]();
@@ -885,6 +886,15 @@ describe("RunLifecycle — progressive persistence, timing parity, context cappi
         { op: "start", text: "lint (command)..." },
         { op: "stop", text: undefined },
       ]);
+
+      const disposedRun = store.getRun(requireRunId(run.runId));
+      expect(disposedRun?.status).toBe("failed");
+      expect(disposedRun?.failure).toEqual({
+        kind: "unexpected-error",
+        stepName: "lint",
+        message: "Run ended unexpectedly before completion.",
+      });
+      expect(disposedRun?.steps.at(-1)?.status).toBe("failed");
 
       // Outcome handler completion clears saved spinner text and interrupted question does not resume
       calls.length = 0;
@@ -1227,5 +1237,653 @@ describe("RunLifecycle — fail-fast transition invariants and no-op observer", 
         summarization: null,
       });
     }).not.toThrow();
+  });
+});
+
+describe("RunLifecycle — unexpected exit and Symbol.dispose finalization", () => {
+  it("finalizes an unfinished Run via failUnexpected with redacted message or interrupted status, skips footer, and is idempotent", () => {
+    const { env } = createTempStateEnv();
+    const store = createRunStore({ env });
+    const clock = createFakeClock("2026-06-01T15:00:00.000Z");
+    const stdout: string[] = [];
+    const redactor = createSecretRedactor({ literals: ["top-secret-token"] });
+
+    try {
+      const session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: (line) => {
+          stdout.push(line);
+        },
+        stderr: () => {},
+        stdoutIsTTY: false,
+        redactor,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const run = session.beginRun({
+        issueContext: makeIssueContext(30),
+      });
+
+      clock.advance(400);
+      run.failUnexpected(new Error("boom with top-secret-token"));
+      // Idempotent across repeated failUnexpected and Symbol.dispose
+      clock.advance(500);
+      run.failUnexpected(new Error("second error should be ignored"));
+      run[Symbol.dispose]();
+      run[Symbol.dispose]();
+
+      const persisted = store.getRun(requireRunId(run.runId));
+      expect(persisted?.status).toBe("failed");
+      expect(persisted?.durationMs).toBe(400);
+      expect(persisted?.finishedAt).toBe("2026-06-01T15:00:00.400Z");
+      expect(persisted?.failure).toEqual({
+        kind: "unexpected-error",
+        stepName: null,
+        message: "boom with [REDACTED]",
+      });
+      // No completion footer printed
+      expect(stdout.some((line) => line.startsWith("Duration: "))).toBe(false);
+      expect(stdout.some((line) => line.includes("Failed"))).toBe(false);
+
+      // When signal is already aborted, failUnexpected marks the Run as interrupted
+      const controller = new AbortController();
+      controller.abort("SIGINT");
+
+      const abortedRun = session.beginRun({
+        issueContext: makeIssueContext(31),
+        signal: controller.signal,
+      });
+
+      clock.advance(250);
+      abortedRun.failUnexpected(new Error("aborted crash"));
+      abortedRun[Symbol.dispose]();
+
+      const persistedAborted = store.getRun(requireRunId(abortedRun.runId));
+      expect(persistedAborted?.status).toBe("interrupted");
+      expect(persistedAborted?.durationMs).toBe(250);
+      expect(persistedAborted?.failure).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("finalizes an in-flight prompt Step with a waiting Agent Question round on Symbol.dispose", () => {
+    const { env } = createTempStateEnv();
+    const store = createRunStore({ env });
+    const clock = createFakeClock("2026-06-01T15:10:00.000Z");
+
+    try {
+      const session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const run = session.beginRun({
+        issueContext: makeIssueContext(32),
+      });
+
+      clock.advance(100);
+      run.startPromptStep({
+        stepName: "plan",
+        visit: 1,
+        model: "claude-sonnet-4",
+        permissions: "plan",
+        promptSource: { source: "inline" },
+      });
+
+      clock.advance(300);
+      run.askAgentQuestion({
+        round: 1,
+        attended: true,
+        precedingContext: "Need confirmation",
+        questions: [
+          {
+            prompt: "Deploy to prod?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      });
+
+      clock.advance(700);
+      run[Symbol.dispose]();
+
+      const persisted = store.getRun(requireRunId(run.runId));
+      expect(persisted?.status).toBe("failed");
+      expect(persisted?.durationMs).toBe(1100);
+      expect(persisted?.humanWaitMs).toBe(700);
+      expect(persisted?.failure).toEqual({
+        kind: "unexpected-error",
+        stepName: "plan",
+        message: "Run ended unexpectedly before completion.",
+      });
+
+      expect(persisted?.steps).toHaveLength(1);
+      const [step] = persisted?.steps ?? [];
+      expect(step?.status).toBe("failed");
+      expect(step?.finishedAt).toBe("2026-06-01T15:10:01.100Z");
+      expect(step?.durationMs).toBe(1000);
+      expect(step?.detail.stepType).toBe("prompt");
+
+      if (step?.detail.stepType === "prompt") {
+        expect(step.detail.humanWaitMs).toBe(700);
+        expect(step.detail.activeExecutionMs).toBe(300);
+        expect(step.detail.agentQuestions).toEqual([
+          {
+            round: 1,
+            askedAt: "2026-06-01T15:10:00.400Z",
+            resolvedAt: "2026-06-01T15:10:01.100Z",
+            precedingContext: {
+              text: "Need confirmation",
+              truncated: false,
+              omittedChars: 0,
+            },
+            outcome: "interrupted",
+            waitMs: 700,
+            questions: [
+              {
+                prompt: "Deploy to prod?",
+                selectionMode: "single",
+                options: ["Yes", "No"],
+                allowOther: false,
+                answer: { status: "unanswered" },
+              },
+            ],
+          },
+        ]);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("finalizes an in-flight prompt Step with running summarization on Symbol.dispose (failed and interrupted)", () => {
+    const { env } = createTempStateEnv();
+    const store = createRunStore({ env });
+    const clock = createFakeClock("2026-06-01T15:20:00.000Z");
+
+    try {
+      const session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      // 1. Non-aborted -> failed summarization with valid RunPromptFailure
+      const failedRun = session.beginRun({
+        issueContext: makeIssueContext(33),
+      });
+
+      failedRun.startPromptStep({
+        stepName: "implement",
+        visit: 1,
+        model: "claude-sonnet-4",
+        permissions: "dangerously-skip",
+        promptSource: { source: "inline" },
+      });
+
+      clock.advance(500);
+      failedRun.startPromptSummarization({
+        model: "gemini-2.5-flash",
+        mainTurn: {
+          conversationId: "conv_sum_1",
+          response: "Implemented feature",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 500,
+        },
+      });
+
+      clock.advance(400);
+      failedRun[Symbol.dispose]();
+
+      const persistedFailed = store.getRun(requireRunId(failedRun.runId));
+      expect(persistedFailed?.status).toBe("failed");
+      const [failedStep] = persistedFailed?.steps ?? [];
+      expect(failedStep?.status).toBe("failed");
+      expect(failedStep?.durationMs).toBe(900);
+      expect(failedStep?.detail.stepType).toBe("prompt");
+
+      if (failedStep?.detail.stepType === "prompt") {
+        expect(failedStep.detail.activeExecutionMs).toBe(900);
+        expect(failedStep.detail.summarization).toEqual({
+          status: "failed",
+          model: "gemini-2.5-flash",
+          startedAt: "2026-06-01T15:20:00.500Z",
+          finishedAt: "2026-06-01T15:20:00.900Z",
+          failure: {
+            kind: "agy-error",
+            message: "Run ended unexpectedly before completion.",
+            exitCode: null,
+            status: null,
+            finishedReason: null,
+            agyError: null,
+            deniedActions: [],
+            stdout: { text: "", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+          },
+        });
+      }
+
+      // 2. Aborted -> interrupted summarization with valid RunPromptFailure
+      const controller = new AbortController();
+
+      const interruptedRun = session.beginRun({
+        issueContext: makeIssueContext(34),
+        signal: controller.signal,
+      });
+
+      interruptedRun.startPromptStep({
+        stepName: "review",
+        visit: 1,
+        model: "claude-sonnet-4",
+        permissions: "plan",
+        promptSource: { source: "inline" },
+      });
+
+      clock.advance(200);
+      interruptedRun.startPromptSummarization({
+        model: "gemini-2.5-flash",
+        mainTurn: {
+          conversationId: "conv_sum_2",
+          response: "Reviewed",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 200,
+        },
+      });
+
+      clock.advance(300);
+      controller.abort("SIGTERM");
+      interruptedRun[Symbol.dispose]();
+
+      const persistedInterrupted = store.getRun(
+        requireRunId(interruptedRun.runId)
+      );
+
+      expect(persistedInterrupted?.status).toBe("interrupted");
+      const [interruptedStep] = persistedInterrupted?.steps ?? [];
+      expect(interruptedStep?.status).toBe("interrupted");
+      expect(interruptedStep?.detail.stepType).toBe("prompt");
+
+      if (interruptedStep?.detail.stepType === "prompt") {
+        expect(interruptedStep.detail.activeExecutionMs).toBe(500);
+        expect(interruptedStep.detail.summarization?.status).toBe(
+          "interrupted"
+        );
+
+        if (interruptedStep.detail.summarization?.status === "interrupted") {
+          expect(interruptedStep.detail.summarization.failure.kind).toBe(
+            "interrupted"
+          );
+          expect(interruptedStep.detail.summarization.finishedAt).toBe(
+            "2026-06-01T15:20:01.400Z"
+          );
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("finalizes an in-flight command Step with a running attempt on failUnexpected", () => {
+    const { env } = createTempStateEnv();
+    const store = createRunStore({ env });
+    const clock = createFakeClock("2026-06-01T15:30:00.000Z");
+
+    try {
+      const session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const attemptRun = session.beginRun({
+        issueContext: makeIssueContext(35),
+      });
+
+      attemptRun.startCommandStep({
+        stepName: "test",
+        visit: 1,
+        maxRetries: 1,
+      });
+
+      clock.advance(100);
+      attemptRun.startCommandAttempt({
+        attempt: 1,
+        maxAttempts: 2,
+        command: "bun test",
+      });
+
+      clock.advance(400);
+      attemptRun.failUnexpected(new Error("shell runner crashed"));
+
+      const persistedAttempt = store.getRun(requireRunId(attemptRun.runId));
+      expect(persistedAttempt?.status).toBe("failed");
+      expect(persistedAttempt?.failure).toEqual({
+        kind: "unexpected-error",
+        stepName: "test",
+        message: "shell runner crashed",
+      });
+
+      const [attemptStep] = persistedAttempt?.steps ?? [];
+      expect(attemptStep?.status).toBe("failed");
+      expect(attemptStep?.durationMs).toBe(500);
+      expect(attemptStep?.detail.stepType).toBe("command");
+
+      if (attemptStep?.detail.stepType === "command") {
+        expect(attemptStep.detail.attempts).toHaveLength(1);
+        const [attempt] = attemptStep.detail.attempts;
+        expect(attempt?.durationMs).toBe(400);
+        expect(attempt?.finishedAt).toBe("2026-06-01T15:30:00.500Z");
+        expect(attempt?.outcome).toEqual({
+          status: "error",
+          errorMessage: "shell runner crashed",
+          stdout: { text: "", truncated: false, omittedChars: 0 },
+          stderr: { text: "", truncated: false, omittedChars: 0 },
+        });
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("finalizes an in-flight command Step with an active command Outcome Handler on Symbol.dispose when aborted", () => {
+    const { env } = createTempStateEnv();
+    const store = createRunStore({ env });
+    const clock = createFakeClock("2026-06-01T15:30:00.500Z");
+
+    try {
+      const session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const abortController = new AbortController();
+
+      const cmdHandlerRun = session.beginRun({
+        issueContext: makeIssueContext(36),
+        signal: abortController.signal,
+      });
+
+      cmdHandlerRun.startCommandStep({
+        stepName: "lint",
+        visit: 1,
+        maxRetries: 0,
+      });
+      cmdHandlerRun.startCommandAttempt({
+        attempt: 1,
+        maxAttempts: 1,
+        command: "bun run check",
+      });
+      clock.advance(100);
+      cmdHandlerRun.finishCommandAttempt({
+        result: makeCommandFail("bun run check"),
+      });
+      cmdHandlerRun.startOutcomeHandler({
+        handlerAction: "command",
+        branch: "onFail",
+        command: "bun run fix",
+      });
+
+      clock.advance(250);
+      abortController.abort("SIGINT");
+      cmdHandlerRun[Symbol.dispose]();
+
+      const persistedCmdHandler = store.getRun(
+        requireRunId(cmdHandlerRun.runId)
+      );
+
+      expect(persistedCmdHandler?.status).toBe("interrupted");
+      const [cmdHandlerStep] = persistedCmdHandler?.steps ?? [];
+      expect(cmdHandlerStep?.status).toBe("interrupted");
+      expect(cmdHandlerStep?.detail.stepType).toBe("command");
+
+      if (cmdHandlerStep?.detail.stepType === "command") {
+        const handler = cmdHandlerStep.detail.attempts[0]?.outcomeHandler;
+        expect(handler?.handlerAction).toBe("command");
+
+        if (handler?.handlerAction === "command") {
+          expect(handler.durationMs).toBe(250);
+          expect(handler.finishedAt).toBe("2026-06-01T15:30:00.850Z");
+          expect(handler.outcome).toEqual({
+            status: "interrupted",
+            stdout: { text: "", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+          });
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("finalizes an in-flight command Step with an active prompt Outcome Handler and waiting Agent Question on Symbol.dispose", () => {
+    const { env } = createTempStateEnv();
+    const store = createRunStore({ env });
+    const clock = createFakeClock("2026-06-01T15:35:00.000Z");
+
+    try {
+      const session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const promptHandlerRun = session.beginRun({
+        issueContext: makeIssueContext(37),
+      });
+
+      promptHandlerRun.startCommandStep({
+        stepName: "build",
+        visit: 1,
+        maxRetries: 0,
+      });
+      promptHandlerRun.startCommandAttempt({
+        attempt: 1,
+        maxAttempts: 1,
+        command: "bun run build",
+      });
+      clock.advance(100);
+      promptHandlerRun.finishCommandAttempt({
+        result: makeCommandFail("bun run build"),
+      });
+      promptHandlerRun.startOutcomeHandler({
+        handlerAction: "prompt",
+        branch: "onFail",
+        model: "claude-sonnet-4",
+        permissions: "dangerously-skip",
+        promptSource: { source: "inline" },
+      });
+      clock.advance(200);
+      promptHandlerRun.askAgentQuestion({
+        round: 1,
+        attended: true,
+        precedingContext: null,
+        questions: [
+          {
+            prompt: "Retry build?",
+            selectionMode: "single",
+            options: ["Yes", "No"],
+            allowOther: false,
+            answer: { status: "unanswered" },
+          },
+        ],
+      });
+
+      clock.advance(600);
+      promptHandlerRun[Symbol.dispose]();
+
+      const persistedPromptHandler = store.getRun(
+        requireRunId(promptHandlerRun.runId)
+      );
+
+      expect(persistedPromptHandler?.status).toBe("failed");
+      expect(persistedPromptHandler?.humanWaitMs).toBe(600);
+      expect(persistedPromptHandler?.failure).toEqual({
+        kind: "unexpected-error",
+        stepName: "build",
+        message: "Run ended unexpectedly before completion.",
+      });
+
+      const [promptHandlerStep] = persistedPromptHandler?.steps ?? [];
+      expect(promptHandlerStep?.status).toBe("failed");
+      expect(promptHandlerStep?.durationMs).toBe(900);
+      expect(promptHandlerStep?.detail.stepType).toBe("command");
+
+      if (promptHandlerStep?.detail.stepType === "command") {
+        const handler = promptHandlerStep.detail.attempts[0]?.outcomeHandler;
+        expect(handler?.handlerAction).toBe("prompt");
+
+        if (handler?.handlerAction === "prompt") {
+          expect(handler.status).toBe("failed");
+          expect(handler.durationMs).toBe(800);
+          expect(handler.humanWaitMs).toBe(600);
+          expect(handler.activeExecutionMs).toBe(200);
+          expect(handler.agentQuestions).toHaveLength(1);
+          expect(handler.agentQuestions[0]?.outcome).toBe("interrupted");
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("swallows secondary errors during Symbol.dispose to prevent SuppressedError while preserving RunStoreError degradation", () => {
+    const { env } = createTempStateEnv();
+    const backingStore = createRunStore({ env });
+    const stderr: string[] = [];
+
+    try {
+      // 1. Non-RunStoreError thrown in completeRun during using unwinding must not produce SuppressedError
+      const throwingStore: RunStore = {
+        ...backingStore,
+        completeRun: () => {
+          throw new Error("secondary cleanup boom");
+        },
+      };
+
+      const session1 = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        runStore: throwingStore,
+      });
+
+      const originalError = new Error("original pipeline crash");
+      let caught: Error | null = null;
+
+      try {
+        using run = session1.beginRun({
+          issueContext: makeIssueContext(38),
+        });
+
+        run.startPromptStep({
+          stepName: "plan",
+          visit: 1,
+          model: "claude-sonnet-4",
+          permissions: "plan",
+          promptSource: { source: "inline" },
+        });
+
+        throw originalError;
+      } catch (error) {
+        caught = error instanceof Error ? error : new Error(String(error));
+      }
+
+      expect(caught).toBe(originalError);
+      expect(caught instanceof SuppressedError).toBe(false);
+
+      // 2. RunStoreError during Symbol.dispose latches degradation and warns once on stderr without throwing
+      const degradedStore: RunStore = {
+        ...backingStore,
+        completeRun: () => {
+          throw new RunStoreError(
+            backingStore.dbPath,
+            "io-error",
+            "Disk full during dispose"
+          );
+        },
+      };
+
+      const session2 = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: (line) => {
+          stderr.push(line);
+        },
+        stdoutIsTTY: false,
+        runStore: degradedStore,
+      });
+
+      expect(() => {
+        using run = session2.beginRun({
+          issueContext: makeIssueContext(39),
+        });
+
+        void run.runId;
+      }).not.toThrow();
+
+      expect(session2.isDegraded()).toBe(true);
+      expect(stderr).toHaveLength(1);
+      expect(stderr[0]).toContain(
+        "Run Store persistence disabled for this Run (io-error):"
+      );
+    } finally {
+      backingStore.close();
+    }
   });
 });
