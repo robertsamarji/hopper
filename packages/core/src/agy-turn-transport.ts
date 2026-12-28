@@ -1222,6 +1222,7 @@ const createAcpTwoStageTeardown = (
 ) => {
   let termTimer: ReturnType<typeof setTimeout> | null = null;
   let killTimer: ReturnType<typeof setTimeout> | null = null;
+  let forceKilled = false;
 
   const clear = (): void => {
     if (termTimer !== null) {
@@ -1236,14 +1237,14 @@ const createAcpTwoStageTeardown = (
   };
 
   const schedule = (): void => {
-    if (isClosed() || termTimer !== null || killTimer !== null) {
+    if (forceKilled || isClosed() || termTimer !== null || killTimer !== null) {
       return;
     }
 
     termTimer = setTimeout(() => {
       termTimer = null;
 
-      if (isClosed()) {
+      if (forceKilled || isClosed()) {
         return;
       }
 
@@ -1251,7 +1252,7 @@ const createAcpTwoStageTeardown = (
       killTimer = setTimeout(() => {
         killTimer = null;
 
-        if (!isClosed()) {
+        if (!forceKilled && !isClosed()) {
           proc.killGroup("SIGKILL");
         }
       }, gracePeriodMs);
@@ -1259,6 +1260,11 @@ const createAcpTwoStageTeardown = (
   };
 
   const forceKill = (): void => {
+    if (forceKilled) {
+      return;
+    }
+
+    forceKilled = true;
     clear();
 
     if (!isClosed()) {
@@ -1946,23 +1952,6 @@ const runAcpPromptTurn = async (
     },
   });
 
-  options.signal?.addEventListener(
-    "abort",
-    () => {
-      state.cancelledBySignal = true;
-      cancelOrCloseTurn();
-    },
-    { once: true, signal: listenerController.signal }
-  );
-  options.forceKillSignal?.addEventListener(
-    "abort",
-    () => {
-      state.cancelledBySignal = true;
-      teardown.forceKill();
-    },
-    { once: true, signal: listenerController.signal }
-  );
-
   const handleIncomingLine = createAcpLineDispatcher({
     state,
     redactor,
@@ -2083,27 +2072,74 @@ const runAcpPromptTurn = async (
     recordPrematurePromptEndIfQuestionActive(state);
   };
 
-  try {
-    await runTurnPhases();
-  } catch (error) {
-    if (state.spawnErrorMessage === null) {
-      state.protocolErrorMessage =
-        error instanceof Error ? error.message : String(error);
+  const triggerForceKill = (): void => {
+    state.cancelledBySignal = true;
+    teardown.forceKill();
+  };
+
+  const attachTurnSignalListeners = (): void => {
+    options.signal?.addEventListener(
+      "abort",
+      () => {
+        state.cancelledBySignal = true;
+        cancelOrCloseTurn();
+      },
+      { once: true, signal: listenerController.signal }
+    );
+    options.forceKillSignal?.addEventListener("abort", triggerForceKill, {
+      once: true,
+      signal: listenerController.signal,
+    });
+
+    if (options.forceKillSignal?.aborted === true) {
+      triggerForceKill();
+    } else if (options.signal?.aborted === true) {
+      state.cancelledBySignal = true;
+      teardown.schedule();
     }
+  };
+
+  const beginPostRpcShutdown = (): void => {
+    if (state.closed) {
+      return;
+    }
+
+    closeProcessStdin();
+
+    if (options.forceKillSignal?.aborted === true) {
+      triggerForceKill();
+    } else {
+      teardown.schedule();
+    }
+  };
+
+  let exitOutcome: { code: number | null; signal: NodeJS.Signals | null };
+  let timing: { activeMs: number; pausedMs: number };
+
+  try {
+    attachTurnSignalListeners();
+
+    if (!state.cancelledBySignal) {
+      try {
+        await runTurnPhases();
+      } catch (error) {
+        if (state.spawnErrorMessage === null) {
+          state.protocolErrorMessage =
+            error instanceof Error ? error.message : String(error);
+        }
+      } finally {
+        turnAbortController.abort();
+      }
+    }
+
+    timing = timer.stop();
+    beginPostRpcShutdown();
+    exitOutcome = await exitPromise;
   } finally {
     listenerController.abort();
     turnAbortController.abort();
+    teardown.clear();
   }
-
-  const timing = timer.stop();
-
-  if (!state.closed) {
-    closeProcessStdin();
-    teardown.schedule();
-  }
-
-  const exitOutcome = await exitPromise;
-  teardown.clear();
 
   if (proc.isGroupAlive()) {
     proc.killGroup("SIGKILL");

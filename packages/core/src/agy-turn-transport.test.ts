@@ -971,6 +971,127 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
     }
   });
 
+  it("force-kills a hung post-cancel agy acp process group (including grandchildren) immediately on second Ctrl+C", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-force-shutdown-1",
+          hangOnPrompt: true,
+          hangOnExit: true,
+          spawnGrandchild: true,
+        },
+      ],
+    });
+
+    const controller = new AbortController();
+    const forceController = new AbortController();
+    const transport = createAgyTurnTransport();
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Cancel cleanly then hang on exit.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      signal: controller.signal,
+      forceKillSignal: forceController.signal,
+      cancelGracePeriodMs: 10_000,
+      onSessionEstablished: () => {
+        setTimeout(() => {
+          controller.abort();
+        }, 40);
+      },
+    });
+
+    const PromptCancelledReplySchema = z.object({
+      result: z.object({
+        stopReason: z.literal("cancelled"),
+      }),
+    });
+
+    const isPromptCancelledReply = (
+      entry: ReturnType<typeof harness.readTranscript>[number]
+    ): boolean =>
+      entry.kind === "wire" &&
+      entry.direction === "out" &&
+      PromptCancelledReplySchema.safeParse(entry.message).success;
+
+    const waitForPromptCancelledReply = async (
+      timeoutMs: number
+    ): Promise<boolean> => {
+      if (harness.readTranscript().some(isPromptCancelledReply)) {
+        return true;
+      }
+
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const deadline = Date.now() + timeoutMs;
+
+      const interval = setInterval(() => {
+        if (harness.readTranscript().some(isPromptCancelledReply)) {
+          clearInterval(interval);
+          resolve(true);
+        } else if (Date.now() >= deadline) {
+          clearInterval(interval);
+          resolve(false);
+        }
+      }, 15);
+
+      return await promise;
+    };
+
+    expect(await waitForPromptCancelledReply(5000)).toBe(true);
+
+    // Give the transport a brief tick to enter post-RPC shutdown wait after reading the cancel reply.
+    await Bun.sleep(25);
+
+    const forceStartedAt = Date.now();
+    forceController.abort();
+
+    const result = await turnPromise;
+    const elapsedMs = Date.now() - forceStartedAt;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+    }
+
+    expect(elapsedMs).toBeLessThan(3000);
+
+    const transcript = harness.readTranscript();
+
+    const invocation = transcript.find(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    expect(invocation).toBeDefined();
+
+    if (invocation?.kind === "invocation" && invocation.mode === "acp") {
+      expect(invocation.grandchildPid).not.toBeNull();
+
+      await Bun.sleep(30);
+
+      for (const pid of [invocation.pid, invocation.grandchildPid]) {
+        if (pid === null) {
+          continue;
+        }
+
+        let alive = false;
+
+        try {
+          process.kill(pid, 0);
+          alive = true;
+        } catch {
+          alive = false;
+        }
+
+        expect(alive).toBe(false);
+      }
+    }
+  });
+
   it("classifies direct-signal quirk as interrupted even when agy replies end_turn", async () => {
     const harness = useHarness({
       acpTurns: [
@@ -2837,6 +2958,369 @@ describe("createAgyTurnTransport.promptTurn (private factory seams: fake clock &
       expect(result.kind).toBe("timeout");
       expect(result.activeExecutionMs).toBe(10_000);
       expect(result.humanWaitMs).toBe(300_000);
+    }
+  });
+
+  it("sends a single SIGKILL immediately when forceKillSignal aborts during shutdown wait after session/cancel reply", async () => {
+    const mockProc = createMockAcpProcess();
+    const stdinEnded = Promise.withResolvers<undefined>();
+    let promptRequestId: WireMessage[string] = null;
+
+    mockProc.handle.stdin.on("finish", () => {
+      stdinEnded.resolve(undefined);
+    });
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (!latest) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        mockProc.emitMessage({ id: latestId, result: { protocolVersion: 1 } });
+      } else if (latest.method === "session/new") {
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-shutdown-cancel" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        promptRequestId = latestId;
+      } else if (latest.method === "session/cancel") {
+        // Reply to session/prompt normally, then hang without closing the process.
+        mockProc.emitMessage({
+          id: promptRequestId,
+          result: { stopReason: "cancelled" },
+        });
+      }
+    });
+
+    const controller = new AbortController();
+    const forceController = new AbortController();
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+    });
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Cancel then hang on exit.",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: controller.signal,
+      forceKillSignal: forceController.signal,
+      cancelGracePeriodMs: 10_000,
+    });
+
+    // Wait for session/prompt to be sent.
+    await Bun.sleep(10);
+    // 1st Ctrl+C: triggers session/cancel; mock replies cancelled and hangs on exit.
+    controller.abort();
+    // Wait until transport enters post-RPC shutdown wait (closes stdin).
+    await stdinEnded.promise;
+
+    expect(mockProc.receivedSignals).toEqual([]);
+
+    // 2nd Ctrl+C during post-RPC shutdown wait must immediately send SIGKILL.
+    forceController.abort();
+
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+
+    mockProc.emitClose(null);
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+    }
+
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+  });
+
+  it("preserves grace timers on first Ctrl+C and sends a single SIGKILL on second Ctrl+C during post-end_turn shutdown wait", async () => {
+    const mockProc = createMockAcpProcess();
+    const stdinEnded = Promise.withResolvers<undefined>();
+
+    mockProc.handle.stdin.on("finish", () => {
+      stdinEnded.resolve(undefined);
+    });
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (!latest) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        mockProc.emitMessage({ id: latestId, result: { protocolVersion: 1 } });
+      } else if (latest.method === "session/new") {
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-shutdown-end-turn" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        // Complete normally with end_turn, then hang without closing the process.
+        mockProc.emitMessage({
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Done." },
+            },
+          },
+        });
+        mockProc.emitMessage({
+          id: latestId,
+          result: { stopReason: "end_turn" },
+        });
+      }
+    });
+
+    const controller = new AbortController();
+    const forceController = new AbortController();
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+    });
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Finish normally then hang on exit.",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: controller.signal,
+      forceKillSignal: forceController.signal,
+      cancelGracePeriodMs: 10_000,
+    });
+
+    // Wait until transport enters post-RPC shutdown wait after end_turn.
+    await stdinEnded.promise;
+
+    // 1st Ctrl+C during post-RPC shutdown must NOT escalate early to SIGTERM.
+    controller.abort();
+    expect(mockProc.receivedSignals).toEqual([]);
+
+    // 2nd Ctrl+C immediately sends SIGKILL.
+    forceController.abort();
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+
+    mockProc.emitClose(null);
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+    }
+
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+  });
+
+  it("latches forceKill when forceKillSignal aborts mid-RPC before close without duplicate SIGKILL or re-armed timers", async () => {
+    const mockProc = createMockAcpProcess();
+    const stdinEnded = Promise.withResolvers<undefined>();
+    const questionEntered = Promise.withResolvers<undefined>();
+    let promptRequestId: WireMessage[string] = null;
+
+    mockProc.handle.stdin.on("finish", () => {
+      stdinEnded.resolve(undefined);
+    });
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (!latest) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        mockProc.emitMessage({ id: latestId, result: { protocolVersion: 1 } });
+      } else if (latest.method === "session/new") {
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-force-mid-rpc" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        promptRequestId = latestId;
+        mockProc.emitMessage({
+          id: "elic-force-1",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Pick one",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Pick one",
+                  oneOf: [{ const: "a", title: "A" }],
+                },
+              },
+            },
+          },
+        });
+      }
+    });
+
+    const forceController = new AbortController();
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+    });
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Force kill during active question.",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      forceKillSignal: forceController.signal,
+      cancelGracePeriodMs: 20,
+      onAgentQuestion: async (request) => {
+        questionEntered.resolve(undefined);
+        await waitForAbortSignal(request.signal);
+
+        return { kind: "cancel" };
+      },
+    });
+
+    await questionEntered.promise;
+
+    // Force-kill mid-RPC before the process closes.
+    forceController.abort();
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+
+    // Prompt RPC finishes after forceKillSignal is already aborted, entering post-RPC shutdown
+    // while Agent Question cancellation cleanup also calls scheduleTeardown().
+    mockProc.emitMessage({
+      id: promptRequestId,
+      result: { stopReason: "cancelled" },
+    });
+
+    await stdinEnded.promise;
+    // Wait past 2x cancelGracePeriodMs to verify no teardown timers were re-armed.
+    await Bun.sleep(60);
+
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+
+    mockProc.emitClose(null);
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("interrupted");
+    }
+
+    expect(mockProc.receivedSignals).toEqual(["SIGKILL"]);
+  });
+
+  it("skips JSON-RPC setup and handles synchronous close when forceKillSignal or signal aborts during spawnAcpProcess", async () => {
+    // 1. forceKillSignal aborts during spawnAcpProcess and killGroup synchronously closes the process.
+    const forceProc = createMockAcpProcess();
+    const origKillGroup = forceProc.handle.killGroup;
+
+    forceProc.handle.killGroup = (sig) => {
+      origKillGroup(sig);
+
+      if (sig === "SIGKILL") {
+        forceProc.emitClose(null);
+      }
+    };
+
+    const forceController = new AbortController();
+
+    const forceTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => {
+        forceController.abort();
+
+        return forceProc.handle;
+      },
+    });
+
+    const forceResult = await forceTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Should skip RPC on force-kill during spawn.",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      forceKillSignal: forceController.signal,
+      cancelGracePeriodMs: 20,
+    });
+
+    expect(forceResult.ok).toBe(false);
+
+    if (!forceResult.ok) {
+      expect(forceResult.kind).toBe("interrupted");
+    }
+
+    expect(forceProc.sentMessages).toEqual([]);
+    expect(forceProc.receivedSignals).toEqual(["SIGKILL"]);
+
+    // 2. signal (1st Ctrl+C) aborts during spawnAcpProcess: skips RPC, closes stdin, schedules teardown.
+    const cancelProc = createMockAcpProcess();
+    const cancelController = new AbortController();
+
+    const cancelTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => {
+        cancelController.abort();
+
+        return cancelProc.handle;
+      },
+    });
+
+    const cancelTurnPromise = cancelTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Should skip RPC on cancel during spawn.",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: cancelController.signal,
+      cancelGracePeriodMs: 20,
+    });
+
+    await Bun.sleep(35);
+    expect(cancelProc.sentMessages).toEqual([]);
+    expect(cancelProc.receivedSignals).toEqual(["SIGTERM"]);
+
+    cancelProc.emitClose(null);
+    const cancelResult = await cancelTurnPromise;
+
+    expect(cancelResult.ok).toBe(false);
+
+    if (!cancelResult.ok) {
+      expect(cancelResult.kind).toBe("interrupted");
     }
   });
 });
