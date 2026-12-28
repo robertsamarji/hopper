@@ -57,11 +57,6 @@ import type {
 } from "./run-context.ts";
 import { createNoopRunLifecycleObserver } from "./run-lifecycle.ts";
 import type { RunLifecycleObserver } from "./run-lifecycle.ts";
-import {
-  assertPositiveIntegerIssueNumber,
-  resolvePromptText,
-  substituteIssueNumberTemplate,
-} from "./template.ts";
 
 export type GitHubIssueContextFetcher = (
   options: FetchGitHubIssueContextOptions
@@ -331,6 +326,45 @@ export type RunPipelineFailure =
     };
 
 export type RunPipelineResult = RunPipelineSuccess | RunPipelineFailure;
+
+const ISSUE_NUMBER_TEMPLATE_TOKEN = "{{issue.number}}";
+
+const assertPositiveIntegerIssueNumber = (issueNumber: number): void => {
+  if (!Number.isInteger(issueNumber) || issueNumber < 1) {
+    throw new RangeError(
+      `Issue number must be a positive integer (>= 1); received ${String(issueNumber)}.`
+    );
+  }
+};
+
+const substituteIssueNumberTemplate = (
+  template: string,
+  issueNumber: number
+): string => {
+  assertPositiveIntegerIssueNumber(issueNumber);
+
+  return template.replaceAll(ISSUE_NUMBER_TEMPLATE_TOKEN, String(issueNumber));
+};
+
+const resolvePromptText = (
+  prompt: PromptSource,
+  promptSnapshot: ReadonlyMap<string, string>,
+  issueNumber: number
+): string => {
+  if (prompt.source === "inline") {
+    return substituteIssueNumberTemplate(prompt.text, issueNumber);
+  }
+
+  const fileContent = promptSnapshot.get(prompt.path);
+
+  if (fileContent === undefined) {
+    throw new Error(
+      `Prompt file ${JSON.stringify(prompt.path)} was not found in the preloaded prompt snapshot.`
+    );
+  }
+
+  return substituteIssueNumberTemplate(fileContent, issueNumber);
+};
 
 interface PipelineExecutionContext {
   options: RunPipelineOptions;

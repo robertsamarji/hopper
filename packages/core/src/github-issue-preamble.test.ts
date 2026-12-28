@@ -764,4 +764,27 @@ describe("fetchGitHubIssueContext", () => {
       expect(betweenCommentsResult.reason).toBe("interrupted");
     }
   });
+
+  it("throws a RangeError for non-positive or non-integer issue numbers", async () => {
+    const errors = await Promise.all(
+      [0, -5, 1.5, Number.NaN].map(async (invalidIssueNumber) => {
+        try {
+          await fetchGitHubIssueContext({
+            repo: TEST_REPO,
+            issueNumber: invalidIssueNumber,
+            auth: TOKEN_AUTH,
+            fetch: fetchMissingIssue,
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return null;
+      })
+    );
+
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(RangeError);
+    }
+  });
 });

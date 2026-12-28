@@ -1,10 +1,10 @@
 import { formatFlowFilterBreakdownLabel } from "./flow-filter.ts";
-import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import type {
   FlowExclusionBreakdownEntry,
   FlowQueueDiff,
   FlowQueueSnapshot,
-} from "./flow-queue.ts";
+  OpenRepositoryIssue,
+} from "./flow-filter.ts";
 import type { FetchGitHubIssueContextErrorReason } from "./github-issue-preamble.ts";
 import { formatDurationMs } from "./run-presentation.ts";
 import type { RunConversationMode } from "./run-store.ts";
