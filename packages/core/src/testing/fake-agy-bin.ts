@@ -90,6 +90,7 @@ const FakeAcpTurnScriptSchema = z.looseObject({
   stopReason: z.string().optional(),
   delayBeforeFinalMs: z.number().optional(),
   hangOnPrompt: z.boolean().optional(),
+  hangOnExit: z.boolean().optional(),
   directSignalQuirk: z.boolean().optional(),
   ignoreCancelAndSignals: z.boolean().optional(),
   spawnGrandchild: z.boolean().optional(),
@@ -774,7 +775,10 @@ const runAcpMode = (): void => {
 
     process.on("SIGINT", handleQuirkSignal);
     process.on("SIGTERM", handleQuirkSignal);
-  } else if (script.ignoreCancelAndSignals === true) {
+  } else if (
+    script.ignoreCancelAndSignals === true ||
+    script.hangOnExit === true
+  ) {
     process.on("SIGINT", () => {
       // Intentionally ignore to exercise SIGKILL escalation.
     });
@@ -820,6 +824,14 @@ const runAcpMode = (): void => {
   });
 
   rl.on("close", () => {
+    if (script.hangOnExit === true) {
+      setInterval(() => {
+        // Intentionally stay alive until SIGKILL to exercise post-RPC shutdown force-kill.
+      }, 1000);
+
+      return;
+    }
+
     if (script.ignoreCancelAndSignals === true) {
       return;
     }

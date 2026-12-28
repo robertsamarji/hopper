@@ -83,6 +83,7 @@ export interface FakeAgyAcpTurnScript {
   stopReason?: string;
   delayBeforeFinalMs?: number;
   hangOnPrompt?: boolean;
+  hangOnExit?: boolean;
   directSignalQuirk?: boolean;
   ignoreCancelAndSignals?: boolean;
   spawnGrandchild?: boolean;
