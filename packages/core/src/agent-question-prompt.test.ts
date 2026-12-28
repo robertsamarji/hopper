@@ -83,6 +83,11 @@ const flushKeys = async (
   }
 };
 
+const SHOW_CURSOR = "\u001B[?25h";
+
+const countShowCursor = (tty: VirtualTty): number =>
+  tty.getOutput().split(SHOW_CURSOR).length - 1;
+
 const SINGLE_QUESTION: AgentQuestion = {
   index: 1,
   prompt: "Choose a deployment target",
@@ -466,5 +471,158 @@ describe("promptAgentQuestions", () => {
     expect(baselineKeypress).toBe(0);
     expect(baselineEnd).toBe(0);
     expect(baselineClose).toBe(0);
+  });
+
+  it("registers a process.once('exit') guard while active, restores terminal synchronously and idempotently, and cleans up on exit", async () => {
+    const tty = createVirtualTty(false);
+    const controller = new AbortController();
+    const baselineListeners = new Set(process.listeners("exit"));
+    const baselineCount = process.listenerCount("exit");
+
+    const promptPromise = promptAgentQuestions({
+      questions: [SINGLE_QUESTION],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      signal: controller.signal,
+    });
+
+    await Bun.sleep(10);
+
+    const addedListeners = process
+      .listeners("exit")
+      .filter((listener) => !baselineListeners.has(listener));
+
+    expect(process.listenerCount("exit")).toBe(baselineCount + 1);
+    expect(addedListeners).toHaveLength(1);
+
+    const [exitGuard] = addedListeners;
+
+    if (exitGuard === undefined) {
+      throw new Error("Expected exit guard listener to be registered");
+    }
+
+    // Emitting process exit fires the once-registered guard synchronously and removes it
+    process.emit("exit", 1);
+
+    expect(process.listenerCount("exit")).toBe(baselineCount);
+    expect(tty.rawModeHistory).toEqual([true, false]);
+    expect(tty.stdin.isRaw).toBe(false);
+    expect(tty.pauseCount()).toBe(1);
+    expect(countShowCursor(tty)).toBe(1);
+
+    // Repeated invocation is a safe no-op
+    exitGuard(1);
+
+    expect(tty.rawModeHistory).toEqual([true, false]);
+    expect(tty.pauseCount()).toBe(1);
+    expect(countShowCursor(tty)).toBe(1);
+
+    // Finishing the session runs finally without duplicating restoration
+    controller.abort("SIGTERM");
+    const result = await promptPromise;
+
+    expect(result).toEqual({ status: "cancelled", reason: "abort" });
+    expect(process.listenerCount("exit")).toBe(baselineCount);
+    expect(tty.rawModeHistory).toEqual([true, false]);
+    expect(tty.pauseCount()).toBe(1);
+    expect(countShowCursor(tty)).toBe(1);
+  });
+
+  it("restores prior raw mode without pausing stdin when stdin was already raw", async () => {
+    const tty = createVirtualTty(true);
+    const controller = new AbortController();
+    const baselineListeners = new Set(process.listeners("exit"));
+    const baselineCount = process.listenerCount("exit");
+
+    const promptPromise = promptAgentQuestions({
+      questions: [SINGLE_QUESTION],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      signal: controller.signal,
+    });
+
+    await Bun.sleep(10);
+
+    const addedListeners = process
+      .listeners("exit")
+      .filter((listener) => !baselineListeners.has(listener));
+
+    expect(addedListeners).toHaveLength(1);
+
+    process.emit("exit", 1);
+
+    expect(process.listenerCount("exit")).toBe(baselineCount);
+    expect(tty.rawModeHistory).toEqual([true, true]);
+    expect(tty.stdin.isRaw).toBe(true);
+    expect(tty.pauseCount()).toBe(0);
+    expect(countShowCursor(tty)).toBe(1);
+
+    controller.abort("SIGTERM");
+    await promptPromise;
+
+    expect(process.listenerCount("exit")).toBe(baselineCount);
+    expect(tty.rawModeHistory).toEqual([true, true]);
+    expect(tty.pauseCount()).toBe(0);
+    expect(countShowCursor(tty)).toBe(1);
+  });
+
+  it("removes the process exit listener cleanly on completed, cancelled, and repeated rounds", async () => {
+    const tty = createVirtualTty(false);
+    const baselineCount = process.listenerCount("exit");
+
+    // Completed prompt
+    for (let round = 0; round < 3; round += 1) {
+      const completed = promptAgentQuestions({
+        questions: [SINGLE_QUESTION],
+        stdin: tty.stdin,
+        stdout: tty.stdout,
+      });
+
+      // oxlint-disable-next-line no-await-in-loop -- Repeated prompts on the same stdin must run sequentially.
+      await flushKeys(tty.stdin, ["\r"]);
+
+      // oxlint-disable-next-line no-await-in-loop -- Wait for each prompt round to complete before starting the next.
+      const res = await completed;
+      expect(res.status).toBe("completed");
+      expect(process.listenerCount("exit")).toBe(baselineCount);
+    }
+
+    // Cancelled via Ctrl+C
+    const ctrlC = promptAgentQuestions({
+      questions: [SINGLE_QUESTION],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await flushKeys(tty.stdin, ["\u0003"]);
+    expect(await ctrlC).toEqual({ status: "cancelled", reason: "ctrl-c" });
+    expect(process.listenerCount("exit")).toBe(baselineCount);
+
+    // Cancelled via Escape
+    const esc = promptAgentQuestions({
+      questions: [SINGLE_QUESTION],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await flushKeys(tty.stdin, ["\u001B"]);
+    expect(await esc).toEqual({ status: "cancelled", reason: "escape" });
+    expect(process.listenerCount("exit")).toBe(baselineCount);
+
+    // Cancelled via AbortSignal
+    const controller = new AbortController();
+
+    const aborted = promptAgentQuestions({
+      questions: [SINGLE_QUESTION],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      signal: controller.signal,
+    });
+
+    await Bun.sleep(10);
+    expect(process.listenerCount("exit")).toBe(baselineCount + 1);
+    controller.abort("SIGINT");
+    expect(await aborted).toEqual({ status: "cancelled", reason: "abort" });
+    expect(process.listenerCount("exit")).toBe(baselineCount);
   });
 });
