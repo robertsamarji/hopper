@@ -52,8 +52,18 @@ const FakeElicitationScriptSchema = FakeBaseElicitationScriptSchema.extend({
     .optional(),
 });
 
+const FakeAcpStartupMethodSchema = z.enum([
+  "initialize",
+  "session/new",
+  "session/resume",
+  "session/set_model",
+  "session/set_config_option",
+  "session/set_mode",
+]);
+
 const FakeAcpTurnScriptSchema = z.looseObject({
   sessionId: z.string().optional(),
+  stallOnMethod: FakeAcpStartupMethodSchema.optional(),
   resumeResetsModeToDefault: z.boolean().optional(),
   unsupportedSetModel: z.boolean().optional(),
   prePromptChunks: z.array(z.string()).optional(),
@@ -545,6 +555,10 @@ const handleAcpClientMessage = (
   }
 
   if (msg.id === undefined || msg.method === undefined) {
+    return;
+  }
+
+  if (state.script.stallOnMethod === msg.method) {
     return;
   }
 

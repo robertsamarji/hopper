@@ -14,7 +14,10 @@ import type {
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
-import type { FakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import type {
+  FakeAgyAcpStartupMethod,
+  FakeAgyHarness,
+} from "./testing/fake-agy-harness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 
 const JsonValueSchema = z.json();
@@ -947,15 +950,18 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
       (entry) => entry.kind === "invocation" && entry.mode === "acp"
     );
 
-    if (
-      invocation?.kind === "invocation" &&
-      invocation.mode === "acp" &&
-      invocation.grandchildPid !== null
-    ) {
+    const grandchildPid =
+      invocation?.kind === "invocation" && invocation.mode === "acp"
+        ? invocation.grandchildPid
+        : null;
+
+    expect(grandchildPid).not.toBeNull();
+
+    if (grandchildPid !== null) {
       let alive = false;
 
       try {
-        process.kill(invocation.grandchildPid, 0);
+        process.kill(grandchildPid, 0);
         alive = true;
       } catch {
         alive = false;
@@ -1002,6 +1008,124 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
 
     if (!result.ok) {
       expect(result.kind).toBe("interrupted");
+    }
+  });
+
+  it("closes stdin (EOF) immediately on real-subprocess startup stall timeout before sessionId exists", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-startup-eof",
+          stallOnMethod: "initialize",
+        },
+      ],
+    });
+
+    const establishedSessions: string[] = [];
+    const transport = createAgyTurnTransport();
+    const startedAt = Date.now();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 0.2,
+      promptText: "Stall on initialize.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      // Long grace period proves exit came from immediate stdin EOF rather than waiting for SIGTERM.
+      cancelGracePeriodMs: 3000,
+      onSessionEstablished: (sessionId) => {
+        establishedSessions.push(sessionId);
+      },
+    });
+
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(2000);
+    expect(establishedSessions).toEqual([]);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("timeout");
+      expect(result.exitCode).toBe(0);
+      expect(result.activeExecutionMs).toBeGreaterThanOrEqual(180);
+    }
+
+    const inboundMethods = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+    expect(inboundMethods).toEqual(["initialize"]);
+  });
+
+  it("escalates to SIGKILL and tears down stubborn process groups (including grandchildren) on real-subprocess startup stall", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-startup-stubborn",
+          stallOnMethod: "session/new",
+          ignoreCancelAndSignals: true,
+          spawnGrandchild: true,
+        },
+      ],
+    });
+
+    const establishedSessions: string[] = [];
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 0.25,
+      promptText: "Stubborn startup stall.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      cancelGracePeriodMs: 80,
+      onSessionEstablished: (sessionId) => {
+        establishedSessions.push(sessionId);
+      },
+    });
+
+    expect(establishedSessions).toEqual([]);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("timeout");
+    }
+
+    const transcript = harness.readTranscript();
+
+    const inboundMethods = transcript
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+    expect(inboundMethods).toEqual(["initialize", "session/new"]);
+
+    const invocation = transcript.find(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    const grandchildPid =
+      invocation?.kind === "invocation" && invocation.mode === "acp"
+        ? invocation.grandchildPid
+        : null;
+
+    expect(grandchildPid).not.toBeNull();
+
+    if (grandchildPid !== null) {
+      let alive = false;
+
+      try {
+        process.kill(grandchildPid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+
+      expect(alive).toBe(false);
     }
   });
 });
@@ -1923,6 +2047,702 @@ describe("createAgyTurnTransport.promptTurn (private factory seams: fake clock &
     expect(
       teardownProc.sentMessages.some((msg) => msg.id === "elic-during-teardown")
     ).toBe(false);
+  });
+
+  it("times out when initialize stalls, closes stdin immediately without session/cancel, and records startup activeExecutionMs", async () => {
+    const fakeClock = createFakeClock();
+    const mockProc = createMockAcpProcess();
+    const establishedSessions: string[] = [];
+    let stdinEnded = false;
+
+    mockProc.handle.stdin.on("finish", () => {
+      stdinEnded = true;
+      mockProc.emitClose(0);
+    });
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (latest?.method === "initialize") {
+        fakeClock.advanceBy(10_000);
+      }
+    });
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+      clock: fakeClock.clock,
+    });
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Run prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      cancelGracePeriodMs: 5000,
+      onSessionEstablished: (sessionId) => {
+        establishedSessions.push(sessionId);
+      },
+    });
+
+    expect(stdinEnded).toBe(true);
+    expect(establishedSessions).toEqual([]);
+    expect(mockProc.sentMessages.map((msg) => msg.method)).toEqual([
+      "initialize",
+    ]);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("timeout");
+      expect(result.activeExecutionMs).toBe(10_000);
+      expect(result.humanWaitMs).toBe(0);
+    }
+  });
+
+  it("counts startup duration toward activeExecutionMs and shares the Step timeout budget with prompt execution", async () => {
+    const fakeClock = createFakeClock();
+    const mockProc = createMockAcpProcess();
+
+    mockProc.handle.stdin.on("finish", () => {
+      mockProc.emitClose(0);
+    });
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        fakeClock.advanceBy(1000);
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        fakeClock.advanceBy(700);
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-startup-budget" },
+        });
+      } else if (latest.method === "session/set_model") {
+        fakeClock.advanceBy(500);
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/set_mode") {
+        fakeClock.advanceBy(300);
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        fakeClock.advanceBy(1500);
+        mockProc.emitMessage({
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Completed." },
+            },
+          },
+        });
+        mockProc.emitMessage({
+          id: latestId,
+          result: { stopReason: "end_turn" },
+        });
+      }
+    });
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+      clock: fakeClock.clock,
+    });
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Run with startup timing",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-startup-budget");
+      expect(result.response).toBe("Completed.");
+      expect(result.activeExecutionMs).toBe(4000);
+      expect(result.humanWaitMs).toBe(0);
+    }
+  });
+
+  it("times out across session/new, session/resume, session/set_model, session/set_config_option, and session/set_mode stalls", async () => {
+    const cases: {
+      stallMethod: Exclude<FakeAgyAcpStartupMethod, "initialize">;
+      conversationId?: string;
+      unsupportedSetModel?: boolean;
+      expectSessionEstablished: boolean;
+      expectSessionCancel: boolean;
+    }[] = [
+      {
+        stallMethod: "session/new",
+        expectSessionEstablished: false,
+        expectSessionCancel: false,
+      },
+      {
+        stallMethod: "session/resume",
+        conversationId: "sess-existing-1",
+        expectSessionEstablished: false,
+        expectSessionCancel: false,
+      },
+      {
+        stallMethod: "session/set_model",
+        expectSessionEstablished: true,
+        expectSessionCancel: true,
+      },
+      {
+        stallMethod: "session/set_config_option",
+        unsupportedSetModel: true,
+        expectSessionEstablished: true,
+        expectSessionCancel: true,
+      },
+      {
+        stallMethod: "session/set_mode",
+        expectSessionEstablished: true,
+        expectSessionCancel: true,
+      },
+    ];
+
+    await Promise.all(
+      cases.map(async (testCase) => {
+        const fakeClock = createFakeClock();
+        const mockProc = createMockAcpProcess();
+        const establishedSessions: string[] = [];
+        let stdinEnded = false;
+
+        mockProc.handle.stdin.on("finish", () => {
+          stdinEnded = true;
+          mockProc.emitClose(0);
+        });
+
+        mockProc.handle.stdin.on("data", () => {
+          const latest = mockProc.sentMessages.at(-1);
+
+          if (latest === undefined) {
+            return;
+          }
+
+          const latestId = latest.id ?? null;
+
+          if (latest.method === "session/cancel") {
+            mockProc.emitClose(0);
+
+            return;
+          }
+
+          if (latest.method === testCase.stallMethod) {
+            fakeClock.advanceBy(10_000);
+
+            return;
+          }
+
+          if (latest.method === "initialize") {
+            fakeClock.advanceBy(500);
+            mockProc.emitMessage({ id: latestId, result: {} });
+          } else if (
+            latest.method === "session/new" ||
+            latest.method === "session/resume"
+          ) {
+            fakeClock.advanceBy(500);
+            mockProc.emitMessage({
+              id: latestId,
+              result: {
+                sessionId: testCase.conversationId ?? "sess-new-stall",
+              },
+            });
+          } else if (latest.method === "session/set_model") {
+            fakeClock.advanceBy(500);
+            mockProc.emitMessage(
+              testCase.unsupportedSetModel === true
+                ? {
+                    id: latestId,
+                    error: { code: -32_601, message: "Method not found" },
+                  }
+                : { id: latestId, result: {} }
+            );
+          } else if (latest.method === "session/set_config_option") {
+            fakeClock.advanceBy(500);
+            mockProc.emitMessage({ id: latestId, result: {} });
+          }
+        });
+
+        const transport = createAgyTurnTransport({
+          spawnAcpProcess: () => mockProc.handle,
+          clock: fakeClock.clock,
+        });
+
+        const result = await transport.promptTurn({
+          model: "gemini-4-hydrogen-low",
+          permissions: "auto",
+          timeoutSeconds: 10,
+          promptText: `Stall at ${testCase.stallMethod}`,
+          conversationId: testCase.conversationId,
+          cwd: "/workspace/repo",
+          auth: TOKEN_AUTH,
+          cancelGracePeriodMs: 5000,
+          onSessionEstablished: (sessionId) => {
+            establishedSessions.push(sessionId);
+          },
+        });
+
+        expect(result.ok).toBe(false);
+
+        if (!result.ok) {
+          expect(result.kind).toBe("timeout");
+          expect(result.activeExecutionMs).toBe(10_000);
+        }
+
+        expect(establishedSessions.length > 0).toBe(
+          testCase.expectSessionEstablished
+        );
+        expect(
+          mockProc.sentMessages.some((msg) => msg.method === "session/cancel")
+        ).toBe(testCase.expectSessionCancel);
+        expect(
+          mockProc.sentMessages.some((msg) => msg.method === "session/prompt")
+        ).toBe(false);
+
+        if (!testCase.expectSessionCancel) {
+          expect(stdinEnded).toBe(true);
+        }
+      })
+    );
+  });
+
+  it("closes stdin and schedules two-stage teardown on pre-session AbortSignal", async () => {
+    const preSessionProc = createMockAcpProcess();
+    const preController = new AbortController();
+    let preStdinEnded = false;
+    const preEstablished: string[] = [];
+
+    preSessionProc.handle.stdin.on("finish", () => {
+      preStdinEnded = true;
+    });
+
+    preSessionProc.handle.stdin.on("data", () => {
+      const latest = preSessionProc.sentMessages.at(-1);
+
+      if (latest?.method === "initialize") {
+        preController.abort();
+      }
+    });
+
+    const originalKillGroup = preSessionProc.handle.killGroup;
+    preSessionProc.handle.killGroup = (signal) => {
+      originalKillGroup(signal);
+
+      if (signal === "SIGKILL") {
+        preSessionProc.emitClose(null);
+      }
+    };
+
+    const preTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => preSessionProc.handle,
+    });
+
+    const preResult = await preTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Abort pre-session",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: preController.signal,
+      cancelGracePeriodMs: 20,
+      onSessionEstablished: (sessionId) => {
+        preEstablished.push(sessionId);
+      },
+    });
+
+    expect(preStdinEnded).toBe(true);
+    expect(preEstablished).toEqual([]);
+    expect(preSessionProc.receivedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(
+      preSessionProc.sentMessages.some((msg) => msg.method === "session/cancel")
+    ).toBe(false);
+    expect(preResult.ok).toBe(false);
+
+    if (!preResult.ok) {
+      expect(preResult.kind).toBe("interrupted");
+    }
+  });
+
+  it("sends session/cancel on post-session AbortSignal during startup model setup", async () => {
+    const postSessionProc = createMockAcpProcess();
+    const postController = new AbortController();
+
+    postSessionProc.handle.stdin.on("data", () => {
+      const latest = postSessionProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        postSessionProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        postSessionProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-post-abort" },
+        });
+      } else if (latest.method === "session/set_model") {
+        postController.abort();
+      } else if (latest.method === "session/cancel") {
+        postSessionProc.emitClose(0);
+      }
+    });
+
+    const postTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => postSessionProc.handle,
+    });
+
+    const postResult = await postTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Abort during set_model",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: postController.signal,
+      cancelGracePeriodMs: 100,
+    });
+
+    expect(
+      postSessionProc.sentMessages.some(
+        (msg) => msg.method === "session/cancel"
+      )
+    ).toBe(true);
+    expect(
+      postSessionProc.sentMessages.some(
+        (msg) => msg.method === "session/set_mode"
+      )
+    ).toBe(false);
+    expect(
+      postSessionProc.sentMessages.some(
+        (msg) => msg.method === "session/prompt"
+      )
+    ).toBe(false);
+    expect(postResult.ok).toBe(false);
+
+    if (!postResult.ok) {
+      expect(postResult.kind).toBe("interrupted");
+    }
+  });
+
+  it("short-circuits immediately on timeoutSeconds <= 0 without sending RPCs or calling onSessionEstablished", async () => {
+    await Promise.all(
+      [0, -5].map(async (timeoutSeconds) => {
+        const fakeClock = createFakeClock();
+        const mockProc = createMockAcpProcess();
+        const established: string[] = [];
+        let stdinEnded = false;
+
+        mockProc.handle.stdin.on("finish", () => {
+          stdinEnded = true;
+          mockProc.emitClose(0);
+        });
+
+        const transport = createAgyTurnTransport({
+          spawnAcpProcess: () => mockProc.handle,
+          clock: fakeClock.clock,
+        });
+
+        const result = await transport.promptTurn({
+          model: "gemini-4-hydrogen-low",
+          permissions: "auto",
+          timeoutSeconds,
+          promptText: "Zero timeout",
+          cwd: "/workspace/repo",
+          auth: TOKEN_AUTH,
+          onSessionEstablished: (sessionId) => {
+            established.push(sessionId);
+          },
+        });
+
+        expect(stdinEnded).toBe(true);
+        expect(mockProc.sentMessages).toEqual([]);
+        expect(established).toEqual([]);
+        expect(result.ok).toBe(false);
+
+        if (!result.ok) {
+          expect(result.kind).toBe("timeout");
+          expect(result.activeExecutionMs).toBe(0);
+        }
+      })
+    );
+  });
+
+  it("short-circuits onSessionEstablished and subsequent RPCs when timeout fires as session/new resolves", async () => {
+    const raceClock = createFakeClock();
+    const raceProc = createMockAcpProcess();
+    const raceEstablished: string[] = [];
+
+    raceProc.handle.stdin.on("finish", () => {
+      raceProc.emitClose(0);
+    });
+
+    raceProc.handle.stdin.on("data", () => {
+      const latest = raceProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        raceProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        raceProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-race-expired" },
+        });
+        raceClock.advanceBy(10_000);
+      }
+    });
+
+    const raceTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => raceProc.handle,
+      clock: raceClock.clock,
+    });
+
+    const raceResult = await raceTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Expire right as session/new resolves",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      onSessionEstablished: (sessionId) => {
+        raceEstablished.push(sessionId);
+      },
+    });
+
+    expect(raceEstablished).toEqual([]);
+    expect(raceProc.sentMessages.map((msg) => msg.method)).toEqual([
+      "initialize",
+      "session/new",
+    ]);
+    expect(raceResult.ok).toBe(false);
+
+    if (!raceResult.ok) {
+      expect(raceResult.kind).toBe("timeout");
+      expect(raceResult.activeExecutionMs).toBe(10_000);
+    }
+  });
+
+  it("short-circuits model, mode, and prompt RPCs when AbortSignal fires inside onSessionEstablished", async () => {
+    const cbProc = createMockAcpProcess();
+    const cbController = new AbortController();
+
+    cbProc.handle.stdin.on("data", () => {
+      const latest = cbProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        cbProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        cbProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-cb-abort" },
+        });
+      } else if (latest.method === "session/cancel") {
+        cbProc.emitClose(0);
+      }
+    });
+
+    const cbTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => cbProc.handle,
+    });
+
+    const cbResult = await cbTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Abort inside onSessionEstablished",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: cbController.signal,
+      onSessionEstablished: () => {
+        cbController.abort();
+      },
+    });
+
+    expect(cbProc.sentMessages.map((msg) => msg.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/cancel",
+    ]);
+    expect(cbResult.ok).toBe(false);
+
+    if (!cbResult.ok) {
+      expect(cbResult.kind).toBe("interrupted");
+    }
+  });
+
+  it("preserves exact remaining active budget across startup and multi-round Agent Questions", async () => {
+    const fakeClock = createFakeClock();
+    const mockProc = createMockAcpProcess();
+    const round1Gate = Promise.withResolvers<undefined>();
+    const round2Gate = Promise.withResolvers<undefined>();
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        fakeClock.advanceBy(500);
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        fakeClock.advanceBy(500);
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-multi-round" },
+        });
+      } else if (latest.method === "session/set_model") {
+        fakeClock.advanceBy(250);
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/set_mode") {
+        fakeClock.advanceBy(250);
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        // 1500ms startup + 2000ms active = 3500ms active before round 1
+        fakeClock.advanceBy(2000);
+        mockProc.emitMessage({
+          id: "elicit-multi-1",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Round 1",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "First?",
+                  oneOf: [{ const: "a", title: "A" }],
+                },
+              },
+            },
+          },
+        });
+      } else if (latest.id === "elicit-multi-1") {
+        // Defer round 2 by one macrotask so round 1's elicitation handler finishes before the server sends round 2
+        setTimeout(() => {
+          // +2500ms active = 6000ms active before round 2
+          fakeClock.advanceBy(2500);
+          mockProc.emitMessage({
+            id: "elicit-multi-2",
+            method: "elicitation/create",
+            params: {
+              mode: "form",
+              message: "Round 2",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Second?",
+                    oneOf: [{ const: "b", title: "B" }],
+                  },
+                },
+              },
+            },
+          });
+        }, 0);
+      } else if (latest.id === "elicit-multi-2") {
+        // 4000ms remaining: 3999ms must not time out, +1ms must hit exact 10_000ms budget
+        fakeClock.advanceBy(3999);
+        expect(
+          mockProc.sentMessages.some((msg) => msg.method === "session/cancel")
+        ).toBe(false);
+        fakeClock.advanceBy(1);
+      } else if (latest.method === "session/cancel") {
+        mockProc.emitClose(0);
+      }
+    });
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+      clock: fakeClock.clock,
+    });
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Multi-round timed prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      onAgentQuestion: async (request) => {
+        if (request.round === 1) {
+          fakeClock.advanceBy(120_000);
+          await round1Gate.promise;
+
+          return {
+            kind: "answer",
+            answers: [
+              {
+                status: "answered",
+                questionIndex: 1,
+                selectedValues: ["a"],
+                otherText: null,
+              },
+            ],
+          };
+        }
+
+        fakeClock.advanceBy(180_000);
+        await round2Gate.promise;
+
+        return {
+          kind: "answer",
+          answers: [
+            {
+              status: "answered",
+              questionIndex: 1,
+              selectedValues: ["b"],
+              otherText: null,
+            },
+          ],
+        };
+      },
+    });
+
+    await Bun.sleep(10);
+    round1Gate.resolve(undefined);
+    await Bun.sleep(10);
+    round2Gate.resolve(undefined);
+
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("timeout");
+      expect(result.activeExecutionMs).toBe(10_000);
+      expect(result.humanWaitMs).toBe(300_000);
+    }
   });
 });
 
