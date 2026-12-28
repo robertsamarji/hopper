@@ -1128,6 +1128,101 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
       expect(alive).toBe(false);
     }
   });
+
+  it("replies with -32601 to unknown server-to-client requests over real stdio pipes and completes the turn", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-unknown-stdio",
+          unknownServerRequests: [
+            {
+              id: "cap-str-1",
+              method: "fs/read_text_file",
+              params: { path: "/tmp/file.txt" },
+              chunksBefore: ["Before unknown request. "],
+              chunksAfter: ["Recovered from fs/read_text_file. "],
+            },
+            {
+              id: 77,
+              method: "terminal/create",
+              params: null,
+              chunksAfter: ["Recovered from terminal/create. "],
+            },
+            {
+              id: "cap-arr-3",
+              method: "custom/positional",
+              params: ["one", 2],
+              chunksAfter: ["Recovered from custom/positional. "],
+            },
+          ],
+          finalChunks: ["Turn completed cleanly."],
+        },
+      ],
+    });
+
+    const declinedWarnings: string[] = [];
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Handle unknown server requests over stdio.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onNonAskQuestionDeclined: (warning) => {
+        declinedWarnings.push(warning);
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(declinedWarnings).toEqual([]);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-unknown-stdio");
+      expect(result.response).toBe(
+        "Before unknown request. Recovered from fs/read_text_file. Recovered from terminal/create. Recovered from custom/positional. Turn completed cleanly."
+      );
+    }
+
+    const inboundErrorReplies = harness
+      .readTranscript()
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          entry.message.error !== undefined
+      )
+      .map((entry) => (entry.kind === "wire" ? entry.message : null));
+
+    expect(inboundErrorReplies).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "cap-str-1",
+        error: {
+          code: -32_601,
+          message: "Method not found: fs/read_text_file",
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 77,
+        error: {
+          code: -32_601,
+          message: "Method not found: terminal/create",
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: "cap-arr-3",
+        error: {
+          code: -32_601,
+          message: "Method not found: custom/positional",
+        },
+      },
+    ]);
+  });
 });
 
 const createFakeClock = () => {
@@ -3188,11 +3283,14 @@ describe("createAgyTurnTransport.promptTurn (JSON-RPC 2.0 wire-shape normalizati
 
     expect(declinedWarnings).toHaveLength(3);
 
-    const repliesById = new Map(
-      mockProc.sentMessages
-        .filter((msg) => msg.method === undefined && msg.id !== undefined)
-        .map((msg) => [msg.id, msg.result])
+    const replies = mockProc.sentMessages.filter(
+      (msg) => msg.method === undefined && msg.id !== undefined
     );
+
+    expect(replies).toHaveLength(6);
+    expect(replies.filter((msg) => msg.error !== undefined)).toEqual([]);
+
+    const repliesById = new Map(replies.map((msg) => [msg.id, msg.result]));
 
     expect(repliesById.get("elic-omitted")).toEqual({ action: "decline" });
     expect(repliesById.get("elic-null")).toEqual({ action: "decline" });
@@ -3206,6 +3304,144 @@ describe("createAgyTurnTransport.promptTurn (JSON-RPC 2.0 wire-shape normalizati
     expect(repliesById.get("perm-primitive")).toEqual({
       outcome: { outcome: "selected", optionId: "deny" },
     });
+  });
+
+  it("replies with -32601 to unknown server requests carrying a non-null id while ignoring notifications, stray responses, and sparse known methods", async () => {
+    const declinedWarnings: string[] = [];
+
+    const { result, mockProc } = await runWireMatrixTurn({
+      promptText: "Handle unknown server requests and ignore noise",
+      onNonAskQuestionDeclined: (warning) => {
+        declinedWarnings.push(warning);
+      },
+      onRequest: (method, id, proc) => {
+        if (method === "initialize") {
+          proc.emitMessage({ id, result: {} });
+        } else if (method === "session/new") {
+          proc.emitMessage({
+            id,
+            result: { sessionId: "sess-unknown-methods" },
+          });
+        } else if (
+          method === "session/set_model" ||
+          method === "session/set_mode"
+        ) {
+          proc.emitMessage({ id, result: {} });
+        } else if (method === "session/prompt") {
+          // 1. Unknown server requests with string id, numeric id, colliding numeric id, params: null, and array params
+          proc.emitMessage({
+            id: "srv-str-1",
+            method: "fs/read_text_file",
+            params: { path: "/tmp/example.txt" },
+          });
+          proc.emitMessage({
+            id: 9001,
+            method: "terminal/create",
+            params: null,
+          });
+          proc.emitMessage({
+            id: 9002,
+            method: "custom/positional",
+            params: ["arg1", 2],
+          });
+          // Collides with the in-flight numeric id of session/prompt itself
+          proc.emitMessage({
+            id,
+            method: "fs/write_text_file",
+            params: { path: "/tmp/out.txt", content: "hi" },
+          });
+
+          // 2. Unknown notifications (omitted id and id: null) — must receive no reply
+          proc.emitMessage({
+            method: "custom/notify_no_id",
+            params: { ok: true },
+          });
+          proc.emitMessage({
+            id: null,
+            method: "custom/notify_null_id",
+            params: null,
+          });
+
+          // 3. Stray / duplicate responses (no method, id not in pending table) — must receive no reply
+          proc.emitMessage({
+            id: 99_999,
+            result: { stale: true },
+          });
+          proc.emitMessage({
+            id: "stray-str-id",
+            error: { code: -32_000, message: "late error" },
+          });
+
+          // 4. Known method with omitted/null params and non-null id must not fall through to -32601
+          proc.emitMessage({
+            id: "upd-omitted",
+            method: "session/update",
+          });
+          proc.emitMessage({
+            id: "upd-null",
+            method: "session/update",
+            params: null,
+          });
+
+          // The in-flight session/prompt request must still be pending and settle cleanly now
+          completePrompt(id, proc, "Completed after -32601 replies.");
+        }
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-unknown-methods");
+      expect(result.response).toBe("Completed after -32601 replies.");
+    }
+
+    expect(declinedWarnings).toEqual([]);
+
+    const promptReq = mockProc.sentMessages.find(
+      (msg) => msg.method === "session/prompt"
+    );
+
+    const promptReqId = z.number().parse(promptReq?.id);
+
+    const replies = mockProc.sentMessages.filter(
+      (msg) => msg.method === undefined && msg.id !== undefined
+    );
+
+    expect(replies).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "srv-str-1",
+        error: {
+          code: -32_601,
+          message: "Method not found: fs/read_text_file",
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 9001,
+        error: {
+          code: -32_601,
+          message: "Method not found: terminal/create",
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 9002,
+        error: {
+          code: -32_601,
+          message: "Method not found: custom/positional",
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: promptReqId,
+        error: {
+          code: -32_601,
+          message: "Method not found: fs/write_text_file",
+        },
+      },
+    ]);
   });
 });
 

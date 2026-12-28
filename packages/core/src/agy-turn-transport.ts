@@ -1775,6 +1775,18 @@ const createAcpLineDispatcher =
 
     if (msg.method === "elicitation/create") {
       void ctx.onElicitation(msg);
+
+      return;
+    }
+
+    if (msg.method !== undefined && msg.id !== undefined) {
+      ctx.sendJsonRpc({
+        id: msg.id,
+        error: {
+          code: JSON_RPC_METHOD_NOT_FOUND,
+          message: `Method not found: ${msg.method}`,
+        },
+      });
     }
   };
 
