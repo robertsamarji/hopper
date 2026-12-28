@@ -2712,4 +2712,181 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
       throw new Error("Expected interrupted before retry attempt 2");
     }
   });
+
+  it("throws a RangeError for non-positive or non-integer issue numbers", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Check",
+          type: "command",
+          command: "echo #{{issue.number}}",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const errors = await Promise.all(
+      [0, -5, 1.5, Number.NaN].map(async (invalidIssueNumber) => {
+        try {
+          await runPipeline({
+            pipeline,
+            issueNumber: invalidIssueNumber,
+            repo: TEST_REPO,
+            auth: TOKEN_AUTH,
+            projectRoot: "/repo",
+            promptSnapshot: new Map(),
+            fetchIssueContext: createStaticIssueContextFetcher(false),
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return null;
+      })
+    );
+
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(RangeError);
+    }
+  });
+
+  it("throws a descriptive error when a prompt file is missing from the preloaded snapshot", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "file", path: ".hopper/prompts/missing.md" },
+          addToContext: { mode: "none" },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "conv-1",
+          response: "unused",
+        }),
+    });
+
+    let thrownError: unknown;
+
+    try {
+      await runPipeline({
+        pipeline,
+        issueNumber: 44,
+        repo: TEST_REPO,
+        auth: TOKEN_AUTH,
+        projectRoot: "/repo",
+        promptSnapshot: new Map(),
+        fetchIssueContext: createStaticIssueContextFetcher(false),
+        agyTransport: fakeAgy.transport,
+      });
+    } catch (error) {
+      thrownError = error;
+    }
+
+    expect(thrownError).toBeInstanceOf(Error);
+
+    if (thrownError instanceof Error) {
+      expect(thrownError.message).toBe(
+        'Prompt file ".hopper/prompts/missing.md" was not found in the preloaded prompt snapshot.'
+      );
+    }
+
+    expect(fakeAgy.promptCalls).toHaveLength(0);
+  });
+
+  it("leaves whitespace and Go-style curly-brace variants untouched while substituting exact {{issue.number}}", async () => {
+    const promptTemplate = [
+      "Target: #{{issue.number}} and #{{issue.number}}",
+      "Spaced: {{ issue.number }}",
+      "Title: {{issue.title}}",
+      "Body: {{issue.body}}",
+      "Comments: {{issue.comments}}",
+      "Go/Docker: {{.Names}} {{json .}}",
+      "Mustache: {{other.var}}",
+    ].join("\n");
+
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Prompt",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: promptTemplate },
+          addToContext: { mode: "none" },
+        },
+        {
+          name: "Command",
+          type: "command",
+          command:
+            "docker ps --format '{{.Names}}' --label issue={{issue.number}} --keep '{{ issue.number }}' '{{json .}}'",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "conv-variants",
+          response: "Done",
+        }),
+    });
+
+    const executedCommands: string[] = [];
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 123,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+      runCommandProcess: async (command) => {
+        executedCommands.push(command);
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fakeAgy.promptCalls[0]?.promptText).toContain(
+      [
+        "Target: #123 and #123",
+        "Spaced: {{ issue.number }}",
+        "Title: {{issue.title}}",
+        "Body: {{issue.body}}",
+        "Comments: {{issue.comments}}",
+        "Go/Docker: {{.Names}} {{json .}}",
+        "Mustache: {{other.var}}",
+      ].join("\n")
+    );
+    expect(executedCommands).toEqual([
+      "docker ps --format '{{.Names}}' --label issue=123 --keep '{{ issue.number }}' '{{json .}}'",
+    ]);
+  });
 });

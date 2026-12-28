@@ -1,8 +1,10 @@
 import {
+  buildFlowQueue,
+  diffFlowQueues,
   evaluateFlowFilter,
   formatFlowFilterDriftReasons,
 } from "./flow-filter.ts";
-import type { OpenRepositoryIssue } from "./flow-filter.ts";
+import type { FlowQueueSnapshot, OpenRepositoryIssue } from "./flow-filter.ts";
 import {
   formatFlowConfirmationPreview,
   formatFlowDriftSkipLine,
@@ -18,8 +20,6 @@ import type {
   FlowStopReason,
   FlowSummaryEntry,
 } from "./flow-progress.ts";
-import { buildFlowQueue, diffFlowQueues } from "./flow-queue.ts";
-import type { FlowQueueSnapshot } from "./flow-queue.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import { isSystemicGitHubFetchFailure } from "./github-issues.ts";
 import { createRunHost } from "./run-host.ts";

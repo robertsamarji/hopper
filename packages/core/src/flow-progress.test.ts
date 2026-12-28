@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
-import type { OpenRepositoryIssue } from "./flow-filter.ts";
+import type {
+  FlowQueueDiff,
+  FlowQueueSnapshot,
+  OpenRepositoryIssue,
+} from "./flow-filter.ts";
 import {
   formatFlowConfirmationPreview,
   formatFlowDriftSkipLine,
@@ -11,7 +15,6 @@ import {
   formatFlowRefreshDiffNotice,
   formatFlowStartHeader,
 } from "./flow-progress.ts";
-import type { FlowQueueDiff, FlowQueueSnapshot } from "./flow-queue.ts";
 
 const makeIssue = (number: number, title?: string): OpenRepositoryIssue => ({
   number,

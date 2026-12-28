@@ -16,7 +16,6 @@ import type {
 } from "./github-issues.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
 import { isAnySignalAborted } from "./process-group.ts";
-import { assertPositiveIntegerIssueNumber } from "./template.ts";
 
 const ISSUE_DETAIL_FIELDS = `
   number
@@ -561,7 +560,11 @@ const fetchParentIssueDetails = async (
 export const fetchGitHubIssueContext = async (
   options: FetchGitHubIssueContextOptions
 ): Promise<FetchGitHubIssueContextResult> => {
-  assertPositiveIntegerIssueNumber(options.issueNumber);
+  if (!Number.isInteger(options.issueNumber) || options.issueNumber < 1) {
+    throw new RangeError(
+      `Issue number must be a positive integer (>= 1); received ${String(options.issueNumber)}.`
+    );
+  }
 
   if (isAnySignalAborted(options.signal)) {
     return createInterruptedGraphqlFailure();
