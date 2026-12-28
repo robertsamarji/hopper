@@ -3,19 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import {
-  createAgyTurnTransport,
-  createRunStore,
-  executeIssue,
-  executeRunsShow,
-  HOPPER_CONFIG_FILENAME,
-} from "@hopper/core";
-import type {
-  AgyReadiness,
-  GitHubIssueContext,
-  HopperConfig,
-} from "@hopper/core";
-
+import type { AgyReadiness } from "../../core/src/agy-readiness.ts";
+import { createAgyTurnTransport } from "../../core/src/agy-turn-transport.ts";
+import type { GitHubIssueContext } from "../../core/src/github-issue-preamble.ts";
+import { HOPPER_CONFIG_FILENAME } from "../../core/src/hopper-config-schema.ts";
+import type { HopperConfig } from "../../core/src/hopper-config-schema.ts";
+import { executeIssue } from "../../core/src/issue.ts";
+import { createRunStore } from "../../core/src/run-store.ts";
+import { executeRunsShow } from "../../core/src/runs.ts";
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "../../core/src/testing/fake-agy-readiness.ts";
 import { createFakeRunHost } from "../../core/src/testing/fake-run-host.ts";

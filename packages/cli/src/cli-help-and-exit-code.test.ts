@@ -2,12 +2,9 @@ import { describe, expect, it } from "bun:test";
 import path from "node:path";
 
 import { createCLI, defineCommand } from "@bunli/core";
-import {
-  createRunExitCodeHandoff,
-  EXIT_CANCELLED,
-  EXIT_TERMINATED,
-} from "@hopper/core";
 
+import { createRunExitCodeHandoff } from "../../core/src/run-orchestration.ts";
+import { EXIT_CANCELLED, EXIT_TERMINATED } from "../../core/src/runtime.ts";
 import { runCliWithExitCodePreservation } from "./index.ts";
 
 const CLI_ENTRYPOINT = path.resolve(import.meta.dir, "index.ts");

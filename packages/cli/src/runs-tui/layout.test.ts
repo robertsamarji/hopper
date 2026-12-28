@@ -1,12 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
+import type { RunHeader, RunWithSteps } from "../../../core/src/run-store.ts";
 import type {
   ParsedRunsListQuery,
   ResolvedRunsScope,
-  RunHeader,
-  RunWithSteps,
-} from "@hopper/core";
-
+} from "../../../core/src/runs-query.ts";
 import {
   computeListWindow,
   computeRunsTableColumns,

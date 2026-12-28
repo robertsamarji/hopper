@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createRunStore } from "@hopper/core";
+import { createRunStore } from "../../core/src/run-store.ts";
 
 const CLI_ENTRY = path.resolve(import.meta.dir, "index.ts");
 const CLI_TEST_TIMEOUT_MS = 15_000;
