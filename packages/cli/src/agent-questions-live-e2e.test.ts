@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { createRunStore } from "@hopper/core";
-import type { HopperConfig, RunWithSteps } from "@hopper/core";
-
+import type { HopperConfig } from "../../core/src/hopper-config-schema.ts";
+import { createRunStore } from "../../core/src/run-store.ts";
+import type { RunWithSteps } from "../../core/src/run-store.ts";
 import {
   buildIsolatedCliEnv,
   createFakeGhStub,

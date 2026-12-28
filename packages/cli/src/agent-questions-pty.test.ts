@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import { createRunStore } from "@hopper/core";
-import type { HopperConfig, RunWithSteps } from "@hopper/core";
-
+import type { HopperConfig } from "../../core/src/hopper-config-schema.ts";
+import { createRunStore } from "../../core/src/run-store.ts";
+import type { RunWithSteps } from "../../core/src/run-store.ts";
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import {
   buildIsolatedCliEnv,

@@ -11,11 +11,10 @@ import os from "node:os";
 import path from "node:path";
 
 import {
-  loadHopperConfig,
   runPromptFilesystemPreflight,
   selectHopperPipeline,
-} from "@hopper/core";
-
+} from "../../core/src/hopper-config-preflight.ts";
+import { loadHopperConfig } from "../../core/src/hopper-config.ts";
 import cliPkg from "../package.json" with { type: "json" };
 import {
   compileBinaries,

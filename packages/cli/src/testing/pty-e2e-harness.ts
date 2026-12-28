@@ -8,9 +8,9 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { CI_ENV_VARS, HOPPER_CONFIG_FILENAME } from "@hopper/core";
-import type { HopperConfig } from "@hopper/core";
-
+import { HOPPER_CONFIG_FILENAME } from "../../../core/src/hopper-config-schema.ts";
+import type { HopperConfig } from "../../../core/src/hopper-config-schema.ts";
+import { CI_ENV_VARS } from "../../../core/src/runtime.ts";
 import type { FakeAgyTranscriptEntry } from "../../../core/src/testing/fake-agy-harness.ts";
 
 export const DEFAULT_E2E_FLOW_FILTER: HopperConfig["flow"] = {

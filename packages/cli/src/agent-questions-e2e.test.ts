@@ -4,25 +4,20 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
-import {
-  createAgyTurnTransport,
-  createRunStore,
-  executeFlow,
-  executeIssue,
-  executeRunsShow,
-  HOPPER_CONFIG_FILENAME,
-  promptAgentQuestions,
-} from "@hopper/core";
-import type {
-  AgentQuestionAnswer,
-  AgentQuestionPromptDriver,
-  AgyReadiness,
-  GitHubIssueContext,
-  HopperConfig,
-  OpenRepositoryIssue,
-  RunWithSteps,
-} from "@hopper/core";
-
+import { promptAgentQuestions } from "../../core/src/agent-question-prompt.ts";
+import type { AgyReadiness } from "../../core/src/agy-readiness.ts";
+import { createAgyTurnTransport } from "../../core/src/agy-turn-transport.ts";
+import type { AgentQuestionAnswer } from "../../core/src/agy-turn-transport.ts";
+import type { OpenRepositoryIssue } from "../../core/src/flow-filter.ts";
+import { executeFlow } from "../../core/src/flow.ts";
+import type { GitHubIssueContext } from "../../core/src/github-issue-preamble.ts";
+import { HOPPER_CONFIG_FILENAME } from "../../core/src/hopper-config-schema.ts";
+import type { HopperConfig } from "../../core/src/hopper-config-schema.ts";
+import { executeIssue } from "../../core/src/issue.ts";
+import type { AgentQuestionPromptDriver } from "../../core/src/pipeline-runner.ts";
+import { createRunStore } from "../../core/src/run-store.ts";
+import type { RunWithSteps } from "../../core/src/run-store.ts";
+import { executeRunsShow } from "../../core/src/runs.ts";
 import { createFakeAgyHarness } from "../../core/src/testing/fake-agy-harness.ts";
 import type { FakeAgyJsonObject } from "../../core/src/testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "../../core/src/testing/fake-agy-readiness.ts";

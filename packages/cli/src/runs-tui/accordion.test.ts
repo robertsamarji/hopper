@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import type { CapturedText, RunStep, RunWithSteps } from "@hopper/core";
-
+import type {
+  CapturedText,
+  RunStep,
+  RunWithSteps,
+} from "../../../core/src/run-store.ts";
 import {
   buildAccordionRows,
   buildAllExpandedNodes,

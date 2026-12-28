@@ -3,13 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createRunStore, RunStoreError } from "@hopper/core";
+import { createRunStore, RunStoreError } from "../../../core/src/run-store.ts";
+import type { RunStore } from "../../../core/src/run-store.ts";
 import type {
   ParsedRunsListQuery,
   ResolvedRunsScope,
-  RunStore,
-} from "@hopper/core";
-
+} from "../../../core/src/runs-query.ts";
 import { createRunsTuiController } from "./controller.ts";
 
 const tempDirs: string[] = [];

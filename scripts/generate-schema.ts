@@ -5,7 +5,7 @@ import path from "node:path";
 import {
   HOPPER_CONFIG_SCHEMA_FILENAME,
   serializeHopperConfigJsonSchema,
-} from "../packages/core/src/index.ts";
+} from "../packages/core/src/hopper-config-schema.ts";
 
 export interface SyncHopperSchemaOptions {
   outputPath: string;
