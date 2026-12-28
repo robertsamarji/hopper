@@ -1808,7 +1808,26 @@ const runAcpPromptTurn = async (
     }
   };
 
+  const isTurnAborted = (): boolean =>
+    state.timedOut ||
+    state.cancelledBySignal ||
+    isAnySignalAborted(options.signal, options.forceKillSignal);
+
+  const closeProcessStdin = (): void => {
+    try {
+      proc.stdin.end();
+    } catch {
+      // Ignore already-ended stdin stream.
+    }
+  };
+
   const sendRequest: SendAcpRequest = async (method, params) => {
+    if (state.closed || isTurnAborted()) {
+      throw new Error(
+        `Cannot send ACP request \`${method}\` after turn termination.`
+      );
+    }
+
     const id = nextRequestId;
     nextRequestId += 1;
 
@@ -1835,13 +1854,22 @@ const runAcpPromptTurn = async (
     });
   };
 
+  const cancelOrCloseTurn = (): void => {
+    if (state.sessionId === null) {
+      closeProcessStdin();
+    } else {
+      sendSessionCancel();
+    }
+
+    teardown.schedule();
+  };
+
   const timer = createPauseableTimer({
     timeoutMs: options.timeoutSeconds * 1000,
     clock: deps.clock,
     onTimeout: () => {
       state.timedOut = true;
-      sendSessionCancel();
-      teardown.schedule();
+      cancelOrCloseTurn();
     },
   });
 
@@ -1849,8 +1877,7 @@ const runAcpPromptTurn = async (
     "abort",
     () => {
       state.cancelledBySignal = true;
-      sendSessionCancel();
-      teardown.schedule();
+      cancelOrCloseTurn();
     },
     { once: true, signal: listenerController.signal }
   );
@@ -1938,9 +1965,29 @@ const runAcpPromptTurn = async (
     resolveExit({ code, signal });
   });
 
-  try {
-    state.sessionId = await establishAcpSession(sendRequest, options);
+  const runTurnPhases = async (): Promise<void> => {
+    timer.start();
+
+    if (isTurnAborted()) {
+      return;
+    }
+
+    const establishedSessionId = await establishAcpSession(
+      sendRequest,
+      options
+    );
+
+    if (isTurnAborted()) {
+      return;
+    }
+
+    state.sessionId = establishedSessionId;
     await options.onSessionEstablished?.(state.sessionId);
+
+    if (isTurnAborted()) {
+      return;
+    }
+
     await applyAcpModelAndMode(
       sendRequest,
       state.sessionId,
@@ -1948,9 +1995,11 @@ const runAcpPromptTurn = async (
       options.permissions
     );
 
-    const guardedPrompt = guardAcpPromptLeadingSlash(options.promptText);
+    if (isTurnAborted()) {
+      return;
+    }
 
-    timer.start();
+    const guardedPrompt = guardAcpPromptLeadingSlash(options.promptText);
 
     const promptResponse = await sendRequest("session/prompt", {
       sessionId: state.sessionId,
@@ -1959,6 +2008,10 @@ const runAcpPromptTurn = async (
 
     state.stopReason = parseStringField(promptResponse, "stopReason");
     recordPrematurePromptEndIfQuestionActive(state);
+  };
+
+  try {
+    await runTurnPhases();
   } catch (error) {
     if (state.spawnErrorMessage === null) {
       state.protocolErrorMessage =
@@ -1972,12 +2025,7 @@ const runAcpPromptTurn = async (
   const timing = timer.stop();
 
   if (!state.closed) {
-    try {
-      proc.stdin.end();
-    } catch {
-      // Ignore already-ended stdin stream.
-    }
-
+    closeProcessStdin();
     teardown.schedule();
   }
 

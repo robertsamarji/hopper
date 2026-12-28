@@ -50,8 +50,17 @@ export interface FakeAgyElicitationScript extends FakeAgyBaseElicitationScript {
   overlappingElicitations?: FakeAgyOverlappingElicitationScript[];
 }
 
+export type FakeAgyAcpStartupMethod =
+  | "initialize"
+  | "session/new"
+  | "session/resume"
+  | "session/set_model"
+  | "session/set_config_option"
+  | "session/set_mode";
+
 export interface FakeAgyAcpTurnScript {
   sessionId?: string;
+  stallOnMethod?: FakeAgyAcpStartupMethod;
   resumeResetsModeToDefault?: boolean;
   unsupportedSetModel?: boolean;
   prePromptChunks?: string[];
