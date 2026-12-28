@@ -26,15 +26,28 @@ export interface FakeAgyPermissionRequestScript {
   options?: { optionId: string; kind: string }[];
 }
 
-export interface FakeAgyElicitationScript {
+export interface FakeAgyBaseElicitationScript {
   id?: string;
   toolCallId?: string;
   toolCallName?: string;
   mode?: string;
   message?: string;
   requestedSchema?: FakeAgyJsonObject;
+}
+
+export interface FakeAgyOverlappingElicitationScript extends FakeAgyBaseElicitationScript {
+  delayMs?: number;
+}
+
+export interface FakeAgyElicitationScript extends FakeAgyBaseElicitationScript {
   chunksBefore?: string[];
   chunksAfter?: string[];
+  crashAfterMs?: number;
+  crashExitCode?: number;
+  crashStderr?: string;
+  endTurnAfterMs?: number;
+  endTurnStopReason?: string;
+  overlappingElicitations?: FakeAgyOverlappingElicitationScript[];
 }
 
 export interface FakeAgyAcpTurnScript {
@@ -44,6 +57,7 @@ export interface FakeAgyAcpTurnScript {
   prePromptChunks?: string[];
   permissionRequests?: FakeAgyPermissionRequestScript[];
   elicitations?: FakeAgyElicitationScript[];
+  lateElicitationsAfterPromptEnd?: FakeAgyBaseElicitationScript[];
   finalChunks?: string[];
   stderr?: string;
   stopReason?: string;

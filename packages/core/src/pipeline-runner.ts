@@ -755,7 +755,7 @@ const createAgentQuestionHandler = (params: {
 
     const promptOutcome = await promptDriver({
       questions: request.questions,
-      signal: ctx.options.signal,
+      signal: request.signal,
       redactor: ctx.redactor,
     });
 

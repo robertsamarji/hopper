@@ -734,6 +734,7 @@ describe("Attended vs. unattended policy matrix (executeIssue & executeFlow)", (
               ],
               precedingContext: "",
               round: 1,
+              signal: turnOptions.signal ?? new AbortController().signal,
             });
 
             expect(decision?.kind).toBe("cancel");
@@ -1774,6 +1775,374 @@ describe("Run Context, Conversation Modes, Outcome Handlers, and Redaction", () 
           ? saved.steps[0].detail.conversationId
           : null
       ).toBe("conv-early-fail");
+    } finally {
+      harness.cleanup();
+    }
+  });
+});
+
+const makeWaitingAbortDriver =
+  (onSettled?: () => void): AgentQuestionPromptDriver =>
+  async ({ signal }) => {
+    if (signal?.aborted !== true) {
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+
+      signal?.addEventListener(
+        "abort",
+        () => {
+          resolve(undefined);
+        },
+        { once: true }
+      );
+
+      await promise;
+    }
+
+    await Bun.sleep(20);
+    onSettled?.();
+
+    return { status: "cancelled", reason: "abort" };
+  };
+
+describe("Mid-turn Agent Question crash, premature end_turn, and overlap handling", () => {
+  it("aborts and awaits active prompt on mid-question agy crash during a prompt Step and persists failed Run (agy-error) with interrupted question round", async () => {
+    const projectDir = makeTempProject(makePromptPipelineConfig());
+    using store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-crash-step-1",
+          elicitations: [
+            {
+              id: "elic-crash-step",
+              requestedSchema: SINGLE_QUESTION_SCHEMA,
+              crashAfterMs: 40,
+              crashExitCode: 1,
+              crashStderr: "fatal: agy crashed mid-question\n",
+            },
+          ],
+        },
+      ],
+    });
+
+    let promptSettled = false;
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env({ PATH: process.env.PATH }),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: makeWaitingAbortDriver(() => {
+          promptSettled = true;
+        }),
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(42),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
+
+      expect(promptSettled).toBe(true);
+      expect(result.exitCode).toBe(1);
+
+      const saved = store.getRun(store.listRuns()[0]?.id ?? "");
+      expect(saved?.status).toBe("failed");
+      expect(saved?.failure?.kind).toBe("prompt-step-failed");
+      expect(saved?.steps[0]?.status).toBe("failed");
+
+      if (saved?.steps[0]?.detail.stepType === "prompt") {
+        expect(saved.steps[0].detail.failure?.kind).toBe("agy-error");
+        expect(saved.steps[0].detail.agentQuestions).toHaveLength(1);
+        expect(saved.steps[0].detail.agentQuestions[0]?.outcome).toBe(
+          "interrupted"
+        );
+      }
+
+      const inboundMethods = harness
+        .readTranscript()
+        .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+        .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+      expect(inboundMethods).not.toContain("session/cancel");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("aborts and awaits active prompt on mid-question agy crash during a prompt Outcome Handler and persists failed Run (agy-error) with interrupted question round", async () => {
+    const config: HopperConfig = {
+      version: 1,
+      defaultPipeline: "work",
+      flow: DEFAULT_FLOW_FILTER,
+      pipelines: {
+        work: makeRetryPipeline(),
+      },
+    };
+
+    const projectDir = makeTempProject(config);
+    using store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-crash-handler-1",
+          elicitations: [
+            {
+              id: "elic-crash-handler",
+              requestedSchema: SINGLE_QUESTION_SCHEMA,
+              crashAfterMs: 40,
+              crashExitCode: 2,
+              crashStderr: "fatal: handler crashed mid-question\n",
+            },
+          ],
+        },
+      ],
+    });
+
+    let promptSettled = false;
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env({ PATH: process.env.PATH }),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: makeWaitingAbortDriver(() => {
+          promptSettled = true;
+        }),
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            signal: null,
+            stdout: "",
+            stderr: "tests failed\n",
+          }),
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(42),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
+
+      expect(promptSettled).toBe(true);
+      expect(result.exitCode).toBe(1);
+
+      const saved = store.getRun(store.listRuns()[0]?.id ?? "");
+      expect(saved?.status).toBe("failed");
+      expect(saved?.failure?.kind).toBe("outcome-handler-failed");
+      expect(saved?.steps[0]?.status).toBe("failed");
+
+      if (saved?.steps[0]?.detail.stepType === "command") {
+        const handler = saved.steps[0].detail.attempts[0]?.outcomeHandler;
+        expect(handler?.handlerAction).toBe("prompt");
+
+        if (handler?.handlerAction === "prompt") {
+          expect(handler.status).toBe("failed");
+          expect(handler.failure?.kind).toBe("agy-error");
+          expect(handler.agentQuestions).toHaveLength(1);
+          expect(handler.agentQuestions[0]?.outcome).toBe("interrupted");
+        }
+      }
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("aborts active prompt and fails Run as agy-error on premature session/prompt end_turn", async () => {
+    const projectDir = makeTempProject(makePromptPipelineConfig());
+    using store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-premature-end-1",
+          elicitations: [
+            {
+              id: "elic-premature-end",
+              requestedSchema: SINGLE_QUESTION_SCHEMA,
+              endTurnAfterMs: 40,
+            },
+          ],
+        },
+      ],
+    });
+
+    let promptSettled = false;
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env({ PATH: process.env.PATH }),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: makeWaitingAbortDriver(() => {
+          promptSettled = true;
+        }),
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(42),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
+
+      expect(promptSettled).toBe(true);
+      expect(result.exitCode).toBe(1);
+
+      const saved = store.getRun(store.listRuns()[0]?.id ?? "");
+      expect(saved?.status).toBe("failed");
+      expect(saved?.failure?.kind).toBe("prompt-step-failed");
+
+      if (saved?.steps[0]?.detail.stepType === "prompt") {
+        expect(saved.steps[0].detail.failure?.kind).toBe("agy-error");
+        expect(saved.steps[0].detail.agentQuestions).toHaveLength(1);
+        expect(saved.steps[0].detail.agentQuestions[0]?.outcome).toBe(
+          "interrupted"
+        );
+      }
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("auto-declines overlapping ask_question while round 1 is active without corrupting round 1 or writing to stderr", async () => {
+    const projectDir = makeTempProject(makePromptPipelineConfig());
+    using store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-overlap-1",
+          elicitations: [
+            {
+              id: "elic-primary-1",
+              requestedSchema: SINGLE_QUESTION_SCHEMA,
+              overlappingElicitations: [
+                {
+                  id: "elic-overlap-in-run",
+                  delayMs: 15,
+                  requestedSchema: SINGLE_QUESTION_SCHEMA,
+                },
+              ],
+            },
+          ],
+          finalChunks: ["Done after primary answer."],
+        },
+      ],
+    });
+
+    let driverCalls = 0;
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env({ PATH: process.env.PATH }),
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async ({ questions }) => {
+          driverCalls += 1;
+          await Bun.sleep(60);
+
+          return {
+            status: "completed",
+            answers: questions.map((question) => ({
+              status: "answered" as const,
+              questionIndex: question.index,
+              selectedValues: ["jwt"],
+              otherText: null,
+            })),
+            scrollbackLines: [],
+          };
+        },
+      },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(42),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
+
+      expect(result.exitCode).toBe(0);
+      expect(driverCalls).toBe(1);
+      expect(fake.stderrLines).toEqual([]);
+
+      const wireIn = harness
+        .readTranscript()
+        .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+        .map((entry) => (entry.kind === "wire" ? entry.message : null));
+
+      expect(
+        wireIn.find((msg) => msg?.id === "elic-overlap-in-run")?.result
+      ).toEqual({ action: "decline" });
+
+      const saved = store.getRun(store.listRuns()[0]?.id ?? "");
+      expect(saved?.status).toBe("succeeded");
+
+      if (saved?.steps[0]?.detail.stepType === "prompt") {
+        expect(saved.steps[0].detail.agentQuestions).toHaveLength(1);
+        expect(saved.steps[0].detail.agentQuestions[0]?.outcome).toBe(
+          "answered"
+        );
+      }
     } finally {
       harness.cleanup();
     }

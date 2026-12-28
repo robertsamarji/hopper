@@ -593,7 +593,7 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
       round: 1,
       message: "Clarify approach for [REDACTED]",
       precedingContext: "Context before round 1 ([REDACTED])",
-      keys: ["message", "precedingContext", "questions", "round"],
+      keys: ["message", "precedingContext", "questions", "round", "signal"],
       questions: [
         {
           index: 1,
@@ -1107,6 +1107,10 @@ const createMockAcpProcess = () => {
     stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}\n`);
   };
 
+  const emitRawChunk = (chunk: string): void => {
+    stdout.write(chunk);
+  };
+
   const emitClose = (code: number | null = 0): void => {
     for (const listener of closeListeners) {
       listener(code, null);
@@ -1124,9 +1128,28 @@ const createMockAcpProcess = () => {
     sentMessages,
     receivedSignals,
     emitMessage,
+    emitRawChunk,
     emitClose,
     emitError,
   };
+};
+
+const waitForAbortSignal = async (signal: AbortSignal): Promise<void> => {
+  if (signal.aborted) {
+    return;
+  }
+
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+
+  signal.addEventListener(
+    "abort",
+    () => {
+      resolve(undefined);
+    },
+    { once: true }
+  );
+
+  await promise;
 };
 
 describe("createAgyTurnTransport.promptTurn (private factory seams: fake clock & spawn errors)", () => {
@@ -1293,6 +1316,613 @@ describe("createAgyTurnTransport.promptTurn (private factory seams: fake clock &
       expect(asyncResult.message).toContain("[REDACTED]");
       expect(asyncResult.message).not.toContain(TOKEN_AUTH.token);
     }
+  });
+
+  it("aborts and awaits an active Agent Question on mid-question crash and classifies as agy-error", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-crash-mid-q",
+          elicitations: [
+            {
+              id: "elic-crash-1",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Proceed?",
+                    oneOf: [{ const: "yes", title: "Yes" }],
+                  },
+                },
+              },
+              crashAfterMs: 40,
+              crashExitCode: 1,
+              crashStderr: "fatal: agent crashed mid-question\n",
+            },
+          ],
+        },
+      ],
+    });
+
+    let questionSettledBeforeTurnReturn = false;
+    let observedSignalAborted = false;
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Ask and crash.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onAgentQuestion: async (request) => {
+        await waitForAbortSignal(request.signal);
+
+        observedSignalAborted = request.signal.aborted;
+        // Simulate async teardown (clearing picker / resolving lifecycle) after abort.
+        await Bun.sleep(30);
+        questionSettledBeforeTurnReturn = true;
+
+        return { kind: "cancel" };
+      },
+    });
+
+    expect(observedSignalAborted).toBe(true);
+    expect(questionSettledBeforeTurnReturn).toBe(true);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(1);
+    }
+
+    const inboundMethods = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+    expect(inboundMethods).not.toContain("session/cancel");
+  });
+
+  it("aborts and awaits an open Agent Question and fails as agy-error on premature end_turn", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-premature-end",
+          elicitations: [
+            {
+              id: "elic-premature-1",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Pick an option",
+                    oneOf: [{ const: "a", title: "A" }],
+                  },
+                },
+              },
+              endTurnAfterMs: 40,
+            },
+          ],
+        },
+      ],
+    });
+
+    let questionSettledBeforeTurnReturn = false;
+    let observedAbort = false;
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Ask then end turn prematurely.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onAgentQuestion: async (request) => {
+        await waitForAbortSignal(request.signal);
+
+        observedAbort = request.signal.aborted;
+        await Bun.sleep(30);
+        questionSettledBeforeTurnReturn = true;
+
+        return { kind: "cancel" };
+      },
+    });
+
+    expect(observedAbort).toBe(true);
+    expect(questionSettledBeforeTurnReturn).toBe(true);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.message).toContain("Agent Question");
+    }
+
+    const inboundMethods = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message.method : null));
+
+    expect(inboundMethods).not.toContain("session/cancel");
+  });
+
+  it("auto-declines overlapping ask_question without calling handler or stderr callback and ignores late elicitations after teardown", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-overlap-late",
+          elicitations: [
+            {
+              id: "elic-primary",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Primary question",
+                    oneOf: [{ const: "yes", title: "Yes" }],
+                  },
+                },
+              },
+              overlappingElicitations: [
+                {
+                  id: "elic-overlap-1",
+                  delayMs: 15,
+                  requestedSchema: {
+                    type: "object",
+                    properties: {
+                      q1: {
+                        type: "string",
+                        title: "Overlapping question",
+                        oneOf: [{ const: "no", title: "No" }],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+          lateElicitationsAfterPromptEnd: [
+            {
+              id: "elic-late-1",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Late question",
+                    oneOf: [{ const: "late", title: "Late" }],
+                  },
+                },
+              },
+            },
+          ],
+          finalChunks: ["Completed after primary answer."],
+        },
+      ],
+    });
+
+    let questionCalls = 0;
+    const declinedWarnings: string[] = [];
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Handle overlap and late elicitation.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+      onNonAskQuestionDeclined: (warning) => {
+        declinedWarnings.push(warning);
+      },
+      onAgentQuestion: async () => {
+        questionCalls += 1;
+        // Stay open long enough for the overlapping elicitation to arrive.
+        await Bun.sleep(60);
+
+        return {
+          kind: "answer",
+          answers: [
+            {
+              status: "answered",
+              questionIndex: 1,
+              selectedValues: ["yes"],
+              otherText: null,
+            },
+          ],
+        };
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(questionCalls).toBe(1);
+    expect(declinedWarnings).toEqual([]);
+
+    const wireIn = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "wire" && entry.direction === "in")
+      .map((entry) => (entry.kind === "wire" ? entry.message : null));
+
+    const overlapReply = wireIn.find((msg) => msg?.id === "elic-overlap-1");
+    expect(overlapReply?.result).toEqual({ action: "decline" });
+
+    const lateReply = wireIn.find((msg) => msg?.id === "elic-late-1");
+    expect(lateReply).toBeUndefined();
+  });
+
+  it("handles spawn error during an open Agent Question without misclassifying as interrupted or writing to stdin", async () => {
+    const mockProc = createMockAcpProcess();
+    const questionStarted = Promise.withResolvers<undefined>();
+    let questionSettled = false;
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-spawn-err-q" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        mockProc.emitMessage({
+          id: "elic-spawn-err",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Waiting when spawn error fires",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Continue?",
+                  oneOf: [{ const: "yes", title: "Yes" }],
+                },
+              },
+            },
+          },
+        });
+      }
+    });
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+    });
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      onAgentQuestion: async (request) => {
+        questionStarted.resolve(undefined);
+        await waitForAbortSignal(request.signal);
+        await Bun.sleep(20);
+        questionSettled = true;
+
+        return { kind: "cancel" };
+      },
+    });
+
+    await questionStarted.promise;
+    mockProc.emitError(new Error(`EPIPE ${TOKEN_AUTH.token}`));
+
+    const result = await turnPromise;
+
+    expect(questionSettled).toBe(true);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("spawn-error");
+      expect(result.message).toContain("[REDACTED]");
+      expect(result.message).not.toContain(TOKEN_AUTH.token);
+    }
+
+    expect(
+      mockProc.sentMessages.some((msg) => msg.method === "session/cancel")
+    ).toBe(false);
+    expect(
+      mockProc.sentMessages.some((msg) => msg.id === "elic-spawn-err")
+    ).toBe(false);
+  });
+
+  it("handles user answer submission racing with subprocess close without writing to closed stdin or restarting timer", async () => {
+    const fakeClock = createFakeClock();
+    const mockProc = createMockAcpProcess();
+    const questionStarted = Promise.withResolvers<undefined>();
+    const answerGate = Promise.withResolvers<undefined>();
+
+    mockProc.handle.stdin.on("data", () => {
+      const latest = mockProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        mockProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-race-1" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        mockProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        fakeClock.advanceBy(2000);
+        mockProc.emitMessage({
+          id: "elic-race-1",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Race question",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Submit?",
+                  oneOf: [{ const: "yes", title: "Yes" }],
+                },
+              },
+            },
+          },
+        });
+      }
+    });
+
+    const transport = createAgyTurnTransport({
+      spawnAcpProcess: () => mockProc.handle,
+      clock: fakeClock.clock,
+    });
+
+    const turnPromise = transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Race prompt",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      onAgentQuestion: async () => {
+        questionStarted.resolve(undefined);
+        fakeClock.advanceBy(5000);
+        await answerGate.promise;
+        // Simulate cleanup time after close; humanWaitMs must already be frozen at 5000ms.
+        fakeClock.advanceBy(3000);
+
+        return {
+          kind: "answer",
+          answers: [
+            {
+              status: "answered",
+              questionIndex: 1,
+              selectedValues: ["yes"],
+              otherText: null,
+            },
+          ],
+        };
+      },
+    });
+
+    await questionStarted.promise;
+    // Close subprocess and resolve the user's answer in the same tick.
+    mockProc.handle.stdin.end();
+    mockProc.emitClose(1);
+    answerGate.resolve(undefined);
+
+    const result = await turnPromise;
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(1);
+      expect(result.activeExecutionMs).toBe(2000);
+      expect(result.humanWaitMs).toBe(5000);
+    }
+
+    expect(mockProc.sentMessages.some((msg) => msg.id === "elic-race-1")).toBe(
+      false
+    );
+    expect(
+      mockProc.sentMessages.some((msg) => msg.method === "session/cancel")
+    ).toBe(false);
+  });
+
+  it("ignores late elicitation/create arriving in the same stdout chunk as session/prompt response or during teardown window", async () => {
+    const sameChunkProc = createMockAcpProcess();
+    let sameChunkQuestionCalls = 0;
+
+    sameChunkProc.handle.stdin.on("data", () => {
+      const latest = sameChunkProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        sameChunkProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        sameChunkProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-same-chunk" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        sameChunkProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        // Emit session/prompt completion AND a trailing elicitation/create in a single stdout write.
+        const promptDone = JSON.stringify({
+          jsonrpc: "2.0",
+          id: latestId,
+          result: { stopReason: "end_turn" },
+        });
+
+        const lateElicitation = JSON.stringify({
+          jsonrpc: "2.0",
+          id: "elic-same-chunk",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Trailing question in same chunk",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Late?",
+                  oneOf: [{ const: "yes", title: "Yes" }],
+                },
+              },
+            },
+          },
+        });
+
+        sameChunkProc.emitRawChunk(`${promptDone}\n${lateElicitation}\n`);
+        queueMicrotask(() => {
+          sameChunkProc.emitClose(0);
+        });
+      }
+    });
+
+    const sameChunkTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => sameChunkProc.handle,
+    });
+
+    const sameChunkResult = await sameChunkTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Same chunk test",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      onAgentQuestion: async () => {
+        sameChunkQuestionCalls += 1;
+
+        return await Promise.resolve({ kind: "cancel" });
+      },
+    });
+
+    expect(sameChunkResult.ok).toBe(true);
+    expect(sameChunkQuestionCalls).toBe(0);
+    expect(
+      sameChunkProc.sentMessages.some((msg) => msg.id === "elic-same-chunk")
+    ).toBe(false);
+
+    // Also verify a late elicitation arriving after teardown starts (external signal abort) is ignored.
+    const teardownProc = createMockAcpProcess();
+    const abortController = new AbortController();
+    let teardownQuestionCalls = 0;
+
+    teardownProc.handle.stdin.on("data", () => {
+      const latest = teardownProc.sentMessages.at(-1);
+
+      if (latest === undefined) {
+        return;
+      }
+
+      const latestId = latest.id ?? null;
+
+      if (latest.method === "initialize") {
+        teardownProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/new") {
+        teardownProc.emitMessage({
+          id: latestId,
+          result: { sessionId: "sess-teardown-window" },
+        });
+      } else if (
+        latest.method === "session/set_model" ||
+        latest.method === "session/set_mode"
+      ) {
+        teardownProc.emitMessage({ id: latestId, result: {} });
+      } else if (latest.method === "session/prompt") {
+        abortController.abort();
+      } else if (latest.method === "session/cancel") {
+        // Agent sends a late elicitation during teardown before closing.
+        teardownProc.emitMessage({
+          id: "elic-during-teardown",
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Late during teardown",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Late?",
+                  oneOf: [{ const: "yes", title: "Yes" }],
+                },
+              },
+            },
+          },
+        });
+        teardownProc.emitClose(0);
+      }
+    });
+
+    const teardownTransport = createAgyTurnTransport({
+      spawnAcpProcess: () => teardownProc.handle,
+    });
+
+    const teardownResult = await teardownTransport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 10,
+      promptText: "Teardown window test",
+      cwd: "/workspace/repo",
+      auth: TOKEN_AUTH,
+      signal: abortController.signal,
+      onAgentQuestion: async () => {
+        teardownQuestionCalls += 1;
+
+        return await Promise.resolve({ kind: "cancel" });
+      },
+    });
+
+    expect(teardownResult.ok).toBe(false);
+
+    if (!teardownResult.ok) {
+      expect(teardownResult.kind).toBe("interrupted");
+    }
+
+    expect(teardownQuestionCalls).toBe(0);
+    expect(
+      teardownProc.sentMessages.some((msg) => msg.id === "elic-during-teardown")
+    ).toBe(false);
   });
 });
 
