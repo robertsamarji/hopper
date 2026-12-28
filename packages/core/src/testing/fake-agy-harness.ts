@@ -15,6 +15,8 @@ import { z } from "zod";
 const JsonValueSchema = z.json();
 const JsonObjectSchema = z.record(z.string(), JsonValueSchema);
 
+export type FakeAgyJsonValue = z.infer<typeof JsonValueSchema>;
+
 export type FakeAgyJsonObject = z.infer<typeof JsonObjectSchema>;
 
 export interface FakeAgyPermissionRequestScript {
@@ -50,6 +52,14 @@ export interface FakeAgyElicitationScript extends FakeAgyBaseElicitationScript {
   overlappingElicitations?: FakeAgyOverlappingElicitationScript[];
 }
 
+export interface FakeAgyUnknownServerRequestScript {
+  id?: string | number;
+  method: string;
+  params?: FakeAgyJsonValue;
+  chunksBefore?: string[];
+  chunksAfter?: string[];
+}
+
 export type FakeAgyAcpStartupMethod =
   | "initialize"
   | "session/new"
@@ -66,6 +76,7 @@ export interface FakeAgyAcpTurnScript {
   prePromptChunks?: string[];
   permissionRequests?: FakeAgyPermissionRequestScript[];
   elicitations?: FakeAgyElicitationScript[];
+  unknownServerRequests?: FakeAgyUnknownServerRequestScript[];
   lateElicitationsAfterPromptEnd?: FakeAgyBaseElicitationScript[];
   finalChunks?: string[];
   stderr?: string;

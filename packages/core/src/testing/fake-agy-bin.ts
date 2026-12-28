@@ -7,6 +7,8 @@ import { z } from "zod";
 const JsonValueSchema = z.json();
 const JsonObjectSchema = z.record(z.string(), JsonValueSchema);
 
+type JsonValue = z.infer<typeof JsonValueSchema>;
+
 type JsonObject = z.infer<typeof JsonObjectSchema>;
 
 const FakePermissionRequestScriptSchema = z.looseObject({
@@ -52,6 +54,14 @@ const FakeElicitationScriptSchema = FakeBaseElicitationScriptSchema.extend({
     .optional(),
 });
 
+const FakeUnknownServerRequestScriptSchema = z.looseObject({
+  id: z.union([z.string(), z.number()]).optional(),
+  method: z.string(),
+  params: JsonValueSchema.optional(),
+  chunksBefore: z.array(z.string()).optional(),
+  chunksAfter: z.array(z.string()).optional(),
+});
+
 const FakeAcpStartupMethodSchema = z.enum([
   "initialize",
   "session/new",
@@ -69,6 +79,9 @@ const FakeAcpTurnScriptSchema = z.looseObject({
   prePromptChunks: z.array(z.string()).optional(),
   permissionRequests: z.array(FakePermissionRequestScriptSchema).optional(),
   elicitations: z.array(FakeElicitationScriptSchema).optional(),
+  unknownServerRequests: z
+    .array(FakeUnknownServerRequestScriptSchema)
+    .optional(),
   lateElicitationsAfterPromptEnd: z
     .array(FakeBaseElicitationScriptSchema)
     .optional(),
@@ -135,6 +148,7 @@ const InboundJsonRpcSchema = z.looseObject({
   method: z.string().optional(),
   params: JsonObjectSchema.optional(),
   result: JsonObjectSchema.optional(),
+  error: JsonObjectSchema.optional(),
 });
 
 const NonEmptyStringSchema = z.string().min(1);
@@ -299,9 +313,9 @@ interface AcpServerState {
   finishPrompt: (stopReason: string) => void;
   emitChunk: (text: string) => void;
   sendServerRequest: (
-    id: string,
+    id: string | number,
     method: string,
-    params: JsonObject
+    params?: JsonValue
   ) => Promise<JsonObject | null>;
 }
 
@@ -316,6 +330,32 @@ const waitForCancelSignal = async (state: AcpServerState): Promise<void> => {
   });
 
   await promise;
+};
+
+const runUnknownServerRequests = async (
+  state: AcpServerState,
+  nextSeq: () => number
+): Promise<void> => {
+  await runSequential(state.script.unknownServerRequests ?? [], async (req) => {
+    if (state.cancelled) {
+      return;
+    }
+
+    for (const chunk of req.chunksBefore ?? []) {
+      state.emitChunk(chunk);
+    }
+
+    const reqId = req.id ?? `unknown-${nextSeq()}`;
+    const reply = await state.sendServerRequest(reqId, req.method, req.params);
+
+    if (state.cancelled || reply === null) {
+      return;
+    }
+
+    for (const chunk of req.chunksAfter ?? []) {
+      state.emitChunk(chunk);
+    }
+  });
 };
 
 const executePromptScript = async (
@@ -466,6 +506,13 @@ const executePromptScript = async (
     return;
   }
 
+  await runUnknownServerRequests(state, () => {
+    const seq = serverRequestSeq;
+    serverRequestSeq += 1;
+
+    return seq;
+  });
+
   if (state.script.delayBeforeFinalMs !== undefined && !state.cancelled) {
     await Promise.race([
       Bun.sleep(state.script.delayBeforeFinalMs),
@@ -543,7 +590,9 @@ const handleAcpClientMessage = (
   msg: InboundJsonRpc
 ): void => {
   if (msg.method === undefined && msg.id !== undefined) {
-    state.pendingClientResponses.get(String(msg.id))?.(msg.result ?? {});
+    state.pendingClientResponses.get(String(msg.id))?.(
+      msg.error ?? msg.result ?? {}
+    );
 
     return;
   }
@@ -693,18 +742,25 @@ const runAcpMode = (): void => {
     },
     sendServerRequest: async (id, method, params) => {
       const { promise, resolve } = Promise.withResolvers<JsonObject | null>();
+      const idKey = String(id);
 
-      state.pendingClientResponses.set(id, (result) => {
-        state.pendingClientResponses.delete(id);
-        resolve(result);
+      state.pendingClientResponses.set(idKey, (response) => {
+        state.pendingClientResponses.delete(idKey);
+        resolve(response);
       });
 
       state.cancelResolvers.push(() => {
-        state.pendingClientResponses.delete(id);
+        state.pendingClientResponses.delete(idKey);
         resolve(null);
       });
 
-      sendMessage({ id, method, params });
+      const payload: JsonObject = { id, method };
+
+      if (params !== undefined) {
+        payload.params = params;
+      }
+
+      sendMessage(payload);
 
       return await promise;
     },
