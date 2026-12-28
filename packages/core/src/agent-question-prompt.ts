@@ -528,9 +528,25 @@ const withRawTtySession = async <T>(
   emitKeypressEvents(stdin);
 
   const wasRaw = Boolean(stdin.isRaw);
+  let restored = false;
+
+  const restoreTerminal = (): void => {
+    if (restored) {
+      return;
+    }
+
+    restored = true;
+    stdout.write(SHOW_CURSOR);
+    stdin.setRawMode?.(wasRaw);
+
+    if (!wasRaw) {
+      stdin.pause();
+    }
+  };
 
   stdin.setRawMode?.(true);
   stdin.resume();
+  process.once("exit", restoreTerminal);
 
   const queue: KeyReadResult[] = [];
   let pendingResolve: ((item: KeyReadResult) => void) | null = null;
@@ -593,16 +609,12 @@ const withRawTtySession = async <T>(
   try {
     return await run(readKey);
   } finally {
+    process.off("exit", restoreTerminal);
     stdin.off("keypress", onKeypress);
     stdin.off("end", onStreamEnded);
     stdin.off("close", onStreamEnded);
     signal?.removeEventListener("abort", onAbort);
-    stdout.write(SHOW_CURSOR);
-    stdin.setRawMode?.(wasRaw);
-
-    if (!wasRaw) {
-      stdin.pause();
-    }
+    restoreTerminal();
   }
 };
 
