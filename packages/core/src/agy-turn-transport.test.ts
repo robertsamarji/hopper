@@ -2746,6 +2746,469 @@ describe("createAgyTurnTransport.promptTurn (private factory seams: fake clock &
   });
 });
 
+const MethodNameSchema = z.string();
+
+const runWireMatrixTurn = async (options: {
+  conversationId?: string;
+  permissions?: "auto" | "plan";
+  timeoutSeconds?: number;
+  promptText: string;
+  closeOnStdinFinish?: boolean;
+  onNonAskQuestionDeclined?: (warning: string) => void;
+  onRequest: (
+    method: string,
+    id: WireMessage[string],
+    proc: ReturnType<typeof createMockAcpProcess>
+  ) => void;
+}) => {
+  const mockProc = createMockAcpProcess();
+
+  if (options.closeOnStdinFinish === true) {
+    mockProc.handle.stdin.on("finish", () => {
+      mockProc.emitClose(0);
+    });
+  }
+
+  mockProc.handle.stdin.on("data", () => {
+    const latest = mockProc.sentMessages.at(-1);
+
+    if (latest === undefined) {
+      return;
+    }
+
+    const parsedMethod = MethodNameSchema.safeParse(latest.method);
+
+    if (!parsedMethod.success) {
+      return;
+    }
+
+    options.onRequest(parsedMethod.data, latest.id ?? null, mockProc);
+  });
+
+  const transport = createAgyTurnTransport({
+    spawnAcpProcess: () => mockProc.handle,
+  });
+
+  const result = await transport.promptTurn({
+    model: "gemini-4-hydrogen-low",
+    permissions: options.permissions ?? "auto",
+    timeoutSeconds: options.timeoutSeconds ?? 10,
+    promptText: options.promptText,
+    conversationId: options.conversationId,
+    cwd: "/workspace/repo",
+    auth: TOKEN_AUTH,
+    onNonAskQuestionDeclined: options.onNonAskQuestionDeclined,
+  });
+
+  return { result, mockProc };
+};
+
+const completePrompt = (
+  id: WireMessage[string],
+  proc: ReturnType<typeof createMockAcpProcess>,
+  text: string,
+  extraPromptReply: WireMessage = {}
+): void => {
+  proc.emitMessage({
+    method: "session/update",
+    params: {
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      },
+    },
+  });
+  proc.emitMessage({
+    id,
+    result: { stopReason: "end_turn" },
+    ...extraPromptReply,
+  });
+  queueMicrotask(() => {
+    proc.emitClose(0);
+  });
+};
+
+describe("createAgyTurnTransport.promptTurn (JSON-RPC 2.0 wire-shape normalization)", () => {
+  it("settles initialize, session/resume, session/set_model, session/set_config_option, and session/set_mode on null and non-object results", async () => {
+    const { result: nullResult } = await runWireMatrixTurn({
+      conversationId: "sess-resume-null",
+      promptText: "Resume with null results",
+      onRequest: (method, id, proc) => {
+        if (method === "session/prompt") {
+          completePrompt(id, proc, "Null results ok.");
+
+          return;
+        }
+
+        proc.emitMessage({ id, result: null });
+      },
+    });
+
+    expect(nullResult.ok).toBe(true);
+
+    if (nullResult.ok) {
+      expect(nullResult.conversationId).toBe("sess-resume-null");
+      expect(nullResult.response).toBe("Null results ok.");
+    }
+
+    const { result: nonObjectResult } = await runWireMatrixTurn({
+      conversationId: "sess-resume-non-obj",
+      permissions: "plan",
+      promptText: "Resume with non-object results",
+      onRequest: (method, id, proc) => {
+        if (method === "initialize") {
+          proc.emitMessage({ id, result: true });
+        } else if (method === "session/resume") {
+          proc.emitMessage({ id, result: "resumed" });
+        } else if (method === "session/set_model") {
+          proc.emitMessage({
+            id,
+            error: { code: -32_601, message: "Method not found" },
+          });
+        } else if (method === "session/set_config_option") {
+          proc.emitMessage({ id, result: 42 });
+        } else if (method === "session/set_mode") {
+          proc.emitMessage({ id, result: ["ok"] });
+        } else if (method === "session/prompt") {
+          completePrompt(id, proc, "Non-object results ok.");
+        }
+      },
+    });
+
+    expect(nonObjectResult.ok).toBe(true);
+
+    if (nonObjectResult.ok) {
+      expect(nonObjectResult.conversationId).toBe("sess-resume-non-obj");
+      expect(nonObjectResult.response).toBe("Non-object results ok.");
+    }
+  });
+
+  it("fails session/new cleanly with a missing-sessionId error on null or non-object results", async () => {
+    const invalidResults: (null | boolean | string | number | string[])[] = [
+      null,
+      true,
+      "sess-primitive",
+      123,
+      ["sess-array"],
+    ];
+
+    await Promise.all(
+      invalidResults.map(async (badResult) => {
+        const { result } = await runWireMatrixTurn({
+          timeoutSeconds: 5,
+          promptText: "Create session with invalid result",
+          closeOnStdinFinish: true,
+          onRequest: (method, id, proc) => {
+            if (method === "initialize") {
+              proc.emitMessage({ id, result: {} });
+            } else if (method === "session/new") {
+              proc.emitMessage({ id, result: badResult });
+            }
+          },
+        });
+
+        expect(result.ok).toBe(false);
+
+        if (!result.ok) {
+          expect(result.kind).toBe("agy-error");
+          expect(result.message).toContain(
+            "`session/new` did not return a valid `sessionId`."
+          );
+        }
+      })
+    );
+  });
+
+  it("treats error: null alongside result as a successful response", async () => {
+    const { result } = await runWireMatrixTurn({
+      promptText: "Handle error: null",
+      onRequest: (method, id, proc) => {
+        if (method === "initialize") {
+          proc.emitMessage({ id, result: {}, error: null });
+        } else if (method === "session/new") {
+          proc.emitMessage({
+            id,
+            result: { sessionId: "sess-error-null" },
+            error: null,
+          });
+        } else if (
+          method === "session/set_model" ||
+          method === "session/set_mode"
+        ) {
+          proc.emitMessage({ id, result: null, error: null });
+        } else if (method === "session/prompt") {
+          completePrompt(id, proc, "Completed with error: null.", {
+            error: null,
+          });
+        }
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-error-null");
+      expect(result.response).toBe("Completed with error: null.");
+    }
+  });
+
+  it("gives non-null error precedence over result, preserves -32601 fallback, and tolerates nullable error sub-fields", async () => {
+    // 1. -32601 with message: null and result: null still falls back from session/set_model to session/set_config_option
+    const { result: fallbackResult, mockProc: fallbackProc } =
+      await runWireMatrixTurn({
+        promptText: "Fallback on -32601 with null message",
+        onRequest: (method, id, proc) => {
+          if (method === "initialize") {
+            proc.emitMessage({ id, result: {} });
+          } else if (method === "session/new") {
+            proc.emitMessage({
+              id,
+              result: { sessionId: "sess-err-fallback" },
+            });
+          } else if (method === "session/set_model") {
+            proc.emitMessage({
+              id,
+              result: null,
+              error: { code: -32_601, message: null },
+            });
+          } else if (method === "session/set_config_option") {
+            proc.emitMessage({ id, result: null });
+          } else if (method === "session/set_mode") {
+            proc.emitMessage({ id, result: {} });
+          } else if (method === "session/prompt") {
+            completePrompt(id, proc, "Fallback succeeded.");
+          }
+        },
+      });
+
+    expect(fallbackResult.ok).toBe(true);
+    expect(fallbackProc.sentMessages.map((msg) => msg.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_model",
+      "session/set_config_option",
+      "session/set_mode",
+      "session/prompt",
+    ]);
+
+    // 2. Non-null error object takes precedence over both result: null and object result, tolerating null code/message
+    const errorCases: {
+      label: string;
+      payload: WireMessage;
+      expectedDetail: string;
+    }[] = [
+      {
+        label: "error with object result",
+        payload: {
+          result: { sessionId: "sess-should-not-win" },
+          error: { code: -32_000, message: "session creation failed" },
+        },
+        expectedDetail: "session creation failed",
+      },
+      {
+        label: "error with null message and null result",
+        payload: {
+          result: null,
+          error: { code: -32_000, message: null },
+        },
+        expectedDetail: "-32000",
+      },
+      {
+        label: "error with null code",
+        payload: {
+          result: null,
+          error: { code: null, message: "nullable code failure" },
+        },
+        expectedDetail: "nullable code failure",
+      },
+      {
+        label: "error with both code and message null",
+        payload: {
+          result: null,
+          error: { code: null, message: null },
+        },
+        expectedDetail: "{}",
+      },
+    ];
+
+    await Promise.all(
+      errorCases.map(async ({ label, payload, expectedDetail }) => {
+        const { result } = await runWireMatrixTurn({
+          timeoutSeconds: 5,
+          promptText: label,
+          closeOnStdinFinish: true,
+          onRequest: (method, id, proc) => {
+            if (method === "initialize") {
+              proc.emitMessage({ id, result: {} });
+            } else if (method === "session/new") {
+              proc.emitMessage({ id, ...payload });
+            }
+          },
+        });
+
+        expect(result.ok).toBe(false);
+
+        if (!result.ok) {
+          expect(result.kind).toBe("agy-error");
+          expect(result.message).toContain(expectedDetail);
+        }
+      })
+    );
+  });
+
+  it("treats incoming messages with id: null as non-replyable and never matches pending requests", async () => {
+    const { result, mockProc } = await runWireMatrixTurn({
+      promptText: "Ignore id: null",
+      onRequest: (method, id, proc) => {
+        if (method === "initialize") {
+          // Emit stray id: null response/error before the real reply — must not settle initialize
+          proc.emitMessage({
+            id: null,
+            error: { code: -32_000, message: "stray null-id error" },
+          });
+          proc.emitMessage({ id: null, result: {} });
+          proc.emitMessage({ id, result: {} });
+        } else if (method === "session/new") {
+          proc.emitMessage({ id, result: { sessionId: "sess-null-id" } });
+        } else if (
+          method === "session/set_model" ||
+          method === "session/set_mode"
+        ) {
+          proc.emitMessage({ id, result: {} });
+        } else if (method === "session/prompt") {
+          // Server-to-client methods with id: null must not receive a JSON-RPC reply
+          proc.emitMessage({
+            id: null,
+            method: "session/request_permission",
+            params: { toolCall: { name: "bash" } },
+          });
+          proc.emitMessage({
+            id: null,
+            method: "elicitation/create",
+            params: { mode: "url", message: "Non-replyable elicitation" },
+          });
+          completePrompt(id, proc, "Survived id: null messages.");
+        }
+      },
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.response).toBe("Survived id: null messages.");
+    }
+
+    // Only the 5 outbound client requests should be written; zero replies for id: null messages
+    expect(mockProc.sentMessages.map((msg) => msg.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_model",
+      "session/set_mode",
+      "session/prompt",
+    ]);
+  });
+
+  it("handles omitted, null, and non-object params on known server-to-client methods without throwing or dropping traffic", async () => {
+    const declinedWarnings: string[] = [];
+
+    const { result, mockProc } = await runWireMatrixTurn({
+      promptText: "Handle sparse params on known methods",
+      onNonAskQuestionDeclined: (warning) => {
+        declinedWarnings.push(warning);
+      },
+      onRequest: (method, id, proc) => {
+        if (method === "initialize") {
+          proc.emitMessage({ id, result: {} });
+        } else if (method === "session/new") {
+          proc.emitMessage({
+            id,
+            result: { sessionId: "sess-sparse-params" },
+          });
+        } else if (
+          method === "session/set_model" ||
+          method === "session/set_mode"
+        ) {
+          proc.emitMessage({ id, result: {} });
+        } else if (method === "session/prompt") {
+          // session/update with omitted, null, array, and primitive params
+          proc.emitMessage({ method: "session/update" });
+          proc.emitMessage({ method: "session/update", params: null });
+          proc.emitMessage({
+            method: "session/update",
+            params: ["positional"],
+          });
+          proc.emitMessage({ method: "session/update", params: 42 });
+
+          // elicitation/create with omitted, null, and array params (must auto-decline cleanly)
+          proc.emitMessage({
+            id: "elic-omitted",
+            method: "elicitation/create",
+          });
+          proc.emitMessage({
+            id: "elic-null",
+            method: "elicitation/create",
+            params: null,
+          });
+          proc.emitMessage({
+            id: "elic-array",
+            method: "elicitation/create",
+            params: ["positional"],
+          });
+
+          // session/request_permission with omitted, null, and primitive params (must auto-reject cleanly)
+          proc.emitMessage({
+            id: "perm-omitted",
+            method: "session/request_permission",
+          });
+          proc.emitMessage({
+            id: "perm-null",
+            method: "session/request_permission",
+            params: null,
+          });
+          proc.emitMessage({
+            id: "perm-primitive",
+            method: "session/request_permission",
+            params: "unexpected",
+          });
+
+          // Subsequent valid traffic must still be processed normally
+          completePrompt(id, proc, "Traffic after sparse params.");
+        }
+      },
+    });
+
+    // 3 permission denials occurred -> permission-denied, while preserving subsequent response text
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.deniedActions).toHaveLength(3);
+      expect(result.stdout).toBe("Traffic after sparse params.");
+    }
+
+    expect(declinedWarnings).toHaveLength(3);
+
+    const repliesById = new Map(
+      mockProc.sentMessages
+        .filter((msg) => msg.method === undefined && msg.id !== undefined)
+        .map((msg) => [msg.id, msg.result])
+    );
+
+    expect(repliesById.get("elic-omitted")).toEqual({ action: "decline" });
+    expect(repliesById.get("elic-null")).toEqual({ action: "decline" });
+    expect(repliesById.get("elic-array")).toEqual({ action: "decline" });
+    expect(repliesById.get("perm-omitted")).toEqual({
+      outcome: { outcome: "selected", optionId: "deny" },
+    });
+    expect(repliesById.get("perm-null")).toEqual({
+      outcome: { outcome: "selected", optionId: "deny" },
+    });
+    expect(repliesById.get("perm-primitive")).toEqual({
+      outcome: { outcome: "selected", optionId: "deny" },
+    });
+  });
+});
+
 describe("createAgyTurnTransport.summarizeTurn (isolated print-mode subprocess)", () => {
   it("runs isolated --mode auto --disable-slash-commands summarization with built-in handoff prompt and redacts secrets", async () => {
     const harness = useHarness({
