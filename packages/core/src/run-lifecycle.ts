@@ -201,12 +201,14 @@ export interface CompleteRunLifecycleResult {
 export interface RunLifecycle extends RunLifecycleObserver {
   readonly runId: string | null;
   readonly complete: (result: RunPipelineResult) => CompleteRunLifecycleResult;
+  readonly failUnexpected: (error: Error) => void;
   readonly [Symbol.dispose]: () => void;
 }
 
 export interface BeginRunLifecycleInput {
   issueContext: GitHubIssueContext;
   progressMode?: RunProgressMode;
+  signal?: AbortSignal;
 }
 
 interface CreateRunLifecycleSessionBaseOptions {
@@ -308,7 +310,22 @@ interface ResolvedAgentQuestionRoundResult {
   effectiveWaitMs: number;
 }
 
+const FALLBACK_UNEXPECTED_ERROR_MESSAGE =
+  "Run ended unexpectedly before completion.";
+
 const defaultNow = (): Date => new Date();
+
+const formatUnexpectedErrorMessage = (
+  error: Error,
+  redactor?: SecretRedactor
+): string => {
+  const rawMessage =
+    error.message.trim().length > 0
+      ? error.message
+      : error.name || FALLBACK_UNEXPECTED_ERROR_MESSAGE;
+
+  return redactor === undefined ? rawMessage : redactor.redact(rawMessage);
+};
 
 const noop = (): void => undefined;
 
@@ -346,6 +363,101 @@ const formatRunStoreDegradationWarning = (
   const scopeLabel = trigger === "flow" ? "Flow" : "Run";
 
   return `Run Store persistence disabled for this ${scopeLabel} (${error.reason}): ${error.message}`;
+};
+
+type UnexpectedTerminalStatus = "failed" | "interrupted";
+
+interface UnexpectedFinalizationContext {
+  terminalStatus: UnexpectedTerminalStatus;
+  finishedAt: string;
+  finishedAtMs: number;
+  message: string;
+}
+
+const buildUnexpectedPromptFailure = (
+  context: Pick<UnexpectedFinalizationContext, "terminalStatus" | "message">
+): RunPromptFailure => ({
+  kind: context.terminalStatus === "interrupted" ? "interrupted" : "agy-error",
+  message: context.message,
+  exitCode: null,
+  status: null,
+  finishedReason: null,
+  agyError: null,
+  deniedActions: [],
+  stdout: truncateTail(""),
+  stderr: truncateTail(""),
+});
+
+const buildUnexpectedCommandOutcome = (
+  context: Pick<UnexpectedFinalizationContext, "terminalStatus" | "message">
+): RunCommandOutcome => {
+  if (context.terminalStatus === "interrupted") {
+    return {
+      status: "interrupted",
+      stdout: truncateTail(""),
+      stderr: truncateTail(""),
+    };
+  }
+
+  return {
+    status: "error",
+    errorMessage: context.message,
+    stdout: truncateTail(""),
+    stderr: truncateTail(""),
+  };
+};
+
+const finalizeActiveCommandStepUnexpectedly = (
+  state: ActiveCommandStepState,
+  context: UnexpectedFinalizationContext
+): void => {
+  const { currentAttempt } = state;
+
+  if (currentAttempt !== null && !currentAttempt.finished) {
+    currentAttempt.record.finishedAt = context.finishedAt;
+    currentAttempt.record.durationMs = Math.max(
+      0,
+      context.finishedAtMs - currentAttempt.startedAtMs
+    );
+    currentAttempt.record.outcome = buildUnexpectedCommandOutcome(context);
+    currentAttempt.finished = true;
+  }
+
+  if (currentAttempt !== null && currentAttempt.activeHandler !== null) {
+    const { activeHandler } = currentAttempt;
+    const existing = currentAttempt.record.outcomeHandler;
+
+    const handlerDurationMs = Math.max(
+      0,
+      context.finishedAtMs - activeHandler.startedAtMs
+    );
+
+    if (existing?.handlerAction === "command") {
+      currentAttempt.record.outcomeHandler = {
+        ...existing,
+        finishedAt: context.finishedAt,
+        durationMs: handlerDurationMs,
+        outcome: buildUnexpectedCommandOutcome(context),
+      };
+    } else if (existing?.handlerAction === "prompt") {
+      currentAttempt.record.outcomeHandler = {
+        ...existing,
+        finishedAt: context.finishedAt,
+        durationMs: handlerDurationMs,
+        status: context.terminalStatus,
+        activeExecutionMs: Math.max(
+          0,
+          handlerDurationMs - existing.humanWaitMs
+        ),
+      };
+    }
+
+    currentAttempt.activeHandler = null;
+  }
+
+  state.status = context.terminalStatus;
+  state.finishedAt = context.finishedAt;
+  state.durationMs = Math.max(0, context.finishedAtMs - state.startedAtMs);
 };
 
 const mapPromptFailure = (failure: AgyTurnFailure): RunPromptFailure => ({
@@ -1499,9 +1611,156 @@ export const createRunLifecycleSession = (
       };
     };
 
-    const disposeRun = (): void => {
+    const resolveActiveQuestionUnexpectedly = (
+      context: Pick<
+        UnexpectedFinalizationContext,
+        "finishedAt" | "finishedAtMs"
+      >
+    ): void => {
+      if (activeQuestion === null) {
+        return;
+      }
+
+      const { target } = requireActivePromptTarget("finalizeUnexpected");
+      const existingRound = target.agentQuestions[activeQuestion.roundIndex];
+
+      const unansweredQuestions =
+        existingRound?.outcome === "waiting"
+          ? [...existingRound.questions]
+          : [];
+
+      const waitMs = Math.max(
+        0,
+        context.finishedAtMs - activeQuestion.askedAtMs
+      );
+
+      target.agentQuestions[activeQuestion.roundIndex] = {
+        round: activeQuestion.round,
+        askedAt: activeQuestion.askedAt,
+        resolvedAt: context.finishedAt,
+        precedingContext: activeQuestion.precedingContext,
+        outcome: "interrupted",
+        waitMs,
+        questions: unansweredQuestions,
+      };
+
+      activeQuestion = null;
+
+      if (waitMs > 0) {
+        target.humanWaitMs = Math.max(0, target.humanWaitMs + waitMs);
+        totalHumanWaitMs = Math.max(0, totalHumanWaitMs + waitMs);
+      }
+    };
+
+    const finalizeUnexpected = (message: string): void => {
+      if (completed) {
+        return;
+      }
+
+      completed = true;
       activeSpinnerText = null;
-      view.stopSpinner();
+
+      try {
+        view.stopSpinner();
+      } catch {
+        // Ensure spinner cleanup errors never block Run Store finalization.
+      }
+
+      const finishedDate = now();
+      const finishedAtMs = finishedDate.getTime();
+      const finishedAt = finishedDate.toISOString();
+      const durationMs = Math.max(0, finishedAtMs - runStartedAtMs);
+      const isInterrupted = input.signal?.aborted === true;
+
+      const context: UnexpectedFinalizationContext = {
+        terminalStatus: isInterrupted ? "interrupted" : "failed",
+        finishedAt,
+        finishedAtMs,
+        message,
+      };
+
+      const activeStepName = activeStep?.stepName ?? null;
+
+      if (activeStep !== null) {
+        resolveActiveQuestionUnexpectedly(context);
+
+        if (activeStep.stepType === "prompt") {
+          const stepDurationMs = Math.max(
+            0,
+            context.finishedAtMs - activeStep.startedAtMs
+          );
+
+          if (activeStep.detail.summarization?.status === "running") {
+            activeStep.detail.summarization = {
+              status: context.terminalStatus,
+              model: activeStep.detail.summarization.model,
+              startedAt: activeStep.detail.summarization.startedAt,
+              finishedAt: context.finishedAt,
+              failure: buildUnexpectedPromptFailure(context),
+            };
+          }
+
+          activeStep.status = context.terminalStatus;
+          activeStep.finishedAt = context.finishedAt;
+          activeStep.durationMs = stepDurationMs;
+          activeStep.detail.activeExecutionMs = Math.max(
+            0,
+            stepDurationMs - activeStep.detail.humanWaitMs
+          );
+        } else {
+          finalizeActiveCommandStepUnexpectedly(activeStep, context);
+        }
+
+        persistStep(activeStep);
+      }
+
+      activeStep = null;
+      activeQuestion = null;
+
+      runStoreWrite(runId, (store, activeRunId) => {
+        if (isInterrupted) {
+          store.completeRun(activeRunId, {
+            status: "interrupted",
+            finishedAt: context.finishedAt,
+            durationMs,
+            humanWaitMs: totalHumanWaitMs,
+          });
+
+          return;
+        }
+
+        store.completeRun(activeRunId, {
+          status: "failed",
+          finishedAt: context.finishedAt,
+          durationMs,
+          humanWaitMs: totalHumanWaitMs,
+          failure: {
+            kind: "unexpected-error",
+            stepName: activeStepName,
+            message: context.message,
+          },
+        });
+      });
+    };
+
+    const failUnexpected = (error: Error): void => {
+      finalizeUnexpected(formatUnexpectedErrorMessage(error, options.redactor));
+    };
+
+    const disposeRun = (): void => {
+      try {
+        if (!completed) {
+          finalizeUnexpected(FALLBACK_UNEXPECTED_ERROR_MESSAGE);
+
+          return;
+        }
+
+        activeSpinnerText = null;
+        view.stopSpinner();
+      } catch {
+        // Swallow secondary cleanup errors during disposal so stack unwinding
+        // never replaces the original exception with a SuppressedError.
+      }
     };
 
     return {
@@ -1522,6 +1781,7 @@ export const createRunLifecycleSession = (
       askAgentQuestion,
       resolveAgentQuestion,
       complete,
+      failUnexpected,
       [Symbol.dispose]: disposeRun,
     };
   };

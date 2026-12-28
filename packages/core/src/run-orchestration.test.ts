@@ -790,6 +790,154 @@ describe("createRunExecutionSession", () => {
       `Duration: ${(outcome.durationMs / 1000).toFixed(1)}s`
     );
   });
+
+  it("finalizes the Run as failed with redacted unexpected-error and rethrows when runPipeline throws unexpectedly", async () => {
+    const projectRoot = createTempProject(PROMPT_PIPELINE_CONFIG, {
+      "prompts/plan.md": "Plan #{{issue.number}}",
+    });
+
+    using store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
+    const { factory, events } = createFakeSpinnerFactory();
+
+    const originalError = new Error(
+      "unexpected crash with super-secret-token-value"
+    );
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      tty: {
+        stdoutIsTTY: true,
+        spinner: factory,
+      },
+      store: { kind: "borrowed", store },
+      agy: {
+        transport: {
+          promptTurn: async () => await Promise.reject(originalError),
+          summarizeTurn: async () => await Promise.reject(new Error("unused")),
+        },
+      },
+    });
+
+    using signals = createRunSignalScope(fake.host.signals);
+
+    using session = await createRunExecutionSession({
+      host: fake.host,
+      signals,
+      originRepo: { owner: "acme", repo: "hopper" },
+      projectRoot,
+      selectedPipelineName: "work",
+      selectedPipeline: WORK_PIPELINE,
+      promptSnapshot: new Map([["prompts/plan.md", "Plan #{{issue.number}}"]]),
+      auth: {
+        kind: "token",
+        token: "super-secret-token-value",
+        source: "hopper-env",
+      },
+      trigger: "issue",
+    });
+
+    let caught: Error | null = null;
+
+    try {
+      await session.runIssue({
+        issueContext: makeIssueContext(40),
+      });
+    } catch (error) {
+      caught = error instanceof Error ? error : new Error(String(error));
+    }
+
+    expect(caught).toBe(originalError);
+    expect(caught instanceof SuppressedError).toBe(false);
+
+    const saved = store.listRuns();
+    expect(saved).toHaveLength(1);
+    const persisted = store.getRun(saved[0]?.id ?? "");
+    expect(persisted?.status).toBe("failed");
+    expect(persisted?.failure).toEqual({
+      kind: "unexpected-error",
+      stepName: "plan",
+      message: "unexpected crash with [REDACTED]",
+    });
+    expect(persisted?.steps).toHaveLength(1);
+    expect(persisted?.steps[0]?.status).toBe("failed");
+
+    if (persisted?.steps[0]?.detail.stepType === "prompt") {
+      expect(persisted.steps[0].detail.activeExecutionMs).not.toBeNull();
+    }
+
+    // Active spinner stopped and no completion footer printed
+    expect(events.at(-1)).toBe("stop");
+    expect(fake.stdoutLines.some((line) => line.startsWith("Duration: "))).toBe(
+      false
+    );
+  });
+
+  it("finalizes the Run as interrupted when runPipeline throws after the Run abort signal has fired", async () => {
+    const projectRoot = createTempProject(PROMPT_PIPELINE_CONFIG, {
+      "prompts/plan.md": "Plan #{{issue.number}}",
+    });
+
+    using store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
+    const originalError = new Error("late error after SIGINT");
+    let emitSigint: (() => void) | null = null;
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store },
+      agy: {
+        transport: {
+          promptTurn: async () => {
+            emitSigint?.();
+
+            return await Promise.reject(originalError);
+          },
+          summarizeTurn: async () => await Promise.reject(new Error("unused")),
+        },
+      },
+    });
+
+    emitSigint = () => {
+      fake.emitSignal("SIGINT");
+    };
+
+    using signals = createRunSignalScope(fake.host.signals);
+
+    using session = await createRunExecutionSession({
+      host: fake.host,
+      signals,
+      originRepo: { owner: "acme", repo: "hopper" },
+      projectRoot,
+      selectedPipelineName: "work",
+      selectedPipeline: WORK_PIPELINE,
+      promptSnapshot: new Map([["prompts/plan.md", "Plan #{{issue.number}}"]]),
+      auth: { kind: "gh-cli" },
+      trigger: "issue",
+    });
+
+    let caught: Error | null = null;
+
+    try {
+      await session.runIssue({
+        issueContext: makeIssueContext(41),
+      });
+    } catch (error) {
+      caught = error instanceof Error ? error : new Error(String(error));
+    }
+
+    expect(caught).toBe(originalError);
+
+    const saved = store.listRuns();
+    expect(saved).toHaveLength(1);
+    const persisted = store.getRun(saved[0]?.id ?? "");
+    expect(persisted?.status).toBe("interrupted");
+    expect(persisted?.failure).toBeNull();
+    expect(persisted?.steps).toHaveLength(1);
+    expect(persisted?.steps[0]?.status).toBe("interrupted");
+
+    if (persisted?.steps[0]?.detail.stepType === "prompt") {
+      expect(persisted.steps[0].detail.activeExecutionMs).not.toBeNull();
+    }
+  });
 });
 
 describe("createRunSignalScope", () => {
