@@ -262,6 +262,7 @@ export interface AgyTurnAgentQuestionRequest {
   message: string;
   precedingContext: string;
   questions: AgentQuestion[];
+  signal: AbortSignal;
 }
 
 export type AgyTurnAgentQuestionDecision =
@@ -1123,7 +1124,10 @@ const resolveAgentQuestionDecision = async (
   try {
     return await options.onAgentQuestion(request);
   } catch (error) {
-    if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+    if (
+      request.signal.aborted ||
+      isAnySignalAborted(options.signal, options.forceKillSignal)
+    ) {
       return { kind: "cancel" };
     }
 
@@ -1406,6 +1410,9 @@ interface AcpSessionState {
   protocolErrorMessage: string | null;
   roundCount: number;
   closed: boolean;
+  promptRequestId: number | null;
+  promptSettled: boolean;
+  activeQuestionPromise: Promise<void> | null;
   contextSinceLastQuestion: string[];
   readonly pending: Map<number, PendingRpcRequest>;
   readonly toolCallNames: Map<string, string>;
@@ -1425,6 +1432,9 @@ const createInitialAcpSessionState = (): AcpSessionState => ({
   protocolErrorMessage: null,
   roundCount: 0,
   closed: false,
+  promptRequestId: null,
+  promptSettled: false,
+  activeQuestionPromise: null,
   contextSinceLastQuestion: [],
   pending: new Map<number, PendingRpcRequest>(),
   toolCallNames: new Map<string, string>(),
@@ -1433,20 +1443,58 @@ const createInitialAcpSessionState = (): AcpSessionState => ({
   stderrChunks: [],
 });
 
+const combineQuestionSignal = (
+  turnSignal: AbortSignal,
+  externalSignal?: AbortSignal,
+  forceKillSignal?: AbortSignal
+): AbortSignal => {
+  const signals: AbortSignal[] = [turnSignal];
+
+  if (externalSignal !== undefined) {
+    signals.push(externalSignal);
+  }
+
+  if (forceKillSignal !== undefined) {
+    signals.push(forceKillSignal);
+  }
+
+  return signals.length === 1 ? turnSignal : AbortSignal.any(signals);
+};
+
+const isTurnTearingDown = (
+  state: AcpSessionState,
+  turnSignal: AbortSignal,
+  options: AgyPromptTurnOptions
+): boolean =>
+  state.closed ||
+  state.promptSettled ||
+  turnSignal.aborted ||
+  state.cancelledBySignal ||
+  state.timedOut ||
+  state.unattendedRejectionMessage !== null ||
+  isAnySignalAborted(options.signal, options.forceKillSignal);
+
 const createAcpElicitationHandler =
   (ctx: {
     options: AgyPromptTurnOptions;
     state: AcpSessionState;
     redactor: SecretRedactor;
     timer: PauseableTimer;
+    turnSignal: AbortSignal;
+    questionSignal: AbortSignal;
     sendJsonRpc: (payload: JsonObject) => void;
     sendSessionCancel: () => void;
     scheduleTeardown: () => void;
   }) =>
   async (msg: JsonRpcMessage): Promise<void> => {
-    if (msg.id === undefined) {
+    if (
+      msg.id === undefined ||
+      isTurnTearingDown(ctx.state, ctx.turnSignal, ctx.options)
+    ) {
       return;
     }
+
+    const requestId = msg.id;
 
     const parsedParams = ElicitationCreateParamsSchema.safeParse(
       msg.params ?? {}
@@ -1472,69 +1520,107 @@ const createAcpElicitationHandler =
         questions: internalQuestions,
       })
     ) {
-      ctx.options.onNonAskQuestionDeclined?.(
-        ctx.redactor.redact(
-          `Auto-declined non-ask_question elicitation: ${message}`
-        )
-      );
+      if (ctx.state.activeQuestionPromise === null) {
+        ctx.options.onNonAskQuestionDeclined?.(
+          ctx.redactor.redact(
+            `Auto-declined non-ask_question elicitation: ${message}`
+          )
+        );
+      }
+
       ctx.sendJsonRpc({ id: msg.id, result: { action: "decline" } });
 
       return;
     }
 
-    ctx.state.roundCount += 1;
-
-    const precedingContext = ctx.redactor.redact(
-      ctx.state.contextSinceLastQuestion.join("").trim()
-    );
-
-    ctx.state.contextSinceLastQuestion = [];
-    ctx.timer.pause();
-
-    const decision = await resolveAgentQuestionDecision(ctx.options, {
-      round: ctx.state.roundCount,
-      message: ctx.redactor.redact(message),
-      precedingContext,
-      questions: toPublicAgentQuestions(internalQuestions),
-    });
-
-    if (
-      decision.kind === "cancel" ||
-      ctx.state.cancelledBySignal ||
-      isAnySignalAborted(ctx.options.signal, ctx.options.forceKillSignal)
-    ) {
-      ctx.state.cancelledBySignal = true;
-      ctx.sendSessionCancel();
-      ctx.scheduleTeardown();
+    if (ctx.state.activeQuestionPromise !== null) {
+      ctx.sendJsonRpc({ id: msg.id, result: { action: "decline" } });
 
       return;
     }
 
-    if (decision.kind === "unattended-reject") {
-      ctx.state.unattendedRejectionMessage = ctx.redactor.redact(
-        decision.message
+    const runQuestion = async (): Promise<void> => {
+      ctx.state.roundCount += 1;
+
+      const precedingContext = ctx.redactor.redact(
+        ctx.state.contextSinceLastQuestion.join("").trim()
       );
-      ctx.sendSessionCancel();
-      ctx.scheduleTeardown();
 
-      return;
-    }
+      ctx.state.contextSinceLastQuestion = [];
+      ctx.timer.pause();
 
-    const questionsByIndex = new Map<number, InternalParsedQuestion>();
+      const decision = await resolveAgentQuestionDecision(ctx.options, {
+        round: ctx.state.roundCount,
+        message: ctx.redactor.redact(message),
+        precedingContext,
+        questions: toPublicAgentQuestions(internalQuestions),
+        signal: ctx.questionSignal,
+      });
 
-    for (const question of internalQuestions) {
-      questionsByIndex.set(question.index, question);
-    }
+      const externalAborted = isAnySignalAborted(
+        ctx.options.signal,
+        ctx.options.forceKillSignal
+      );
 
-    ctx.timer.start();
-    ctx.sendJsonRpc({
-      id: msg.id,
-      result: encodeAskQuestionWireResponse(decision.answers, questionsByIndex),
+      const turnEndedWithoutExternalCancel =
+        (ctx.turnSignal.aborted || ctx.state.closed) &&
+        !externalAborted &&
+        !ctx.state.cancelledBySignal;
+
+      if (turnEndedWithoutExternalCancel) {
+        return;
+      }
+
+      if (
+        decision.kind === "cancel" ||
+        ctx.state.cancelledBySignal ||
+        externalAborted
+      ) {
+        ctx.state.cancelledBySignal = true;
+        ctx.sendSessionCancel();
+        ctx.scheduleTeardown();
+
+        return;
+      }
+
+      if (decision.kind === "unattended-reject") {
+        ctx.state.unattendedRejectionMessage = ctx.redactor.redact(
+          decision.message
+        );
+        ctx.sendSessionCancel();
+        ctx.scheduleTeardown();
+
+        return;
+      }
+
+      const questionsByIndex = new Map<number, InternalParsedQuestion>();
+
+      for (const question of internalQuestions) {
+        questionsByIndex.set(question.index, question);
+      }
+
+      ctx.timer.start();
+      ctx.sendJsonRpc({
+        id: requestId,
+        result: encodeAskQuestionWireResponse(
+          decision.answers,
+          questionsByIndex
+        ),
+      });
+    };
+
+    const questionPromise = runQuestion().finally(() => {
+      if (ctx.state.activeQuestionPromise === questionPromise) {
+        ctx.state.activeQuestionPromise = null;
+      }
     });
+
+    ctx.state.activeQuestionPromise = questionPromise;
+    await questionPromise;
   };
 
 const settleAcpPendingResponse = (
-  pending: Map<number, PendingRpcRequest>,
+  state: AcpSessionState,
   msg: JsonRpcMessage
 ): boolean => {
   const parsedId = NumberIdSchema.safeParse(msg.id);
@@ -1542,13 +1628,17 @@ const settleAcpPendingResponse = (
   if (
     !parsedId.success ||
     msg.method !== undefined ||
-    !pending.has(parsedId.data)
+    !state.pending.has(parsedId.data)
   ) {
     return false;
   }
 
-  const waiter = pending.get(parsedId.data);
-  pending.delete(parsedId.data);
+  if (parsedId.data === state.promptRequestId) {
+    state.promptSettled = true;
+  }
+
+  const waiter = state.pending.get(parsedId.data);
+  state.pending.delete(parsedId.data);
 
   if (waiter !== undefined) {
     if (msg.error === undefined) {
@@ -1596,7 +1686,7 @@ const createAcpLineDispatcher =
 
     const msg = validated.data;
 
-    if (settleAcpPendingResponse(ctx.state.pending, msg)) {
+    if (settleAcpPendingResponse(ctx.state, msg)) {
       return;
     }
 
@@ -1626,6 +1716,23 @@ const createAcpLineDispatcher =
       void ctx.onElicitation(msg);
     }
   };
+
+const recordPrematurePromptEndIfQuestionActive = (
+  state: AcpSessionState
+): void => {
+  if (
+    state.activeQuestionPromise === null ||
+    state.protocolErrorMessage !== null ||
+    state.cancelledBySignal ||
+    state.timedOut ||
+    state.unattendedRejectionMessage !== null
+  ) {
+    return;
+  }
+
+  state.protocolErrorMessage =
+    "`agy acp` ended the prompt turn while an Agent Question was still awaiting a response";
+};
 
 const runAcpPromptTurn = async (
   options: AgyPromptTurnOptions,
@@ -1673,6 +1780,13 @@ const runAcpPromptTurn = async (
   );
 
   const listenerController = new AbortController();
+  const turnAbortController = new AbortController();
+
+  const questionSignal = combineQuestionSignal(
+    turnAbortController.signal,
+    options.signal,
+    options.forceKillSignal
+  );
 
   const rejectAllPending = (error: Error): void => {
     for (const waiter of state.pending.values()) {
@@ -1697,6 +1811,11 @@ const runAcpPromptTurn = async (
   const sendRequest: SendAcpRequest = async (method, params) => {
     const id = nextRequestId;
     nextRequestId += 1;
+
+    if (method === "session/prompt") {
+      state.promptRequestId = id;
+    }
+
     const { promise, resolve, reject } = Promise.withResolvers<JsonObject>();
     state.pending.set(id, { resolve, reject });
     sendJsonRpc({ id, method, params });
@@ -1753,6 +1872,8 @@ const runAcpPromptTurn = async (
       state,
       redactor,
       timer,
+      turnSignal: turnAbortController.signal,
+      questionSignal,
       sendJsonRpc,
       sendSessionCancel,
       scheduleTeardown: teardown.schedule,
@@ -1783,6 +1904,8 @@ const runAcpPromptTurn = async (
 
   proc.onError((spawnFailure: Error) => {
     state.closed = true;
+    timer.stop();
+    turnAbortController.abort();
     teardown.clear();
     state.spawnErrorMessage = spawnFailure.message;
     rejectAllPending(spawnFailure);
@@ -1791,6 +1914,8 @@ const runAcpPromptTurn = async (
 
   proc.onClose((code: number | null, signal: NodeJS.Signals | null) => {
     state.closed = true;
+    timer.stop();
+    turnAbortController.abort();
 
     if (stdoutBuffer.trim().length > 0) {
       handleIncomingLine(stdoutBuffer);
@@ -1833,6 +1958,7 @@ const runAcpPromptTurn = async (
     });
 
     state.stopReason = parseStringField(promptResponse, "stopReason");
+    recordPrematurePromptEndIfQuestionActive(state);
   } catch (error) {
     if (state.spawnErrorMessage === null) {
       state.protocolErrorMessage =
@@ -1840,6 +1966,7 @@ const runAcpPromptTurn = async (
     }
   } finally {
     listenerController.abort();
+    turnAbortController.abort();
   }
 
   const timing = timer.stop();
@@ -1859,6 +1986,10 @@ const runAcpPromptTurn = async (
 
   if (proc.isGroupAlive()) {
     proc.killGroup("SIGKILL");
+  }
+
+  if (state.activeQuestionPromise !== null) {
+    await state.activeQuestionPromise;
   }
 
   return classifyAcpTurnResult({

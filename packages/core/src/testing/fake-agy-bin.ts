@@ -25,15 +25,31 @@ const FakePermissionRequestScriptSchema = z.looseObject({
     .optional(),
 });
 
-const FakeElicitationScriptSchema = z.looseObject({
+const FakeBaseElicitationScriptSchema = z.looseObject({
   id: z.string().optional(),
   toolCallId: z.string().optional(),
   toolCallName: z.string().optional(),
   mode: z.string().optional(),
   message: z.string().optional(),
   requestedSchema: JsonObjectSchema.optional(),
+});
+
+const FakeOverlappingElicitationScriptSchema =
+  FakeBaseElicitationScriptSchema.extend({
+    delayMs: z.number().optional(),
+  });
+
+const FakeElicitationScriptSchema = FakeBaseElicitationScriptSchema.extend({
   chunksBefore: z.array(z.string()).optional(),
   chunksAfter: z.array(z.string()).optional(),
+  crashAfterMs: z.number().optional(),
+  crashExitCode: z.number().optional(),
+  crashStderr: z.string().optional(),
+  endTurnAfterMs: z.number().optional(),
+  endTurnStopReason: z.string().optional(),
+  overlappingElicitations: z
+    .array(FakeOverlappingElicitationScriptSchema)
+    .optional(),
 });
 
 const FakeAcpTurnScriptSchema = z.looseObject({
@@ -43,6 +59,9 @@ const FakeAcpTurnScriptSchema = z.looseObject({
   prePromptChunks: z.array(z.string()).optional(),
   permissionRequests: z.array(FakePermissionRequestScriptSchema).optional(),
   elicitations: z.array(FakeElicitationScriptSchema).optional(),
+  lateElicitationsAfterPromptEnd: z
+    .array(FakeBaseElicitationScriptSchema)
+    .optional(),
   finalChunks: z.array(z.string()).optional(),
   stderr: z.string().optional(),
   stopReason: z.string().optional(),
@@ -314,6 +333,38 @@ const executePromptScript = async (
   }
 
   let serverRequestSeq = 1;
+  let endedPrematurely = false;
+
+  const sendElicitationRequest = async (
+    elicitation: z.infer<typeof FakeBaseElicitationScriptSchema>
+  ): Promise<JsonObject | null> => {
+    const toolCallId = elicitation.toolCallId ?? `call_${serverRequestSeq}`;
+    const toolCallName = elicitation.toolCallName ?? "ask_question";
+
+    state.sendMessage({
+      method: "session/update",
+      params: {
+        sessionId: state.activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId,
+          name: toolCallName,
+          status: "in_progress",
+        },
+      },
+    });
+
+    const reqId = elicitation.id ?? String(serverRequestSeq);
+    serverRequestSeq += 1;
+
+    return await state.sendServerRequest(reqId, "elicitation/create", {
+      sessionId: state.activeSessionId,
+      toolCallId,
+      mode: elicitation.mode ?? "form",
+      message: elicitation.message ?? "The agent has a question.",
+      requestedSchema: elicitation.requestedSchema ?? {},
+    });
+  };
 
   await runSequential(state.script.permissionRequests ?? [], async (perm) => {
     if (state.cancelled) {
@@ -339,7 +390,7 @@ const executePromptScript = async (
   });
 
   await runSequential(state.script.elicitations ?? [], async (elicitation) => {
-    if (state.cancelled) {
+    if (state.cancelled || endedPrematurely) {
       return;
     }
 
@@ -347,32 +398,50 @@ const executePromptScript = async (
       state.emitChunk(chunk);
     }
 
-    const toolCallId = elicitation.toolCallId ?? `call_${serverRequestSeq}`;
-    const toolCallName = elicitation.toolCallName ?? "ask_question";
+    const replyPromise = sendElicitationRequest(elicitation);
 
-    state.sendMessage({
-      method: "session/update",
-      params: {
-        sessionId: state.activeSessionId,
-        update: {
-          sessionUpdate: "tool_call",
-          toolCallId,
-          name: toolCallName,
-          status: "in_progress",
-        },
-      },
-    });
+    const overlappingPromises = (elicitation.overlappingElicitations ?? []).map(
+      async (overlap) => {
+        if (overlap.delayMs !== undefined && overlap.delayMs > 0) {
+          await Bun.sleep(overlap.delayMs);
+        }
 
-    const reqId = elicitation.id ?? String(serverRequestSeq);
-    serverRequestSeq += 1;
+        if (state.cancelled || endedPrematurely) {
+          return;
+        }
 
-    const reply = await state.sendServerRequest(reqId, "elicitation/create", {
-      sessionId: state.activeSessionId,
-      toolCallId,
-      mode: elicitation.mode ?? "form",
-      message: elicitation.message ?? "The agent has a question.",
-      requestedSchema: elicitation.requestedSchema ?? {},
-    });
+        await sendElicitationRequest(overlap);
+      }
+    );
+
+    if (elicitation.crashAfterMs !== undefined) {
+      if (elicitation.crashAfterMs > 0) {
+        await Bun.sleep(elicitation.crashAfterMs);
+      }
+
+      if (
+        elicitation.crashStderr !== undefined &&
+        elicitation.crashStderr.length > 0
+      ) {
+        process.stderr.write(elicitation.crashStderr);
+      }
+
+      process.exit(elicitation.crashExitCode ?? 1);
+    }
+
+    if (elicitation.endTurnAfterMs !== undefined) {
+      if (elicitation.endTurnAfterMs > 0) {
+        await Bun.sleep(elicitation.endTurnAfterMs);
+      }
+
+      endedPrematurely = true;
+      state.finishPrompt(elicitation.endTurnStopReason ?? "end_turn");
+
+      return;
+    }
+
+    const reply = await replyPromise;
+    await Promise.all(overlappingPromises);
 
     if (state.cancelled || reply === null) {
       return;
@@ -382,6 +451,10 @@ const executePromptScript = async (
       state.emitChunk(chunk);
     }
   });
+
+  if (endedPrematurely) {
+    return;
+  }
 
   if (state.script.delayBeforeFinalMs !== undefined && !state.cancelled) {
     await Promise.race([
@@ -409,6 +482,10 @@ const executePromptScript = async (
   }
 
   state.finishPrompt(state.script.stopReason ?? "end_turn");
+
+  for (const late of state.script.lateElicitationsAfterPromptEnd ?? []) {
+    void sendElicitationRequest(late);
+  }
 };
 
 const handleSessionResumeRequest = (

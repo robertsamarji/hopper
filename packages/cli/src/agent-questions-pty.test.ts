@@ -450,5 +450,94 @@ describe.skipIf(process.platform === "win32")(
         project.cleanup();
       }
     }, 25_000);
+
+    test("5. mid-question agy crash aborts picker, restores cursor and raw mode, exits 1 cleanly, and persists failed Run with interrupted question round", async () => {
+      const project = createTempGitProject(makeTwoStepConfig());
+
+      const gh = createFakeGhStub([
+        { number: 1, title: "Mid-question agy crash in PTY" },
+      ]);
+
+      const agy = createFakeAgyHarness({
+        acpTurns: [
+          {
+            sessionId: "pty-crash-mid-q-session",
+            elicitations: [
+              {
+                id: "elic-pty-crash",
+                requestedSchema: makeSingleQuestionSchema(),
+                crashAfterMs: 120,
+                crashExitCode: 1,
+                crashStderr: "fatal: agy crashed mid-question\n",
+              },
+            ],
+          },
+        ],
+      });
+
+      const env = buildIsolatedCliEnv({
+        baseEnv: agy.env(),
+        prependPathDirs: [gh.binDir],
+        xdgStateHome: project.xdgStateHome,
+        xdgConfigHome: project.xdgConfigHome,
+        homeDir: project.homeDir,
+      });
+
+      const pty = spawnHopperInPty({
+        args: ["issue", "1"],
+        cwd: project.projectDir,
+        env,
+      });
+
+      try {
+        await pty.waitForOutput("Choose deployment target");
+
+        const result = await pty.waitForExit();
+
+        expect(result.exitCode).toBe(1);
+        expect(result.strippedOutput).not.toContain("still waiting");
+        expect(result.strippedOutput).not.toContain("CLI failed:");
+        expect(result.strippedOutput).toContain("Status: failed");
+
+        // Cursor visibility and termios flags (ECHO/ICANON) restored after picker cleanup.
+        const lastHide = result.rawOutput.lastIndexOf(HIDE_CURSOR);
+        const lastShow = result.rawOutput.lastIndexOf(SHOW_CURSOR);
+        expect(lastShow).toBeGreaterThan(lastHide);
+        // oxlint-disable-next-line no-bitwise -- Termios c_lflag is a POSIX bitmask.
+        expect(result.localFlags & result.initialLocalFlags).toBe(
+          result.initialLocalFlags
+        );
+
+        const inbound = getInboundWireMessages(agy.readTranscript());
+        expect(
+          inbound.some((entry) => entry.message.method === "session/cancel")
+        ).toBe(false);
+
+        const store = createRunStore({ dbPath: project.runsDbPath });
+
+        try {
+          const runs = store.listRuns();
+          expect(runs).toHaveLength(1);
+          const saved = store.getRun(runs[0]?.id ?? "");
+          expect(saved?.status).toBe("failed");
+          expect(saved?.steps[0]?.status).toBe("failed");
+
+          if (saved?.steps[0]?.detail.stepType === "prompt") {
+            expect(saved.steps[0].detail.failure?.kind).toBe("agy-error");
+            expect(saved.steps[0].detail.agentQuestions).toHaveLength(1);
+            expect(saved.steps[0].detail.agentQuestions[0]?.outcome).toBe(
+              "interrupted"
+            );
+          }
+        } finally {
+          store.close();
+        }
+      } finally {
+        pty.close();
+        agy.cleanup();
+        gh.cleanup();
+        project.cleanup();
+      }
+    }, 25_000);
   }
 );
