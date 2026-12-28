@@ -174,7 +174,7 @@ describe("GitHub Actions release workflow", () => {
       expect(raw).toContain(`secrets.${secret}`);
     }
 
-    expect(buildJob["timeout-minutes"]).toBe(30);
+    expect(buildJob["timeout-minutes"]).toBe(90);
     expect(buildScripts).toContain("security create-keychain");
     expect(buildScripts).toContain("security import");
     expect(buildScripts).toContain(
@@ -186,7 +186,7 @@ describe("GitHub Actions release workflow", () => {
     expect(buildScripts).toContain("xcrun notarytool submit");
     expect(buildScripts).toContain("--no-wait");
     expect(buildScripts).toContain("xcrun notarytool wait");
-    expect(buildScripts).toContain("--timeout 15m");
+    expect(buildScripts).toContain("--timeout 60m");
     expect(buildScripts).toContain("xcrun notarytool log");
     expect(buildScripts).toContain("--output-format json");
     expect(buildScripts).toContain("Accepted");

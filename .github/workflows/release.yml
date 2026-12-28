@@ -43,7 +43,7 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: [verify-version]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: true
       matrix:
@@ -177,7 +177,7 @@ jobs:
               --key "$NOTARY_KEY_PATH" \
               --key-id "$APPLE_NOTARY_KEY_ID" \
               --issuer "$APPLE_NOTARY_ISSUER_ID" \
-              --timeout 15m \
+              --timeout 60m \
               --output-format json)" || WAIT_EXIT=$?
             echo "$WAIT_RESULT"
             NOTARY_STATUS="$(printf '%s' "$WAIT_RESULT" | jq -r '.status // empty' 2>/dev/null || true)"
