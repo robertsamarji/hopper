@@ -74,21 +74,96 @@ const AgyPrintJsonOutputSchema = z.object({
 
 type AgyPrintJsonOutput = z.infer<typeof AgyPrintJsonOutputSchema>;
 
-const JsonRpcErrorSchema = z.looseObject({
-  code: z.number().optional(),
-  message: z.string().optional(),
-});
+interface JsonRpcError {
+  code?: number;
+  message?: string;
+}
 
-const JsonRpcMessageSchema = z.looseObject({
-  jsonrpc: z.literal("2.0").optional(),
-  id: z.union([z.string(), z.number()]).optional(),
-  method: z.string().optional(),
-  params: JsonObjectSchema.optional(),
-  result: JsonObjectSchema.optional(),
-  error: JsonRpcErrorSchema.optional(),
-});
+interface JsonRpcMessage {
+  id?: string | number;
+  method?: string;
+  params?: JsonObject;
+  result?: JsonObject;
+  error?: JsonRpcError;
+}
 
-type JsonRpcMessage = z.infer<typeof JsonRpcMessageSchema>;
+const JsonRpcWireErrorSchema = z
+  .looseObject({
+    code: z.number().nullish(),
+    message: z.string().nullish(),
+  })
+  .transform((wireError): JsonRpcError => {
+    const normalized: JsonRpcError = {};
+
+    if (wireError.code !== undefined && wireError.code !== null) {
+      normalized.code = wireError.code;
+    }
+
+    if (wireError.message !== undefined && wireError.message !== null) {
+      normalized.message = wireError.message;
+    }
+
+    return normalized;
+  });
+
+const JsonRpcWireMessageSchema = z
+  .looseObject({
+    jsonrpc: z.literal("2.0").optional(),
+    id: z.union([z.string(), z.number()]).nullish(),
+    method: z.string().optional(),
+    params: JsonValueSchema.optional(),
+    result: JsonValueSchema.optional(),
+    error: JsonRpcWireErrorSchema.nullish(),
+  })
+  .transform((wire): JsonRpcMessage => {
+    const normalized: JsonRpcMessage = {};
+
+    if (wire.id !== undefined && wire.id !== null) {
+      normalized.id = wire.id;
+    }
+
+    if (wire.method !== undefined) {
+      normalized.method = wire.method;
+    }
+
+    const parsedParams = JsonObjectSchema.safeParse(wire.params);
+
+    if (parsedParams.success) {
+      normalized.params = parsedParams.data;
+    }
+
+    const parsedResult = JsonObjectSchema.safeParse(wire.result);
+
+    if (parsedResult.success) {
+      normalized.result = parsedResult.data;
+    }
+
+    if (wire.error !== undefined && wire.error !== null) {
+      normalized.error = wire.error;
+    }
+
+    return normalized;
+  });
+
+const parseJsonRpcLine = (line: string): JsonRpcMessage | null => {
+  const trimmed = line.trim();
+
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  let rawParsed: unknown;
+
+  try {
+    rawParsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+
+  const validated = JsonRpcWireMessageSchema.safeParse(rawParsed);
+
+  return validated.success ? validated.data : null;
+};
 
 const PermissionOptionSchema = z.looseObject({
   optionId: z.string().optional(),
@@ -1664,39 +1739,25 @@ const createAcpLineDispatcher =
     onElicitation: (msg: JsonRpcMessage) => Promise<void>;
   }) =>
   (line: string): void => {
-    const trimmed = line.trim();
+    const msg = parseJsonRpcLine(line);
 
-    if (trimmed.length === 0) {
+    if (msg === null) {
       return;
     }
-
-    let rawParsed: unknown;
-
-    try {
-      rawParsed = JSON.parse(trimmed);
-    } catch {
-      return;
-    }
-
-    const validated = JsonRpcMessageSchema.safeParse(rawParsed);
-
-    if (!validated.success) {
-      return;
-    }
-
-    const msg = validated.data;
 
     if (settleAcpPendingResponse(ctx.state, msg)) {
       return;
     }
 
-    if (msg.method === "session/update" && msg.params !== undefined) {
-      handleAcpSessionUpdate(
-        msg.params,
-        ctx.state.toolCallNames,
-        ctx.state.allTextChunks,
-        ctx.state.contextSinceLastQuestion
-      );
+    if (msg.method === "session/update") {
+      if (msg.params !== undefined) {
+        handleAcpSessionUpdate(
+          msg.params,
+          ctx.state.toolCallNames,
+          ctx.state.allTextChunks,
+          ctx.state.contextSinceLastQuestion
+        );
+      }
 
       return;
     }
