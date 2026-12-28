@@ -9,7 +9,6 @@
   ],
   "type": "module",
   "scripts": {
-    "postinstall": "bunli generate",
     "dev": "turbo run dev",
     "build": "turbo run build",
     "build:binary": "bun packages/cli/scripts/compile.ts",
