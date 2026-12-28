@@ -12,6 +12,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Update an issue body (e.g., check off acceptance criteria)**: `gh issue edit <number> --body-file -` (piping the updated markdown body).
+- **Create / update a PR**: write the PR body to a temporary file in the workspace (e.g., `.pr-body.md`), pass `--body-file <path>` to `gh pr create` or `gh pr edit`, and delete the temporary file afterwards.
 - **Attach screenshots or video to a PR**: pass repeatable `--attach <path>` to `gh pr create` or `gh pr edit <number>`.
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.

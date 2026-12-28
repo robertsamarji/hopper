@@ -64,7 +64,7 @@ Unless the user forbids commits, they asked for one here.
 2. Base `main`. Title via `pr-title`; body: short summary, test plan bullets, and closing keywords:
    - Always: `Closes #<ticket>`
    - When **close spec**: also `Closes #<spec>`
-3. `gh pr create` with a heredoc body. When `implement-x` captured verification screenshots or videos, attach each file with `--attach <path>` (see `docs/agents/issue-tracker.md`). PR exists for this branch: use it; update body or attach missing proof with `gh pr edit`.
+3. Write the PR body to a temporary file in the workspace (e.g., `.pr-body.md`), run `gh pr create --body-file <path>` (or `gh pr edit --body-file <path>` if a PR already exists for this branch), and delete the temporary file afterwards. When `implement-x` captured verification screenshots or videos, attach each file with `--attach <path>` (see `docs/agents/issue-tracker.md`).
 4. **Mark Acceptance Criteria**: update the ticket body (`[ ]` → `[x]`) for every criterion `implement-x` reported as verified, using `implement-x`'s verdict rather than re-assessing it. Leave any blocked or unverified criterion unchecked.
 
 **Done when:** PR URL is known, closing keywords match **close spec**, any verification media is attached, and verified Acceptance Criteria are checked off on the ticket.
