@@ -11,6 +11,11 @@
       "outputs": ["coverage/**"],
       "cache": false
     },
+    "@hopper/web#test": {
+      "dependsOn": ["^build"],
+      "outputs": ["coverage/**"],
+      "cache": false
+    },
     "lint": {},
     "typecheck": {},
     "dev": {
