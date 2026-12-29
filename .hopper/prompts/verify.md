@@ -21,7 +21,11 @@ Verify every acceptance criterion for issue `#{{issue.number}}` against the fina
 2. Whenever the change touches CLI behavior, verify it with live invocation against the local source entrypoint — `bun --no-env-file run packages/cli/src/index.ts <args>` (never a globally installed `hopper` binary) — using real inputs/flags, and inspect stdout, stderr, and exit codes.
 3. Also check targets that `bun run test` (`turbo run test`) does not cover when those areas were touched:
    - Root `scripts/`: run `bun test scripts/`.
-   - `apps/marketing/`: run `bun --filter @hopper/marketing build` and `bun --filter @hopper/marketing typecheck`.
+   - `apps/web/` (or shared config/schema files that `@hopper/web` imports):
+     - Run `bun --filter @hopper/web typecheck` and `bun --filter @hopper/web test`.
+     - Use the host-shell `web-build` command step output in `<hopper-run-context>` as direct evidence for `bun --filter @hopper/web build`. Do **not** run `next build` inside `agy`'s OS sandbox (`permissions: "auto"`), because Turbopack's `"childProcesses"` IPC hangs/fails under the sandbox and leaves behind stale `apps/web/.next` lock/cache files.
+     - If `next build` was ever attempted and failed in a sandboxed environment (or before retrying `next build` manually outside the sandbox), clear `apps/web/.next` (`rm -rf apps/web/.next`) first.
+     - If `verify` fixes a defect in `apps/web/`, validate with `bun --filter @hopper/web typecheck` and `bun --filter @hopper/web test` and rely on the subsequent `final-checks` host-shell command step to re-run the clean `@hopper/web` build.
    - `packages/core/src/hopper-config-schema.ts`: verify `bun run schema:check` (running `bun run schema:generate` if `schemas/hopper.v1.schema.json` is out of date).
 4. Skip live CLI invocation for pure library, type, internal-only, or documentation changes, and note that it was not applicable.
 5. If verification exposes a reproducible defect, fix the defect, add or update a test for it, re-run the affected tests (`bun test <path>`) and `bun run typecheck`, and re-verify before producing your final verdicts.
