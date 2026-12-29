@@ -1,6 +1,10 @@
 import path from "node:path";
 
 import { resolveHopperConfigLocation } from "./hopper-config.ts";
+import {
+  createInlineTtyPrompts,
+  isPromptCancellationError,
+} from "./inline-tty-prompts.ts";
 import { findGitRoot } from "./project-dotenv.ts";
 import {
   createLinkedAbortController,
@@ -61,9 +65,6 @@ export interface InitCommandResult {
   exitCode: number;
 }
 
-const isCancellationError = (error: Error): boolean =>
-  error.name === "PromptCancelledError" || error.name === "AbortError";
-
 const isStdinTty = (override?: boolean): boolean => {
   if (override !== undefined) {
     return override;
@@ -123,7 +124,7 @@ const checkOutsideGitGate = async (params: {
     const normalizedError =
       error instanceof Error ? error : new Error(String(error));
 
-    if (params.signal.aborted || isCancellationError(normalizedError)) {
+    if (params.signal.aborted || isPromptCancellationError(normalizedError)) {
       return { status: "exit", exitCode: EXIT_CANCELLED };
     }
 
@@ -141,6 +142,18 @@ const checkOutsideGitGate = async (params: {
   }
 
   return { status: "proceed" };
+};
+
+const resolveInitPrompt = (
+  interactive: boolean,
+  providedPrompt: InitPrompt | undefined,
+  signal: AbortSignal
+): InitPrompt | undefined => {
+  if (!interactive) {
+    return providedPrompt;
+  }
+
+  return providedPrompt ?? createInlineTtyPrompts({ signal });
 };
 
 export const executeInit = async (
@@ -201,10 +214,16 @@ export const executeInit = async (
       return { exitCode: EXIT_CANCELLED };
     }
 
+    const prompt = resolveInitPrompt(
+      interactive,
+      options.prompt,
+      controller.signal
+    );
+
     const gitGate = await checkOutsideGitGate({
       cwd,
       requireConfirmation: interactive && !dryRun,
-      prompt: options.prompt,
+      prompt,
       signal: controller.signal,
       stdout,
       stderr,
@@ -228,6 +247,7 @@ export const executeInit = async (
       dryRun,
       force,
       interactive,
+      prompt,
       defaultPipeline: flags.defaultPipeline,
       model: flags.model,
       summarizerModel: flags.summarizerModel,

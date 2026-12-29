@@ -27,7 +27,7 @@ export const setupCommand = defineCommand({
       argumentKind: "flag",
     }),
   },
-  handler: async ({ flags, cwd, env, prompt, spinner, signal }) => {
+  handler: async ({ flags, cwd, env, signal }) => {
     const result = await executeSetup(
       {
         status: flags.status,
@@ -38,8 +38,6 @@ export const setupCommand = defineCommand({
       {
         cwd,
         env,
-        prompt,
-        spinner,
         signal,
       }
     );

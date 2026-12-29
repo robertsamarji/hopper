@@ -36,7 +36,7 @@ export const initCommand = defineCommand({
         "Summarizer Antigravity model slug (validated against live `agy models`)",
     }),
   },
-  handler: async ({ positional, flags, cwd, env, prompt, signal }) => {
+  handler: async ({ positional, flags, cwd, env, signal }) => {
     const result = await executeInit(
       positional,
       {
@@ -50,7 +50,6 @@ export const initCommand = defineCommand({
       {
         cwd,
         env,
-        prompt,
         signal,
       }
     );

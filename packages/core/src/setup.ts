@@ -2,7 +2,6 @@ import { lstat, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import type { PromptSpinnerFactory } from "@bunli/core";
 import { z } from "zod";
 
 import { createAgyReadiness } from "./agy-readiness.ts";
@@ -34,6 +33,17 @@ import type {
   GitHubTokenValidationResult,
 } from "./github-validation.ts";
 import { HOPPER_CONFIG_FILENAME } from "./hopper-config-schema.ts";
+import {
+  PromptCancelledError,
+  createInlineTtyPrompts,
+  isPromptCancellationError,
+} from "./inline-tty-prompts.ts";
+import type { InlineSelectOption } from "./inline-tty-prompts.ts";
+import { createInlineTtySpinnerFactory } from "./inline-tty-spinner.ts";
+import type {
+  InlineTtySpinner,
+  InlineTtySpinnerFactory,
+} from "./inline-tty-spinner.ts";
 import { findGitRoot, readProjectDotenvToken } from "./project-dotenv.ts";
 import { scaffoldStarterConfig } from "./starter-config/scaffold.ts";
 
@@ -77,24 +87,11 @@ export type SetupModeParseResult =
   | { ok: true; mode: SetupMode }
   | { ok: false; error: string };
 
-export interface SetupSpinner {
-  start: (text?: string) => void;
-  stop: (text?: string) => void;
-  succeed: (text?: string) => void;
-  fail: (text?: string) => void;
-  warn: (text?: string) => void;
-  info: (text?: string) => void;
-  update: (text: string) => void;
-}
+export type SetupSpinner = InlineTtySpinner;
 
-export type SetupSpinnerFactory = (text?: string) => SetupSpinner;
+export type SetupSpinnerFactory = InlineTtySpinnerFactory;
 
-export interface SetupSelectOption<T = string> {
-  label: string;
-  value: T;
-  hint?: string;
-  disabled?: boolean;
-}
+export type SetupSelectOption<T = string> = InlineSelectOption<T>;
 
 export interface SetupPrompt {
   confirm: (
@@ -131,7 +128,7 @@ export interface SetupRunOptions {
   runInteractiveProcess?: InteractiveProcessRunner;
   findGitRoot?: (cwd: string) => Promise<string | null>;
   prompt?: SetupPrompt;
-  spinner?: SetupSpinnerFactory | PromptSpinnerFactory;
+  spinner?: SetupSpinnerFactory;
   signal?: AbortSignal;
 }
 
@@ -190,12 +187,8 @@ type StarterConfigStepResult =
   | { status: "skipped-agy-not-ready" }
   | { status: "failed" };
 
-const createCancelledError = (): Error => {
-  const err = new Error("Setup cancelled");
-  err.name = "PromptCancelledError";
-
-  return err;
-};
+const createCancelledError = (): Error =>
+  new PromptCancelledError("Setup cancelled");
 
 const assertNotAborted = (ctx: SetupContext): void => {
   if (ctx.signal?.aborted === true) {
@@ -284,12 +277,11 @@ const createSetupContext = (options: SetupRunOptions): SetupContext => {
     options.credentialsFilePath ??
     resolveCredentialsStorePath({ env, homeDir });
 
-  const providedSpinner = options.spinner;
-
   const spinner: SetupSpinnerFactory =
-    providedSpinner === undefined
-      ? createFallbackSpinner(stdout, stderr)
-      : (text) => providedSpinner(text);
+    options.spinner ??
+    (options.stdout === undefined && options.stderr === undefined
+      ? createInlineTtySpinnerFactory()
+      : createFallbackSpinner(stdout, stderr));
 
   return {
     env,
@@ -1438,11 +1430,7 @@ const runInteractiveMode = async (
     return { exitCode: EXIT_FAILURE };
   }
 
-  const { prompt } = ctx;
-
-  if (prompt === undefined) {
-    throw new Error("Interactive setup requires a prompt implementation.");
-  }
+  const prompt = ctx.prompt ?? createInlineTtyPrompts({ signal: ctx.signal });
 
   try {
     ctx.stdout("Step 1: Checking external CLIs (`gh` and `agy`)");
@@ -1504,7 +1492,7 @@ const runInteractiveMode = async (
     };
   } catch (error) {
     const cancelledByPrompt =
-      error instanceof Error && error.name === "PromptCancelledError";
+      error instanceof Error && isPromptCancellationError(error);
 
     if (cancelledByPrompt || ctx.signal?.aborted === true) {
       ctx.stdout("Setup cancelled.");

@@ -5,8 +5,10 @@ import {
   PromptCancelledError,
   createInlineTtyPrompts,
   inlineConfirm,
+  inlinePassword,
+  inlineSelect,
 } from "./inline-tty-prompts.ts";
-import { HIDE_CURSOR, SHOW_CURSOR } from "./raw-tty-session.ts";
+import { ANSI_DIM, HIDE_CURSOR, SHOW_CURSOR } from "./raw-tty-session.ts";
 import type {
   RawTtyInputStream,
   RawTtyOutputStream,
@@ -339,5 +341,401 @@ describe("inlineConfirm", () => {
     expect(cancelTty.getRawOutput()).toContain(CLEAR_ONE_LINE_BLOCK);
     expect(cancelTty.getRawOutput()).toContain(SHOW_CURSOR);
     expect(cancelTty.stdin.isRaw).toBe(false);
+  });
+});
+
+describe("inlineSelect", () => {
+  it("renders inline vertical list starting at index 0 with dimmed hints, submits on Enter, clears block, and writes settled line", async () => {
+    const tty = createVirtualTty(false);
+
+    const promise = inlineSelect("Select default Pipeline", {
+      options: [
+        {
+          label: "Isolated (recommended)",
+          value: "isolated",
+          hint: "fresh conversation per Step",
+        },
+        {
+          label: "Shared",
+          value: "shared",
+          hint: "shared conversation + fresh review/verify sub-agents",
+        },
+      ],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await waitForPromptRender();
+    const rawBeforeSubmit = tty.getRawOutput();
+    const strippedBeforeSubmit = tty.getStrippedOutput();
+
+    expect(strippedBeforeSubmit).toContain("? Select default Pipeline");
+    expect(strippedBeforeSubmit).toContain("❯ Isolated (recommended)");
+    expect(strippedBeforeSubmit).toContain("fresh conversation per Step");
+    expect(strippedBeforeSubmit).toContain("Shared");
+    expect(rawBeforeSubmit).toContain(ANSI_DIM);
+    expect(rawBeforeSubmit).toContain(HIDE_CURSOR);
+    expect(tty.stdin.isRaw).toBe(true);
+
+    tty.stdin.write("\r");
+    const selected = await promise;
+
+    expect(selected).toBe("isolated");
+    expect(tty.getRawOutput()).not.toContain(SCREEN_CLEAR_SEQUENCE);
+    expect(tty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(tty.getStrippedOutput()).toContain(
+      "? Select default Pipeline Isolated (recommended)\n"
+    );
+    expect(tty.rawModeHistory).toEqual([true, false]);
+    expect(tty.stdin.isRaw).toBe(false);
+    expect(tty.pauseCount()).toBe(1);
+  });
+
+  it("starts at default option and navigates with arrow keys and wrapping", async () => {
+    const tty = createVirtualTty(false);
+
+    const promise = inlineSelect("Choose option", {
+      default: "second",
+      options: [
+        { label: "First", value: "first" },
+        { label: "Second", value: "second" },
+        { label: "Third", value: "third" },
+      ],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await waitForPromptRender();
+    expect(tty.getStrippedOutput()).toContain("❯ Second");
+
+    // Down -> Third, Down -> wraps to First, Up -> wraps back to Third
+    tty.stdin.write("\u001B[B");
+    await waitForPromptRender();
+    tty.stdin.write("\u001B[B");
+    await waitForPromptRender();
+    tty.stdin.write("\u001B[A");
+    await waitForPromptRender();
+    tty.stdin.write("\r");
+
+    expect(await promise).toBe("third");
+    expect(tty.getStrippedOutput()).toContain("? Choose option Third\n");
+    expect(tty.getRawOutput()).toContain("\u001B[5A\u001B[J");
+    expect(tty.getRawOutput()).not.toContain(SCREEN_CLEAR_SEQUENCE);
+    expect(tty.stdin.isRaw).toBe(false);
+  });
+
+  it("navigates with j and k keys with wrapping and skips disabled options", async () => {
+    const tty = createVirtualTty(false);
+
+    const promise = inlineSelect("Pick one", {
+      options: [
+        { label: "Alpha", value: "a" },
+        { label: "Beta (disabled)", value: "b", disabled: true },
+        { label: "Gamma", value: "c" },
+      ],
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await waitForPromptRender();
+    // j skips disabled Beta -> Gamma; j wraps -> Alpha; k wraps -> Gamma
+    tty.stdin.write("j");
+    await waitForPromptRender();
+    tty.stdin.write("j");
+    await waitForPromptRender();
+    tty.stdin.write("k");
+    await waitForPromptRender();
+    tty.stdin.write("\r");
+
+    expect(await promise).toBe("c");
+    expect(tty.getStrippedOutput()).toContain("? Pick one Gamma\n");
+  });
+
+  it("clears active block, restores cursor and raw mode, and rejects with PromptCancelledError on Ctrl+C, Escape, AbortSignal, and EOF", async () => {
+    const options = [
+      { label: "One", value: "1" },
+      { label: "Two", value: "2" },
+    ];
+
+    const clearFourLineBlock = "\u001B[4A\u001B[J";
+
+    // Ctrl+C
+    const ctrlCTty = createVirtualTty(false);
+
+    const ctrlCPromise = inlineSelect("Pick", {
+      options,
+      stdin: ctrlCTty.stdin,
+      stdout: ctrlCTty.stdout,
+    });
+
+    await waitForPromptRender();
+    ctrlCTty.stdin.write("\u0003");
+    await expectPromptCancelled(ctrlCPromise);
+    expect(ctrlCTty.getRawOutput()).toContain(clearFourLineBlock);
+    expect(ctrlCTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(ctrlCTty.stdin.isRaw).toBe(false);
+
+    // Escape
+    const escTty = createVirtualTty(false);
+
+    const escPromise = inlineSelect("Pick", {
+      options,
+      stdin: escTty.stdin,
+      stdout: escTty.stdout,
+    });
+
+    await waitForPromptRender();
+    escTty.stdin.write("\u001B");
+    await expectPromptCancelled(escPromise);
+    expect(escTty.getRawOutput()).toContain(clearFourLineBlock);
+    expect(escTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(escTty.stdin.isRaw).toBe(false);
+
+    // AbortSignal
+    const abortTty = createVirtualTty(false);
+    const controller = new AbortController();
+
+    const abortPromise = inlineSelect("Pick", {
+      options,
+      stdin: abortTty.stdin,
+      stdout: abortTty.stdout,
+      signal: controller.signal,
+    });
+
+    await waitForPromptRender();
+    controller.abort();
+    await expectPromptCancelled(abortPromise);
+    expect(abortTty.getRawOutput()).toContain(clearFourLineBlock);
+    expect(abortTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(abortTty.stdin.isRaw).toBe(false);
+
+    // Pre-aborted AbortSignal
+    const preAbortedTty = createVirtualTty(false);
+    await expectPromptCancelled(
+      inlineSelect("Pick", {
+        options,
+        stdin: preAbortedTty.stdin,
+        stdout: preAbortedTty.stdout,
+        signal: controller.signal,
+      })
+    );
+    expect(preAbortedTty.rawModeHistory).toEqual([]);
+    expect(preAbortedTty.getRawOutput()).toBe("");
+
+    // stdin EOF
+    const eofTty = createVirtualTty(false);
+
+    const eofPromise = inlineSelect("Pick", {
+      options,
+      stdin: eofTty.stdin,
+      stdout: eofTty.stdout,
+    });
+
+    await waitForPromptRender();
+    eofTty.stdin.end();
+    await expectPromptCancelled(eofPromise);
+    expect(eofTty.getRawOutput()).toContain(clearFourLineBlock);
+    expect(eofTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(eofTty.stdin.isRaw).toBe(false);
+  });
+
+  it("rejects when given an empty options array", async () => {
+    const tty = createVirtualTty(false);
+    let caught: unknown;
+
+    try {
+      await inlineSelect("Empty", {
+        options: [],
+        stdin: tty.stdin,
+        stdout: tty.stdout,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught instanceof Error ? caught.message : "").toContain(
+      "at least one option"
+    );
+  });
+});
+
+describe("inlinePassword", () => {
+  it("masks input with *, never echoes raw secret, clears block, and writes non-secret settled line", async () => {
+    const tty = createVirtualTty(false);
+    const secret = "ghp_MySuperSecretToken42";
+
+    const promise = inlinePassword("GitHub Personal Access Token:", {
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await waitForPromptRender();
+    expect(tty.stdin.isRaw).toBe(true);
+    expect(tty.getRawOutput()).toContain(HIDE_CURSOR);
+
+    for (const ch of secret) {
+      tty.stdin.write(ch);
+    }
+
+    await waitForPromptRender();
+    expect(tty.getStrippedOutput()).toContain("*".repeat(secret.length));
+    expect(tty.getRawOutput()).not.toContain(secret);
+    expect(tty.getRawOutput()).not.toContain("MySuperSecret");
+
+    tty.stdin.write("\r");
+    const result = await promise;
+
+    expect(result).toBe(secret);
+    expect(tty.getRawOutput()).toContain(CLEAR_ONE_LINE_BLOCK);
+    expect(tty.getRawOutput()).not.toContain(SCREEN_CLEAR_SEQUENCE);
+    expect(tty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(tty.getRawOutput()).not.toContain(secret);
+    expect(tty.getRawOutput()).not.toContain("ghp_");
+    expect(tty.getStrippedOutput()).toContain(
+      "? GitHub Personal Access Token: (hidden)\n"
+    );
+    expect(tty.rawModeHistory).toEqual([true, false]);
+    expect(tty.stdin.isRaw).toBe(false);
+    expect(tty.pauseCount()).toBe(1);
+  });
+
+  it("supports Backspace, Ctrl+U, multi-character paste chunks, and ignores non-printable control sequences", async () => {
+    const tty = createVirtualTty(false);
+
+    const promise = inlinePassword("Token:", {
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    await waitForPromptRender();
+
+    // Type initial characters, then delete one with Backspace, then clear all with Ctrl+U
+    tty.stdin.write("wrong");
+    tty.stdin.write("\u007F");
+    tty.stdin.write("\u0015");
+
+    // Paste a multi-character chunk, interleave non-printable control sequences (Up, Left, Tab, Ctrl+A), then backspace 'X' and append '9'
+    tty.stdin.write("ghp_pasted123X");
+    tty.stdin.write("\u001B[A");
+    tty.stdin.write("\u001B[D");
+    tty.stdin.write("\t");
+    tty.stdin.write("\u0001");
+    tty.stdin.write("\b");
+    tty.stdin.write("9");
+    tty.stdin.write("\r");
+
+    const result = await promise;
+
+    expect(result).toBe("ghp_pasted1239");
+    expect(tty.getRawOutput()).not.toContain("wrong");
+    expect(tty.getRawOutput()).not.toContain("ghp_pasted1239");
+    expect(tty.getRawOutput()).not.toContain("pasted");
+    expect(tty.getStrippedOutput()).toContain("? Token: (hidden)\n");
+  });
+
+  it("clears active block, restores cursor and raw mode, never leaks typed secret, and rejects with PromptCancelledError on Ctrl+C, Escape, AbortSignal, and EOF", async () => {
+    // Ctrl+C after typing part of a secret
+    const ctrlCTty = createVirtualTty(false);
+
+    const ctrlCPromise = inlinePassword("Secret:", {
+      stdin: ctrlCTty.stdin,
+      stdout: ctrlCTty.stdout,
+    });
+
+    await waitForPromptRender();
+    ctrlCTty.stdin.write("partial_secret");
+    ctrlCTty.stdin.write("\u0003");
+    await expectPromptCancelled(ctrlCPromise);
+    expect(ctrlCTty.getRawOutput()).toContain(CLEAR_ONE_LINE_BLOCK);
+    expect(ctrlCTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(ctrlCTty.getRawOutput()).not.toContain("partial_secret");
+    expect(ctrlCTty.stdin.isRaw).toBe(false);
+
+    // Escape
+    const escTty = createVirtualTty(false);
+
+    const escPromise = inlinePassword("Secret:", {
+      stdin: escTty.stdin,
+      stdout: escTty.stdout,
+    });
+
+    await waitForPromptRender();
+    escTty.stdin.write("\u001B");
+    await expectPromptCancelled(escPromise);
+    expect(escTty.getRawOutput()).toContain(CLEAR_ONE_LINE_BLOCK);
+    expect(escTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(escTty.stdin.isRaw).toBe(false);
+
+    // AbortSignal
+    const abortTty = createVirtualTty(false);
+    const controller = new AbortController();
+
+    const abortPromise = inlinePassword("Secret:", {
+      stdin: abortTty.stdin,
+      stdout: abortTty.stdout,
+      signal: controller.signal,
+    });
+
+    await waitForPromptRender();
+    controller.abort();
+    await expectPromptCancelled(abortPromise);
+    expect(abortTty.getRawOutput()).toContain(CLEAR_ONE_LINE_BLOCK);
+    expect(abortTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(abortTty.stdin.isRaw).toBe(false);
+
+    // Pre-aborted AbortSignal
+    const preAbortedTty = createVirtualTty(false);
+    await expectPromptCancelled(
+      inlinePassword("Secret:", {
+        stdin: preAbortedTty.stdin,
+        stdout: preAbortedTty.stdout,
+        signal: controller.signal,
+      })
+    );
+    expect(preAbortedTty.rawModeHistory).toEqual([]);
+    expect(preAbortedTty.getRawOutput()).toBe("");
+
+    // stdin EOF
+    const eofTty = createVirtualTty(false);
+
+    const eofPromise = inlinePassword("Secret:", {
+      stdin: eofTty.stdin,
+      stdout: eofTty.stdout,
+    });
+
+    await waitForPromptRender();
+    eofTty.stdin.end();
+    await expectPromptCancelled(eofPromise);
+    expect(eofTty.getRawOutput()).toContain(CLEAR_ONE_LINE_BLOCK);
+    expect(eofTty.getRawOutput()).toContain(SHOW_CURSOR);
+    expect(eofTty.stdin.isRaw).toBe(false);
+  });
+
+  it("createInlineTtyPrompts exposes select and password bound to streams", async () => {
+    const tty = createVirtualTty(false);
+
+    const prompts = createInlineTtyPrompts({
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+    });
+
+    const selectPromise = prompts.select("Mode?", {
+      options: [
+        { label: "Fast", value: "fast" },
+        { label: "Safe", value: "safe" },
+      ],
+      default: "safe",
+    });
+
+    await waitForPromptRender();
+    tty.stdin.write("\r");
+    expect(await selectPromise).toBe("safe");
+
+    const passwordPromise = prompts.password("API key:");
+    await waitForPromptRender();
+    tty.stdin.write("secret_key_77\r");
+    expect(await passwordPromise).toBe("secret_key_77");
+    expect(tty.getRawOutput()).not.toContain("secret_key_77");
   });
 });
