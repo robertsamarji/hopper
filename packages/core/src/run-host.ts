@@ -1,5 +1,3 @@
-import type { PromptSpinnerFactory } from "@bunli/core";
-
 import { createAgyReadiness } from "./agy-readiness.ts";
 import type { AgyReadiness } from "./agy-readiness.ts";
 import { createAgyTurnTransport } from "./agy-turn-transport.ts";
@@ -23,6 +21,7 @@ import type {
 } from "./github-issues.ts";
 import { detectGitHubOriginRepo } from "./github-validation.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
+import { createInlineTtySpinnerFactory } from "./inline-tty-spinner.ts";
 import type { AgentQuestionPromptDriver } from "./pipeline-runner.ts";
 import type { RunProgressSpinnerFactory } from "./run-progress-view.ts";
 import { createRunStore, generateFlowId } from "./run-store.ts";
@@ -45,7 +44,7 @@ export interface RunHostTty {
   stderr: (line: string) => void;
   prompt?: RunConfirmPrompt;
   promptAgentQuestions?: AgentQuestionPromptDriver;
-  spinnerFactory?: RunProgressSpinnerFactory;
+  spinnerFactory: RunProgressSpinnerFactory;
 }
 
 export interface RunHostTtyOverrides {
@@ -56,7 +55,7 @@ export interface RunHostTtyOverrides {
   stderr?: (line: string) => void;
   prompt?: RunConfirmPrompt;
   promptAgentQuestions?: AgentQuestionPromptDriver;
-  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory;
+  spinner?: RunProgressSpinnerFactory;
 }
 
 export interface RunHostSignals {
@@ -126,7 +125,7 @@ export interface RunHostOverrides {
 const defaultNow = (): Date => new Date();
 
 export const normalizeSpinnerFactory = (
-  spinner?: RunProgressSpinnerFactory | PromptSpinnerFactory
+  spinner?: RunProgressSpinnerFactory
 ): RunProgressSpinnerFactory | undefined => {
   if (spinner === undefined) {
     return undefined;
@@ -157,7 +156,9 @@ const resolveRunHostTty = (
   stderr: overrides?.stderr ?? defaultStderr,
   prompt: overrides?.prompt,
   promptAgentQuestions: overrides?.promptAgentQuestions,
-  spinnerFactory: normalizeSpinnerFactory(overrides?.spinner),
+  spinnerFactory:
+    normalizeSpinnerFactory(overrides?.spinner) ??
+    createInlineTtySpinnerFactory(),
 });
 
 const resolveRunHostClock = (

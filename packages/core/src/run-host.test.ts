@@ -47,7 +47,12 @@ describe("createRunHost", () => {
     expect(host.tty.stderr).toBe(defaultStderr);
     expect(host.tty.prompt).toBeUndefined();
     expect(host.tty.promptAgentQuestions).toBeUndefined();
-    expect(host.tty.spinnerFactory).toBeUndefined();
+    expect(host.tty.spinnerFactory).toBeInstanceOf(Function);
+
+    const defaultSpinner = host.tty.spinnerFactory("Checking...");
+    expect(defaultSpinner.start).toBeInstanceOf(Function);
+    expect(defaultSpinner.stop).toBeInstanceOf(Function);
+    expect(defaultSpinner.update).toBeInstanceOf(Function);
 
     expect(host.signals.externalSignal).toBeUndefined();
     expect(host.signals.target).toBeUndefined();

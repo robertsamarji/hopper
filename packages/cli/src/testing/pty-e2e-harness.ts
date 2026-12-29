@@ -57,6 +57,11 @@ export interface FakeGhIssueFixture {
   issueType?: string;
 }
 
+export interface FakeGhStubOptions {
+  failFetchOpenIssuesMessage?: string;
+  delayMs?: number;
+}
+
 export interface FakeGhStub {
   rootDir: string;
   binDir: string;
@@ -68,7 +73,8 @@ const shellQuote = (value: string): string =>
   `'${value.replaceAll("'", "'\\''")}'`;
 
 export const createFakeGhStub = (
-  issues: readonly FakeGhIssueFixture[]
+  issues: readonly FakeGhIssueFixture[],
+  options: FakeGhStubOptions = {}
 ): FakeGhStub => {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "hopper-fake-gh-"));
   const binDir = path.join(rootDir, "bin");
@@ -79,10 +85,18 @@ export const createFakeGhStub = (
   mkdirSync(binDir, { recursive: true });
   writeFileSync(fixturesPath, JSON.stringify(issues, null, 2), "utf-8");
 
+  const failFetchOpenIssuesMessage = options.failFetchOpenIssuesMessage ?? null;
+  const delayMs = options.delayMs ?? 0;
+
   const fakeGhScript = `
 import { readFileSync } from "node:fs";
 
 const fixtures = JSON.parse(readFileSync(${JSON.stringify(fixturesPath)}, "utf-8"));
+const failFetchOpenIssuesMessage = ${JSON.stringify(failFetchOpenIssuesMessage)};
+const delayMs = ${JSON.stringify(delayMs)};
+if (delayMs > 0) {
+  await Bun.sleep(delayMs);
+}
 const chunks = [];
 process.stdin.setEncoding("utf-8");
 for await (const chunk of process.stdin) {
@@ -115,6 +129,10 @@ const makeIssueNode = (fixture) => ({
 });
 
 if (query.includes("FetchOpenRepositoryIssues")) {
+  if (failFetchOpenIssuesMessage !== null) {
+    process.stderr.write(\`\${failFetchOpenIssuesMessage}\\n\`);
+    process.exit(1);
+  }
   process.stdout.write(JSON.stringify({
     data: {
       repository: {

@@ -1,5 +1,6 @@
 import { createRunHost } from "../run-host.ts";
 import type { RunHost, RunHostOverrides } from "../run-host.ts";
+import type { RunProgressSpinnerFactory } from "../run-progress-view.ts";
 import type { SignalEventTarget, TerminationSignal } from "../runtime.ts";
 import { createFakeAgyReadiness } from "./fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./fake-agy-transport.ts";
@@ -46,6 +47,18 @@ const unstubbedAsync =
     throw new Error(`Fake ${name} was called without a stub.`);
   };
 
+const createNoopSpinnerFactory = (): RunProgressSpinnerFactory => () => ({
+  start: () => {
+    // No-op in fake host unless an explicit spinner override is injected.
+  },
+  stop: () => {
+    // No-op in fake host unless an explicit spinner override is injected.
+  },
+  update: () => {
+    // No-op in fake host unless an explicit spinner override is injected.
+  },
+});
+
 const resolveFakeTty = (
   stdoutLines: string[],
   stderrLines: string[],
@@ -66,7 +79,7 @@ const resolveFakeTty = (
     }),
   prompt: overrides?.prompt,
   promptAgentQuestions: overrides?.promptAgentQuestions,
-  spinner: overrides?.spinner,
+  spinner: overrides?.spinner ?? createNoopSpinnerFactory(),
 });
 
 const resolveFakeGitHub = (

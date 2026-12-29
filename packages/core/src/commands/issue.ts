@@ -25,21 +25,12 @@ export const createIssueCommand = (
         argumentKind: "flag",
       }),
     },
-    handler: async ({
-      positional,
-      flags,
-      cwd,
-      env,
-      prompt,
-      spinner,
-      signal,
-    }) => {
+    handler: async ({ positional, flags, cwd, env, prompt, signal }) => {
       const host = createRunHost({
         cwd,
         env,
         tty: {
           prompt,
-          spinner,
         },
         signals: {
           externalSignal: signal,
