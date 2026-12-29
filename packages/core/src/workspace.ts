@@ -57,12 +57,24 @@ export interface ProvisionWorktreeOptions {
   onNotice: (line: string) => void;
 }
 
+export type WorktreeRunOutcome = "succeeded" | "failed" | "interrupted";
+
+export type WorktreeFinalizationResult =
+  | { readonly cleanAndRemoteSafe: true }
+  | {
+      readonly cleanAndRemoteSafe: false;
+      readonly reason: string;
+      readonly excerpt?: string;
+    };
+
 export interface ProvisionedWorktree {
   readonly worktreePath: string;
   readonly baseBranch: string;
   readonly gitCommonDir: string;
   readonly env: NodeJS.ProcessEnv;
-  readonly teardown: () => Promise<void>;
+  readonly finalize: (
+    outcome: WorktreeRunOutcome
+  ) => Promise<WorktreeFinalizationResult>;
 }
 
 export type ProvisionWorktreeResult =
@@ -568,50 +580,362 @@ const copyWorkspaceFiles = async (options: {
   return { ok: true };
 };
 
-const createWorktreeTeardown = (options: {
+interface WorktreeRemovalContext {
   projectRoot: string;
   worktreePath: string;
-  keepWorktree: boolean;
   gitEnv: NodeJS.ProcessEnv;
   redactor: SecretRedactor;
   onNotice: (line: string) => void;
-}): (() => Promise<void>) => {
-  let tornDown = false;
+}
+
+interface WorktreeLifecycleContext extends WorktreeRemovalContext {
+  baseBranch: string;
+}
+
+const formatPreservedWorktreeNotice = (
+  worktreePath: string,
+  reason: string
+): string =>
+  `Preserved worktree at ${worktreePath} (${reason}). Remove with: git worktree remove ${quoteShellArg(worktreePath)}`;
+
+const removeWorktreeAndPrune = async (
+  ctx: WorktreeRemovalContext,
+  force: boolean
+): Promise<boolean> => {
+  const args = force
+    ? ["worktree", "remove", "--force", ctx.worktreePath]
+    : ["worktree", "remove", ctx.worktreePath];
+
+  const removeResult = await runGit({
+    args,
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+  });
+
+  const removedOk =
+    removeResult.status === "exited" && removeResult.exitCode === 0;
+
+  if (!removedOk) {
+    const excerpt = formatGitFailureExcerpt(removeResult, ctx.redactor);
+
+    ctx.onNotice(
+      `Warning: Failed to remove worktree at ${ctx.worktreePath}${excerpt === undefined ? "." : `: ${excerpt}`}`
+    );
+  }
+
+  await runGit({
+    args: ["worktree", "prune"],
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+  });
+
+  return removedOk;
+};
+
+const createProvisioningRollback = (
+  ctx: WorktreeRemovalContext,
+  keepWorktree: boolean
+): (() => Promise<void>) => {
+  let rolledBack = false;
 
   return async (): Promise<void> => {
-    if (tornDown) {
+    if (rolledBack) {
       return;
     }
 
-    tornDown = true;
+    rolledBack = true;
 
-    if (options.keepWorktree) {
-      options.onNotice(
-        `Preserved worktree at ${options.worktreePath} (--keep-worktree). Remove with: git worktree remove ${quoteShellArg(options.worktreePath)}`
+    if (keepWorktree) {
+      ctx.onNotice(
+        formatPreservedWorktreeNotice(ctx.worktreePath, "--keep-worktree")
       );
 
       return;
     }
 
-    const removeResult = await runGit({
-      args: ["worktree", "remove", "--force", options.worktreePath],
-      cwd: options.projectRoot,
-      env: options.gitEnv,
-    });
+    await removeWorktreeAndPrune(ctx, true);
+  };
+};
 
-    if (removeResult.status !== "exited" || removeResult.exitCode !== 0) {
-      const excerpt = formatGitFailureExcerpt(removeResult, options.redactor);
+const checkWorktreeRemoteSafety = async (
+  ctx: Pick<WorktreeLifecycleContext, "worktreePath" | "baseBranch" | "gitEnv">
+): Promise<boolean> => {
+  const remoteRef = `origin/${ctx.baseBranch}`;
 
-      options.onNotice(
-        `Warning: Failed to remove worktree at ${options.worktreePath}${excerpt === undefined ? "." : `: ${excerpt}`}`
-      );
+  const ancestorResult = await runGit({
+    args: ["merge-base", "--is-ancestor", "HEAD", remoteRef],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  if (ancestorResult.status === "exited" && ancestorResult.exitCode === 0) {
+    return true;
+  }
+
+  const diffResult = await runGit({
+    args: ["diff", "--quiet", "HEAD", remoteRef],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  if (diffResult.status === "exited" && diffResult.exitCode === 0) {
+    return true;
+  }
+
+  const aheadResult = await runGit({
+    args: ["rev-list", "--count", "@{u}..HEAD"],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  return (
+    aheadResult.status === "exited" &&
+    aheadResult.exitCode === 0 &&
+    aheadResult.stdout.trim() === "0"
+  );
+};
+
+const formatHygieneFailureReason = (input: {
+  dirty: boolean;
+  fetchFailed: boolean;
+  baseBranch: string;
+}): string => {
+  if (input.dirty && input.fetchFailed) {
+    return `worktree has uncommitted changes and could not fetch \`origin/${input.baseBranch}\` to verify remote safety`;
+  }
+
+  if (input.dirty) {
+    return "worktree has uncommitted changes";
+  }
+
+  if (input.fetchFailed) {
+    return `could not fetch \`origin/${input.baseBranch}\` to verify remote safety`;
+  }
+
+  return `worktree has unpushed commits not on \`origin/${input.baseBranch}\` or upstream`;
+};
+
+const inspectWorktreeHygiene = async (
+  ctx: WorktreeLifecycleContext
+): Promise<WorktreeFinalizationResult> => {
+  const fetchResult = await runGit({
+    args: ["fetch", "origin", ctx.baseBranch],
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+    timeoutMs: GIT_FETCH_TIMEOUT_MS,
+  });
+
+  const fetchFailed =
+    fetchResult.status !== "exited" || fetchResult.exitCode !== 0;
+
+  const statusResult = await runGit({
+    args: ["status", "--porcelain"],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  const statusFailed =
+    statusResult.status !== "exited" || statusResult.exitCode !== 0;
+
+  const dirty = statusFailed || statusResult.stdout.trim().length > 0;
+
+  if (fetchFailed) {
+    const excerpt =
+      statusFailed || dirty
+        ? formatGitFailureExcerpt(statusResult, ctx.redactor)
+        : formatGitFailureExcerpt(fetchResult, ctx.redactor);
+
+    return {
+      cleanAndRemoteSafe: false,
+      reason: formatHygieneFailureReason({
+        dirty,
+        fetchFailed: true,
+        baseBranch: ctx.baseBranch,
+      }),
+      excerpt,
+    };
+  }
+
+  const remoteSafe = await checkWorktreeRemoteSafety(ctx);
+
+  if (!dirty && remoteSafe) {
+    return { cleanAndRemoteSafe: true };
+  }
+
+  const reason =
+    dirty && !remoteSafe
+      ? "worktree has uncommitted changes and unpushed commits"
+      : formatHygieneFailureReason({
+          dirty,
+          fetchFailed: false,
+          baseBranch: ctx.baseBranch,
+        });
+
+  let excerpt: string | undefined;
+
+  if (dirty) {
+    if (statusFailed) {
+      excerpt = formatGitFailureExcerpt(statusResult, ctx.redactor);
+    } else {
+      const redactedStatus = ctx.redactor.redact(statusResult.stdout).trim();
+
+      if (redactedStatus.length > 0) {
+        excerpt = redactedStatus;
+      }
+    }
+  }
+
+  return {
+    cleanAndRemoteSafe: false,
+    reason,
+    excerpt,
+  };
+};
+
+const isBranchCheckedOutElsewhere = async (
+  ctx: Pick<WorktreeLifecycleContext, "projectRoot" | "gitEnv">,
+  branchName: string
+): Promise<boolean> => {
+  const listResult = await runGit({
+    args: ["worktree", "list", "--porcelain"],
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+  });
+
+  if (listResult.status !== "exited" || listResult.exitCode !== 0) {
+    return true;
+  }
+
+  const targetLine = `branch refs/heads/${branchName}`;
+
+  for (const line of listResult.stdout.split(/\r?\n/u)) {
+    if (line === targetLine) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const removeCleanWorktreeAndBranch = async (
+  ctx: WorktreeLifecycleContext
+): Promise<void> => {
+  const branchResult = await runGit({
+    args: ["branch", "--show-current"],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  const checkedOutBranch =
+    branchResult.status === "exited" && branchResult.exitCode === 0
+      ? branchResult.stdout.trim()
+      : "";
+
+  const removedOk = await removeWorktreeAndPrune(ctx, false);
+
+  if (
+    !removedOk ||
+    checkedOutBranch.length === 0 ||
+    checkedOutBranch === ctx.baseBranch
+  ) {
+    return;
+  }
+
+  const checkedOutElsewhere = await isBranchCheckedOutElsewhere(
+    ctx,
+    checkedOutBranch
+  );
+
+  if (checkedOutElsewhere) {
+    return;
+  }
+
+  const deleteBranchResult = await runGit({
+    args: ["branch", "-D", checkedOutBranch],
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+  });
+
+  if (
+    deleteBranchResult.status !== "exited" ||
+    deleteBranchResult.exitCode !== 0
+  ) {
+    const excerpt = formatGitFailureExcerpt(deleteBranchResult, ctx.redactor);
+
+    ctx.onNotice(
+      `Warning: Failed to delete local ticket branch "${checkedOutBranch}"${excerpt === undefined ? "." : `: ${excerpt}`}`
+    );
+  }
+};
+
+const resolveCleanWorktreePreservationReason = (options: {
+  keepWorktree: boolean;
+  cleanup: WorkspaceWorktree["cleanup"];
+  outcome: WorktreeRunOutcome;
+}): string | null => {
+  if (options.keepWorktree) {
+    return "--keep-worktree";
+  }
+
+  if (options.cleanup === "never") {
+    return 'cleanup policy is "never"';
+  }
+
+  if (options.cleanup === "on-success" && options.outcome !== "succeeded") {
+    return `run ${options.outcome} under cleanup "on-success"`;
+  }
+
+  return null;
+};
+
+const createWorktreeFinalizer = (
+  ctx: WorktreeLifecycleContext,
+  options: {
+    keepWorktree: boolean;
+    cleanup: WorkspaceWorktree["cleanup"];
+  }
+): ((outcome: WorktreeRunOutcome) => Promise<WorktreeFinalizationResult>) => {
+  let cachedResult: WorktreeFinalizationResult | null = null;
+
+  return async (
+    outcome: WorktreeRunOutcome
+  ): Promise<WorktreeFinalizationResult> => {
+    if (cachedResult !== null) {
+      return cachedResult;
     }
 
-    await runGit({
-      args: ["worktree", "prune"],
-      cwd: options.projectRoot,
-      env: options.gitEnv,
+    const hygiene = await inspectWorktreeHygiene(ctx);
+
+    if (!hygiene.cleanAndRemoteSafe) {
+      ctx.onNotice(
+        formatPreservedWorktreeNotice(ctx.worktreePath, hygiene.reason)
+      );
+
+      cachedResult = hygiene;
+
+      return cachedResult;
+    }
+
+    const preserveReason = resolveCleanWorktreePreservationReason({
+      keepWorktree: options.keepWorktree,
+      cleanup: options.cleanup,
+      outcome,
     });
+
+    if (preserveReason !== null) {
+      ctx.onNotice(
+        formatPreservedWorktreeNotice(ctx.worktreePath, preserveReason)
+      );
+
+      cachedResult = { cleanAndRemoteSafe: true };
+
+      return cachedResult;
+    }
+
+    await removeCleanWorktreeAndBranch(ctx);
+    cachedResult = { cleanAndRemoteSafe: true };
+
+    return cachedResult;
   };
 };
 
@@ -847,14 +1171,19 @@ export const provisionWorktree = async (
 
   const worktreePath = await realpath(targetWorktreePath);
 
-  const teardown = createWorktreeTeardown({
+  const lifecycleCtx: WorktreeLifecycleContext = {
     projectRoot: options.projectRoot,
     worktreePath,
-    keepWorktree: options.keepWorktree,
+    baseBranch,
     gitEnv,
     redactor: options.redactor,
     onNotice: options.onNotice,
-  });
+  };
+
+  const rollback = createProvisioningRollback(
+    lifecycleCtx,
+    options.keepWorktree
+  );
 
   const commonDirStep = await runCheckedGitStep({
     args: ["rev-parse", "--git-common-dir"],
@@ -869,7 +1198,7 @@ export const provisionWorktree = async (
   });
 
   if (!commonDirStep.ok) {
-    await teardown();
+    await rollback();
 
     return commonDirStep;
   }
@@ -877,7 +1206,7 @@ export const provisionWorktree = async (
   const rawCommonDir = commonDirStep.stdout.trim();
 
   if (rawCommonDir.length === 0) {
-    await teardown();
+    await rollback();
 
     return {
       ok: false,
@@ -896,7 +1225,7 @@ export const provisionWorktree = async (
   });
 
   if (!copyResult.ok) {
-    await teardown();
+    await rollback();
 
     return {
       ok: false,
@@ -923,10 +1252,15 @@ export const provisionWorktree = async (
   });
 
   if (!setupStep.ok) {
-    await teardown();
+    await rollback();
 
     return setupStep;
   }
+
+  const finalize = createWorktreeFinalizer(lifecycleCtx, {
+    keepWorktree: options.keepWorktree,
+    cleanup: options.worktreeConfig.cleanup,
+  });
 
   return {
     ok: true,
@@ -935,7 +1269,7 @@ export const provisionWorktree = async (
       baseBranch,
       gitCommonDir,
       env: worktreeEnv,
-      teardown,
+      finalize,
     },
   };
 };

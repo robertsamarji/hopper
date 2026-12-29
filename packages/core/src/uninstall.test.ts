@@ -11,7 +11,11 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { executeUninstall, parseUninstallMode } from "./uninstall.ts";
+import {
+  executeUninstall,
+  parseUninstallMode,
+  runUninstall,
+} from "./uninstall.ts";
 import type { UninstallPrompt } from "./uninstall.ts";
 
 const tempDirs: string[] = [];
@@ -517,7 +521,7 @@ describe("executeUninstall", () => {
     );
     expect(calls[1]?.default).toBe(false);
     expect(calls[2]?.message).toBe(
-      `Also remove Run Store at ${path.join(stateRoot, "hopper")}?`
+      `Also remove Run Store and preserved worktrees at ${path.join(stateRoot, "hopper")} (including ${path.join(stateRoot, "hopper", "worktrees")})?`
     );
     expect(calls[2]?.default).toBe(false);
 
@@ -578,6 +582,9 @@ describe("executeUninstall", () => {
     );
     expect(output).toContain(
       `  - Run Store: ${path.join(stateRoot, "hopper")}`
+    );
+    expect(output).toContain(
+      `  - Preserved worktrees: ${path.join(stateRoot, "hopper", "worktrees")}`
     );
   });
 
@@ -663,5 +670,93 @@ describe("executeUninstall", () => {
     expect(output).toContain(
       `Kept Run Store: ${path.join(stateRoot, "hopper")}`
     );
+    expect(output).toContain(path.join(stateRoot, "hopper", "worktrees"));
+  });
+
+  it("covers and labels $XDG_STATE_HOME/hopper/worktrees during runUninstall interactive and --purge flows", async () => {
+    const dir = await createTempDir();
+    const binaryPath = path.join(dir, "hopper");
+    const cacheRoot = path.join(dir, "cache");
+    const dataRoot = path.join(dir, "data");
+    const stateRoot = path.join(dir, "state");
+    const worktreesDir = path.join(stateRoot, "hopper", "worktrees");
+
+    const preservedWorktreeDir = path.join(
+      worktreesDir,
+      "acme-widgets",
+      "issue-42-abc123"
+    );
+
+    await writeFile(binaryPath, "bin", "utf-8");
+    await mkdir(path.join(cacheRoot, "hopper"), { recursive: true });
+    await mkdir(preservedWorktreeDir, { recursive: true });
+    await writeFile(
+      path.join(preservedWorktreeDir, "README.md"),
+      "preserved\n",
+      "utf-8"
+    );
+
+    // 1. Interactive decline of state dir keeps worktrees and labels them
+    const keptStdout: string[] = [];
+
+    const { prompt: declineStatePrompt, calls: declineCalls } =
+      createMockPrompt([true, false]);
+
+    const declineRes = await runUninstall(
+      { kind: "interactive", purge: false },
+      {
+        isStandalone: true,
+        stdinIsTTY: true,
+        execPath: binaryPath,
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: stateRoot,
+        },
+        prompt: declineStatePrompt,
+        stdout: (line) => {
+          keptStdout.push(line);
+        },
+        stderr: () => {
+          // Silent
+        },
+      }
+    );
+
+    expect(declineRes.exitCode).toBe(0);
+    expect(declineCalls[1]?.message).toContain(worktreesDir);
+    expect(existsSync(preservedWorktreeDir)).toBe(true);
+    expect(keptStdout.join("\n")).toContain(worktreesDir);
+
+    // 2. --purge removes preserved worktrees and labels worktreesDir in plan
+    await writeFile(binaryPath, "bin", "utf-8");
+    const purgeStdout: string[] = [];
+
+    const purgeRes = await runUninstall(
+      { kind: "yes", purge: true },
+      {
+        isStandalone: true,
+        stdinIsTTY: false,
+        execPath: binaryPath,
+        env: {
+          XDG_CACHE_HOME: cacheRoot,
+          XDG_DATA_HOME: dataRoot,
+          XDG_STATE_HOME: stateRoot,
+        },
+        stdout: (line) => {
+          purgeStdout.push(line);
+        },
+        stderr: () => {
+          // Silent
+        },
+      }
+    );
+
+    expect(purgeRes.exitCode).toBe(0);
+    expect(purgeStdout.join("\n")).toContain(
+      `  - Preserved worktrees: ${worktreesDir}`
+    );
+    expect(existsSync(worktreesDir)).toBe(false);
+    expect(existsSync(path.join(stateRoot, "hopper"))).toBe(false);
   });
 });

@@ -347,11 +347,23 @@ export const WorkspaceSetupSchema = z.discriminatedUnion("mode", [
 
 export type WorkspaceSetup = z.infer<typeof WorkspaceSetupSchema>;
 
+export const WorkspaceCleanupPolicySchema = z.enum([
+  "on-success",
+  "always",
+  "never",
+]);
+
+export type WorkspaceCleanupPolicy = z.infer<
+  typeof WorkspaceCleanupPolicySchema
+>;
+
 export const WorkspaceWorktreeSchema = z.strictObject({
   mode: z.literal("worktree"),
   baseBranch: WorkspaceBaseBranchSchema,
   copyFiles: z.array(TrimmedNonEmptyStringSchema),
   setup: WorkspaceSetupSchema,
+  cleanup: WorkspaceCleanupPolicySchema,
+  requireCleanExit: z.boolean(),
 });
 
 export type WorkspaceWorktree = z.infer<typeof WorkspaceWorktreeSchema>;

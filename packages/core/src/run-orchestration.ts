@@ -44,7 +44,7 @@ import {
   HOPPER_WORKSPACE_MODE_ENV,
   provisionWorktree,
 } from "./workspace.ts";
-import type { ProvisionedWorktree } from "./workspace.ts";
+import type { ProvisionedWorktree, WorktreeRunOutcome } from "./workspace.ts";
 
 export {
   HOPPER_BASE_BRANCH_ENV,
@@ -719,7 +719,7 @@ export const createRunExecutionSession = async (
       });
     } catch (error) {
       if (provisionedWorktree !== null) {
-        await provisionedWorktree.teardown();
+        await provisionedWorktree.finalize("failed");
       }
 
       try {
@@ -734,7 +734,38 @@ export const createRunExecutionSession = async (
     }
 
     if (provisionedWorktree !== null) {
-      await provisionedWorktree.teardown();
+      let runOutcome: WorktreeRunOutcome = "failed";
+
+      if (pipelineResult.ok) {
+        runOutcome = "succeeded";
+      } else if (pipelineResult.kind === "interrupted") {
+        runOutcome = "interrupted";
+      }
+
+      const finalized = await provisionedWorktree.finalize(runOutcome);
+
+      if (
+        pipelineResult.ok &&
+        options.workspace.mode === "worktree" &&
+        options.workspace.config.requireCleanExit &&
+        !finalized.cleanAndRemoteSafe
+      ) {
+        const sharedConversationId =
+          pipelineResult.conversation === "shared"
+            ? pipelineResult.sharedConversationId
+            : null;
+
+        pipelineResult = {
+          ok: false,
+          kind: "workspace-failed",
+          message: `Worktree hygiene check failed: ${finalized.reason}.`,
+          excerpt: finalized.excerpt,
+          issueContext: pipelineResult.issueContext,
+          sharedConversationId,
+          completedSteps: pipelineResult.steps,
+          runContext: pipelineResult.runContext,
+        };
+      }
     }
 
     const completion = lifecycle.complete(pipelineResult);

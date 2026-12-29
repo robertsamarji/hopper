@@ -306,7 +306,7 @@ export type RunPipelineFailure =
       message: string;
       excerpt?: string;
       issueContext: GitHubIssueContext;
-      sharedConversationId: null;
+      sharedConversationId: string | null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
