@@ -181,6 +181,34 @@
           }
         },
         {
+          "name": "web-build",
+          "type": "command",
+          "command": "bun run build:web:changed",
+          "timeoutSeconds": 300,
+          "addToContext": {
+            "mode": "full",
+            "maxOutputChars": 8000
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "gemini-4-neon-medium",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "file",
+              "path": ".hopper/prompts/fix-checks.md"
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        },
+        {
           "name": "verify",
           "type": "prompt",
           "model": "gemini-4-neon-medium",
@@ -199,7 +227,7 @@
         {
           "name": "final-checks",
           "type": "command",
-          "command": "bun run fix && bun run check && bun run typecheck && bun run test && bun run schema:check",
+          "command": "bun run fix && bun run check && bun run typecheck && bun run test && bun run schema:check && bun run build:web:changed",
           "timeoutSeconds": 480,
           "addToContext": {
             "mode": "basic"
@@ -357,6 +385,34 @@
           }
         },
         {
+          "name": "web-build",
+          "type": "command",
+          "command": "bun run build:web:changed",
+          "timeoutSeconds": 300,
+          "addToContext": {
+            "mode": "full",
+            "maxOutputChars": 8000
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "gemini-4-neon-medium",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "file",
+              "path": ".hopper/prompts/fix-checks.md"
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        },
+        {
           "name": "verify",
           "type": "prompt",
           "model": "gemini-4-neon-medium",
@@ -370,7 +426,7 @@
         {
           "name": "final-checks",
           "type": "command",
-          "command": "bun run fix && bun run check && bun run typecheck && bun run test && bun run schema:check",
+          "command": "bun run fix && bun run check && bun run typecheck && bun run test && bun run schema:check && bun run build:web:changed",
           "timeoutSeconds": 480,
           "addToContext": {
             "mode": "basic"

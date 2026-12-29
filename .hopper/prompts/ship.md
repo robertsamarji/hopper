@@ -34,7 +34,7 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
 ## 3. Secret Refusal and Commit
 
 1. Inspect all modified and untracked files before staging. Refuse to stage or commit secrets or credential artifacts (`.env`, `.env.*`, `*.pem`, `*.key`, credentials files, private keys, or raw tokens/API keys). If any are present, abort cleanly and report the offending path(s).
-2. Stage the intended changes and create a non-interactive Conventional Commit (`<type>(<optional-scope>): <subject>`, using localized scopes like `cli`, `core`, `marketing`, or `docs` when changes stay within one area):
+2. Stage the intended changes and create a non-interactive Conventional Commit (`<type>(<optional-scope>): <subject>`, using localized scopes like `cli`, `core`, `web`, or `docs` when changes stay within one area):
    - Keep the subject line strictly under 60 characters with no trailing period.
    - Skip creating a new commit if all changes are already committed on the issue branch.
 

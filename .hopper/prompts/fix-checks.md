@@ -22,4 +22,5 @@ You must fix the real underlying defect. The following workarounds are strictly 
 2. Inspect the relevant source and test files to pinpoint the root cause.
 3. Implement a clean, minimal fix that preserves the intent of `<hopper-issue>` and repository coding standards. If `bun run schema:check` failed because `schemas/hopper.v1.schema.json` is out of date, regenerate it with `bun run schema:generate` instead of editing it by hand.
 4. Re-run the exact failing command from `<hopper-trigger-command>` and verify that it succeeds with exit code `0`.
-5. Report the root cause, the files changed, and the verified command result.
+   - **Sandbox exception for Next.js builds** (`next build`, `bun --filter @hopper/web build`, `bun run build:web:changed`): do **not** re-run `next build` inside `agy`'s OS sandbox. Instead, diagnose from `<hopper-trigger-command>`, validate the fix with `bun run typecheck` and targeted `bun test` runs, clear `apps/web/.next` (`rm -rf apps/web/.next`) if a sandboxed build was ever attempted, and let Hopper's automatic unsandboxed `retry` re-run the command step.
+5. Report the root cause, the files changed, and the verified command result (or the validated typecheck/test results when deferring a Next.js build re-run to Hopper's automatic `retry`).
