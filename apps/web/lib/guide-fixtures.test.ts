@@ -80,7 +80,7 @@ describe("guides navigation, schema snippets, and fenced code block meta tags", 
     ]);
 
     expect(JSON.parse(rootMetaRaw)).toEqual({
-      pages: ["quick-start", "guides"],
+      pages: ["quick-start", "guides", "reference"],
     });
     expect(JSON.parse(guidesMetaRaw)).toEqual({
       pages: [...EXPECTED_GUIDE_SLUGS],

@@ -1,0 +1,228 @@
+---
+title: Flow Filter
+description: Reference for the top-level flow object in hopper.json, including Label rules, parent and blocker guards, and Issue Type exclusions.
+---
+
+The top-level [`flow`](/docs/reference/config/hopper-json#flow) object declares the project-wide [Flow Filter](/docs/learn/flows-and-filtering#flow-filter). It determines which open GitHub issues are eligible for [`hopper flow`](/docs/reference/cli/flow) and triggers exclusion warnings on [`hopper issue`](/docs/reference/cli/issue). All **Label** and **Issue Type** comparisons are case-insensitive, and exclusion rules always take precedence over inclusion rules.
+
+## Properties
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| [`includeLabels`](#includelabels) | `object` (`mode` union) | Required | Controls which [Labels](/docs/learn/flows-and-filtering#label) an issue must carry to be eligible. |
+| [`excludeLabels`](#excludelabels) | `object` (`mode` union) | Required | Excludes issues carrying any listed **Label**. |
+| [`skipParentIssues`](#skipparentissues) | `boolean` | Required | Skips issues that have one or more native GitHub sub-issues. |
+| [`skipBlockedIssues`](#skipblockedissues) | `boolean` | Required | Skips issues that have open native GitHub `blockedBy` dependencies. |
+| [`excludeIssueTypes`](#excludeissuetypes) | `object` (`mode` union) | Required | Excludes issues matching listed native GitHub [Issue Types](/docs/learn/flows-and-filtering#issue-type). |
+
+### `includeLabels` [#includelabels]
+
+Required discriminated union on `mode` controlling which [Labels](/docs/learn/flows-and-filtering#label) an issue must carry to be included in a [Flow](/docs/learn/flows-and-filtering#flow). Supported variants: [`"all"`](#includelabels-all), [`"match-all"`](#includelabels-match-all), and [`"match-any"`](#includelabels-match-any).
+
+| Rule | Value |
+| --- | --- |
+| Type | `IncludeLabelsFilterSchema` (`mode`: `"all"` \| `"match-all"` \| `"match-any"`) |
+| Required | Yes |
+| Matching | Case-insensitive; duplicates and overlap with `excludeLabels.labels` fail [Preflight](/docs/learn/hopper-config-and-preflight#preflight) |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label) |
+
+### `excludeLabels` [#excludelabels]
+
+Required discriminated union on `mode` excluding issues that carry any matching [Label](/docs/learn/flows-and-filtering#label). Always takes precedence over [`includeLabels`](#includelabels). Supported variants: [`"none"`](#excludelabels-none) and [`"any"`](#excludelabels-any).
+
+| Rule | Value |
+| --- | --- |
+| Type | `ExcludeLabelsFilterSchema` (`mode`: `"none"` \| `"any"`) |
+| Required | Yes |
+| Matching | Case-insensitive; duplicates and overlap with `includeLabels.labels` fail [Preflight](/docs/learn/hopper-config-and-preflight#preflight) |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label) |
+
+### `skipParentIssues` [#skipparentissues]
+
+Required boolean. When `true`, Hopper excludes any issue whose native GitHub `subIssuesSummary.total` is greater than `0`, so [Flows](/docs/learn/flows-and-filtering#flow) work child tickets instead of parent specs or epics.
+
+```json not-checked
+"skipParentIssues": true
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `boolean` |
+| Required | Yes |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) |
+
+### `skipBlockedIssues` [#skipblockedissues]
+
+Required boolean. When `true`, Hopper excludes any issue whose native GitHub `issueDependenciesSummary.blockedBy` count of open blockers is greater than `0`.
+
+```json not-checked
+"skipBlockedIssues": true
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `boolean` |
+| Required | Yes |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) |
+
+### `excludeIssueTypes` [#excludeissuetypes]
+
+Required discriminated union on `mode` excluding issues whose native GitHub [Issue Type](/docs/learn/flows-and-filtering#issue-type) matches any configured type name. Issues with no assigned **Issue Type** are never excluded by this rule. Supported variants: [`"none"`](#excludeissuetypes-none) and [`"any"`](#excludeissuetypes-any).
+
+| Rule | Value |
+| --- | --- |
+| Type | `ExcludeIssueTypesFilterSchema` (`mode`: `"none"` \| `"any"`) |
+| Required | Yes |
+| Matching | Case-insensitive; duplicate entries fail [Preflight](/docs/learn/hopper-config-and-preflight#preflight) |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Issue Type](/docs/learn/flows-and-filtering#issue-type) |
+
+## Variants
+
+### `includeLabels` (`mode: "all"`) [#includelabels-all]
+
+Includes all open issues regardless of their [Labels](/docs/learn/flows-and-filtering#label) (subject to all other [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) exclusion rules). Does not accept a `labels` key.
+
+```json schema="IncludeLabelsFilterSchema"
+{
+  "mode": "all"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"all"` | Required | Match every open issue without requiring specific **Labels**. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label).
+
+### `includeLabels` (`mode: "match-all"`) [#includelabels-match-all]
+
+Includes an issue only when it carries **every** [Label](/docs/learn/flows-and-filtering#label) listed in `labels` (case-insensitive).
+
+```json schema="IncludeLabelsFilterSchema"
+{
+  "mode": "match-all",
+  "labels": ["ready-for-agent", "backend"]
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"match-all"` | Required | Require all listed **Labels**. |
+| `labels` | `string[]` | Required | Non-empty array of unique (case-insensitive) trimmed non-empty **Label** names. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label).
+
+### `includeLabels` (`mode: "match-any"`) [#includelabels-match-any]
+
+Includes an issue when it carries **at least one** [Label](/docs/learn/flows-and-filtering#label) listed in `labels` (case-insensitive).
+
+```json schema="IncludeLabelsFilterSchema"
+{
+  "mode": "match-any",
+  "labels": ["ready-for-agent"]
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"match-any"` | Required | Require at least one listed **Label**. |
+| `labels` | `string[]` | Required | Non-empty array of unique (case-insensitive) trimmed non-empty **Label** names. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label).
+
+### `excludeLabels` (`mode: "none"`) [#excludelabels-none]
+
+Disables [Label](/docs/learn/flows-and-filtering#label)-based exclusions. Does not accept a `labels` key.
+
+```json schema="ExcludeLabelsFilterSchema"
+{
+  "mode": "none"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"none"` | Required | Do not exclude issues by **Label**. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label).
+
+### `excludeLabels` (`mode: "any"`) [#excludelabels-any]
+
+Excludes an issue if it carries **any** [Label](/docs/learn/flows-and-filtering#label) listed in `labels` (case-insensitive).
+
+```json schema="ExcludeLabelsFilterSchema"
+{
+  "mode": "any",
+  "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"any"` | Required | Exclude issues matching any listed **Label**. |
+| `labels` | `string[]` | Required | Non-empty array of unique (case-insensitive) trimmed non-empty **Label** names. Must not overlap with `includeLabels.labels`. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Label](/docs/learn/flows-and-filtering#label).
+
+### `excludeIssueTypes` (`mode: "none"`) [#excludeissuetypes-none]
+
+Disables [Issue Type](/docs/learn/flows-and-filtering#issue-type) exclusions. Does not accept a `types` key.
+
+```json schema="ExcludeIssueTypesFilterSchema"
+{
+  "mode": "none"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"none"` | Required | Do not exclude issues by **Issue Type**. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Issue Type](/docs/learn/flows-and-filtering#issue-type).
+
+### `excludeIssueTypes` (`mode: "any"`) [#excludeissuetypes-any]
+
+Excludes an issue if its native GitHub [Issue Type](/docs/learn/flows-and-filtering#issue-type) matches any entry in `types` (case-insensitive).
+
+```json schema="ExcludeIssueTypesFilterSchema"
+{
+  "mode": "any",
+  "types": ["Epic", "Feature"]
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"any"` | Required | Exclude issues matching any listed **Issue Type**. |
+| `types` | `string[]` | Required | Non-empty array of unique (case-insensitive) trimmed non-empty **Issue Type** names. |
+
+Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Issue Type](/docs/learn/flows-and-filtering#issue-type).
+
+## Examples
+
+Complete `flow` block that requires `ready-for-agent`, excludes triage and human-only **Labels**, skips parent and blocked issues, and excludes `Epic` **Issue Types**:
+
+```json schema="FlowFilterSchema"
+{
+  "includeLabels": {
+    "mode": "match-any",
+    "labels": ["ready-for-agent"]
+  },
+  "excludeLabels": {
+    "mode": "any",
+    "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+  },
+  "skipParentIssues": true,
+  "skipBlockedIssues": true,
+  "excludeIssueTypes": {
+    "mode": "any",
+    "types": ["Epic"]
+  }
+}
+```
+
+## Related
+
+- [Flows and filtering](/docs/learn/flows-and-filtering)
+- [`hopper.json` reference](/docs/reference/config/hopper-json)
+- [`hopper flow` CLI reference](/docs/reference/cli/flow)
