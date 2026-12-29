@@ -4,7 +4,6 @@ import {
 } from "./flow-filter.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
-import type { WorkspaceConfig } from "./hopper-config-schema.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
@@ -25,6 +24,7 @@ import {
 } from "./run-orchestration.ts";
 import type {
   ProjectPreflightSuccess,
+  ResolvedWorkspaceExecution,
   RunSignalScope,
   WorkspaceFlagInput,
 } from "./run-orchestration.ts";
@@ -41,7 +41,7 @@ export interface IssueCommandResult {
 
 interface LocalPreflightSuccess extends ProjectPreflightSuccess {
   target: ParsedIssueTarget;
-  workspaceMode: WorkspaceConfig["mode"];
+  workspace: ResolvedWorkspaceExecution;
 }
 
 type LocalPreflightResult = LocalPreflightSuccess | { ok: false };
@@ -105,7 +105,7 @@ const runLocalAndRepoPreflight = async (
   return {
     ...projectPreflight,
     target: parsedArgs.target,
-    workspaceMode: resolvedWorkspace.mode,
+    workspace: resolvedWorkspace.workspace,
   };
 };
 
@@ -129,7 +129,7 @@ const runRecordedPipeline = async (params: {
     selectedPipeline: preflight.selectedPipeline,
     promptSnapshot: preflight.promptSnapshot,
     auth,
-    workspaceMode: preflight.workspaceMode,
+    workspace: preflight.workspace,
     trigger: "issue",
     agentQuestionPolicy,
   });

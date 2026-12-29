@@ -359,6 +359,7 @@ interface AgyTurnBaseOptions {
   cwd: string;
   auth: ResolvedGitHubAuth;
   env?: NodeJS.ProcessEnv;
+  addDirs?: readonly string[];
   signal?: AbortSignal;
   forceKillSignal?: AbortSignal;
   cancelGracePeriodMs?: number;
@@ -900,12 +901,20 @@ const encodeAskQuestionWireResponse = (
   return { action: "accept", content };
 };
 
-const buildAgyAcpArgs = (permissions: PromptPermissions): string[] => {
-  if (permissions === "dangerously-skip") {
-    return ["agy", "acp", "--dangerously-skip-permissions"];
+const buildAgyAcpArgs = (
+  permissions: PromptPermissions,
+  addDirs?: readonly string[]
+): string[] => {
+  const args =
+    permissions === "dangerously-skip"
+      ? ["agy", "acp", "--dangerously-skip-permissions"]
+      : ["agy", "acp"];
+
+  for (const dir of addDirs ?? []) {
+    args.push("--add-dir", dir);
   }
 
-  return ["agy", "acp"];
+  return args;
 };
 
 const guardAcpPromptLeadingSlash = (promptText: string): string => {
@@ -1833,7 +1842,7 @@ const runAcpPromptTurn = async (
     );
   }
 
-  const args = buildAgyAcpArgs(options.permissions);
+  const args = buildAgyAcpArgs(options.permissions, options.addDirs);
   const env = buildGitHubChildEnv(options.auth, options.env ?? process.env);
 
   let proc: AgyAcpProcessHandle;
@@ -2171,24 +2180,32 @@ const runAcpPromptTurn = async (
 const buildIsolatedSummarizeArgs = (
   options: Pick<
     AgySummarizeTurnOptions,
-    "model" | "timeoutSeconds" | "conversationId"
+    "model" | "timeoutSeconds" | "conversationId" | "addDirs"
   >
-): string[] => [
-  "agy",
-  "--input-format",
-  "text",
-  "--output-format",
-  "json",
-  "--disable-slash-commands",
-  "--model",
-  options.model,
-  "--print-timeout",
-  `${options.timeoutSeconds}s`,
-  "--mode",
-  "auto",
-  "--conversation",
-  options.conversationId,
-];
+): string[] => {
+  const args = [
+    "agy",
+    "--input-format",
+    "text",
+    "--output-format",
+    "json",
+    "--disable-slash-commands",
+    "--model",
+    options.model,
+    "--print-timeout",
+    `${options.timeoutSeconds}s`,
+    "--mode",
+    "auto",
+    "--conversation",
+    options.conversationId,
+  ];
+
+  for (const dir of options.addDirs ?? []) {
+    args.push("--add-dir", dir);
+  }
+
+  return args;
+};
 
 const defaultAgyPrintProcessRunner: AgyPrintProcessRunner = async (
   args,

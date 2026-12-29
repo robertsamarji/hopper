@@ -11,6 +11,7 @@ import {
 } from "./hopper-config-schema.ts";
 import type { HopperConfig } from "./hopper-config-schema.ts";
 import { findGitRoot } from "./project-dotenv.ts";
+import { validateCopyFileLexicalPath } from "./workspace.ts";
 
 const BARE_IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
@@ -90,6 +91,11 @@ const InspectableFlowFilterSchema = z.looseObject({
   includeLabels: OptionalJsonInputSchema,
   excludeLabels: OptionalJsonInputSchema,
   excludeIssueTypes: OptionalJsonInputSchema,
+});
+
+const InspectableWorktreeWorkspaceSchema = z.looseObject({
+  mode: z.literal("worktree"),
+  copyFiles: z.array(AnyJsonInputSchema),
 });
 
 export type HopperConfigValidationPhase =
@@ -587,6 +593,39 @@ const collectPipelineReferentialIssues = (
   return issues;
 };
 
+const collectWorkspaceCopyFilesIssues = (
+  rawWorkspace: JsonInput | undefined
+): HopperConfigValidationIssue[] => {
+  const parsedWorkspace =
+    InspectableWorktreeWorkspaceSchema.safeParse(rawWorkspace);
+
+  if (!parsedWorkspace.success) {
+    return [];
+  }
+
+  const issues: HopperConfigValidationIssue[] = [];
+
+  for (const [index, rawEntry] of parsedWorkspace.data.copyFiles.entries()) {
+    const parsedEntry = TrimmedNonEmptyStringSchema.safeParse(rawEntry);
+
+    if (!parsedEntry.success) {
+      continue;
+    }
+
+    const errorMessage = validateCopyFileLexicalPath(parsedEntry.data);
+
+    if (errorMessage !== null) {
+      issues.push({
+        path: formatConfigJsonPath(["workspace", "copyFiles", index]),
+        message: errorMessage,
+        hint: 'Use a relative path within the project root such as ".env" or "config/local.json".',
+      });
+    }
+  }
+
+  return issues;
+};
+
 const collectCrossFieldIssues = (
   rawConfig: Record<string, JsonInput | undefined>
 ): HopperConfigValidationIssue[] => {
@@ -619,7 +658,10 @@ const collectCrossFieldIssues = (
     }
   }
 
-  issues.push(...collectFlowFilterIssues(rawConfig.flow));
+  issues.push(
+    ...collectFlowFilterIssues(rawConfig.flow),
+    ...collectWorkspaceCopyFilesIssues(rawConfig.workspace)
+  );
 
   return issues;
 };

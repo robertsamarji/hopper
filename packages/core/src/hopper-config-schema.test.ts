@@ -647,6 +647,104 @@ describe("HopperConfigSchema", () => {
     }
   });
 
+  it("accepts workspace.mode worktree with auto baseBranch, copyFiles, and setup none/command", () => {
+    const autoNone = HopperConfigSchema.safeParse({
+      ...makeValidConfig(),
+      workspace: {
+        mode: "worktree",
+        baseBranch: { mode: "auto" },
+        copyFiles: [".env", "config/local.json"],
+        setup: { mode: "none" },
+      },
+    });
+
+    expect(autoNone.success).toBe(true);
+
+    const branchCommand = HopperConfigSchema.safeParse({
+      ...makeValidConfig(),
+      workspace: {
+        mode: "worktree",
+        baseBranch: { mode: "branch", name: "develop" },
+        copyFiles: [],
+        setup: {
+          mode: "command",
+          command: "bun install --frozen-lockfile",
+          timeoutSeconds: 300,
+        },
+      },
+    });
+
+    expect(branchCommand.success).toBe(true);
+  });
+
+  it("rejects invalid or incomplete workspace.mode worktree configurations", () => {
+    const baseWorktree = {
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: { mode: "none" },
+    };
+
+    const invalidWorkspaces = [
+      // Missing required fields
+      { mode: "worktree" },
+      { mode: "worktree", baseBranch: { mode: "auto" }, copyFiles: [] },
+      // Extra unknown fields (strict)
+      { ...baseWorktree, extra: true },
+      {
+        ...baseWorktree,
+        baseBranch: { mode: "auto", name: "main" },
+      },
+      {
+        ...baseWorktree,
+        baseBranch: { mode: "branch", name: "  " },
+      },
+      {
+        ...baseWorktree,
+        baseBranch: { mode: "branch", name: " main " },
+      },
+      // Invalid copyFiles entries
+      {
+        ...baseWorktree,
+        copyFiles: [""],
+      },
+      {
+        ...baseWorktree,
+        copyFiles: [" .env "],
+      },
+      // Invalid setup variants
+      {
+        ...baseWorktree,
+        setup: { mode: "none", command: "echo hi" },
+      },
+      {
+        ...baseWorktree,
+        setup: { mode: "command", command: "   ", timeoutSeconds: 60 },
+      },
+      {
+        ...baseWorktree,
+        setup: { mode: "command", command: "bun install", timeoutSeconds: 0 },
+      },
+      {
+        ...baseWorktree,
+        setup: {
+          mode: "command",
+          command: "bun install",
+          timeoutSeconds: 1.5,
+        },
+      },
+    ];
+
+    for (const workspace of invalidWorkspaces) {
+      const parsed = HopperConfigSchema.safeParse({
+        ...makeValidConfig(),
+        workspace,
+      });
+
+      expect(parsed.success).toBe(false);
+    }
+  });
+
   it("matches the committed Draft 2020-12 JSON Schema at schemas/hopper.v1.schema.json byte-for-byte", async () => {
     const repoRoot = path.resolve(import.meta.dir, "../../..");
 

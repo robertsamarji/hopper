@@ -169,6 +169,8 @@ export interface RunPipelineOptions {
   repo: GitHubOriginRepo;
   auth: ResolvedGitHubAuth;
   projectRoot: string;
+  executionCwd?: string;
+  agyAddDirs?: readonly string[];
   promptSnapshot: ReadonlyMap<string, string>;
   issueContext?: GitHubIssueContext;
   redactor?: SecretRedactor;
@@ -295,6 +297,16 @@ export type RunPipelineFailure =
       message: string;
       issueContext: GitHubIssueContext;
       sharedConversationId: string | null;
+      completedSteps: CompletedStepResult[];
+      runContext: RunContextEntry[];
+    }
+  | {
+      ok: false;
+      kind: "workspace-failed";
+      message: string;
+      excerpt?: string;
+      issueContext: GitHubIssueContext;
+      sharedConversationId: null;
       completedSteps: CompletedStepResult[];
       runContext: RunContextEntry[];
     }
@@ -684,7 +696,7 @@ const runPipelineShellCommand = async (
 ): Promise<CommandExecutionResult> =>
   await runShellCommand({
     command,
-    cwd: ctx.options.projectRoot,
+    cwd: ctx.options.executionCwd ?? ctx.options.projectRoot,
     auth: ctx.options.auth,
     timeoutSeconds,
     env: ctx.options.env,
@@ -855,7 +867,8 @@ const runPipelinePromptTurn = async (
     timeoutSeconds: input.timeoutSeconds,
     promptText: assembledPrompt,
     conversationId,
-    cwd: ctx.options.projectRoot,
+    cwd: ctx.options.executionCwd ?? ctx.options.projectRoot,
+    addDirs: ctx.options.agyAddDirs,
     auth: ctx.options.auth,
     env: ctx.options.env,
     signal: ctx.options.signal,
@@ -992,7 +1005,8 @@ const executePromptStep = async (
       conversationId: turnResult.conversationId,
       model: step.addToContext.model,
       timeoutSeconds: step.addToContext.timeoutSeconds,
-      cwd: ctx.options.projectRoot,
+      cwd: ctx.options.executionCwd ?? ctx.options.projectRoot,
+      addDirs: ctx.options.agyAddDirs,
       auth: ctx.options.auth,
       env: ctx.options.env,
       signal: ctx.options.signal,

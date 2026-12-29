@@ -322,8 +322,43 @@ export const WorkspaceInPlaceSchema = z.strictObject({
 
 export type WorkspaceInPlace = z.infer<typeof WorkspaceInPlaceSchema>;
 
+export const WorkspaceBaseBranchSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("auto"),
+  }),
+  z.strictObject({
+    mode: z.literal("branch"),
+    name: TrimmedNonEmptyStringSchema,
+  }),
+]);
+
+export type WorkspaceBaseBranch = z.infer<typeof WorkspaceBaseBranchSchema>;
+
+export const WorkspaceSetupSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("none"),
+  }),
+  z.strictObject({
+    mode: z.literal("command"),
+    command: NonBlankStringSchema,
+    timeoutSeconds: PositiveIntSchema,
+  }),
+]);
+
+export type WorkspaceSetup = z.infer<typeof WorkspaceSetupSchema>;
+
+export const WorkspaceWorktreeSchema = z.strictObject({
+  mode: z.literal("worktree"),
+  baseBranch: WorkspaceBaseBranchSchema,
+  copyFiles: z.array(TrimmedNonEmptyStringSchema),
+  setup: WorkspaceSetupSchema,
+});
+
+export type WorkspaceWorktree = z.infer<typeof WorkspaceWorktreeSchema>;
+
 export const WorkspaceConfigSchema = z.discriminatedUnion("mode", [
   WorkspaceInPlaceSchema,
+  WorkspaceWorktreeSchema,
 ]);
 
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;

@@ -3,7 +3,9 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import { redactSensitiveTokens } from "./github-auth.ts";
+import { buildGitHubChildEnv, redactSensitiveTokens } from "./github-auth.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import { isAnySignalAborted, runDetachedProcess } from "./process-group.ts";
 import { findGitRoot } from "./project-dotenv.ts";
 
 const GITHUB_API_BASE = "https://api.github.com";
@@ -11,6 +13,7 @@ const GITHUB_API_VERSION = "2022-11-28";
 const HOPPER_USER_AGENT = "hopper-cli";
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 const DEFAULT_GH_TIMEOUT_MS = 15_000;
+const DEFAULT_GH_KILL_GRACE_PERIOD_MS = 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const EXPIRATION_WARNING_WINDOW_MS = 7 * MS_PER_DAY;
 
@@ -969,6 +972,96 @@ const getGhInstallHint = (platform: NodeJS.Platform): string => {
   }
 
   return "Install instructions: https://cli.github.com";
+};
+
+export interface FetchGitHubDefaultBranchOptions {
+  repo: GitHubOriginRepo;
+  auth: ResolvedGitHubAuth;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  fetch?: GitHubFetch;
+}
+
+const GitHubRepoDefaultBranchSchema = z.object({
+  default_branch: z.string().trim().min(1),
+});
+
+export const fetchGitHubDefaultBranch = async (
+  options: FetchGitHubDefaultBranchOptions
+): Promise<string | null> => {
+  const { repo, auth, signal } = options;
+
+  if (isAnySignalAborted(signal)) {
+    return null;
+  }
+
+  if (auth.kind === "token") {
+    const fetchImpl: GitHubFetch =
+      options.fetch ?? (async (input, init) => await fetch(input, init));
+
+    const timeoutSignal = AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS);
+
+    const requestSignal =
+      signal === undefined
+        ? timeoutSignal
+        : AbortSignal.any([signal, timeoutSignal]);
+
+    try {
+      const response = await fetchImpl(
+        `${GITHUB_API_BASE}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}`,
+        {
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${auth.token}`,
+            "User-Agent": HOPPER_USER_AGENT,
+            "X-GitHub-Api-Version": GITHUB_API_VERSION,
+          },
+          signal: requestSignal,
+        }
+      );
+
+      if (response.ok) {
+        const body: unknown = await response.json();
+        const parsed = GitHubRepoDefaultBranchSchema.safeParse(body);
+
+        if (parsed.success) {
+          return parsed.data.default_branch;
+        }
+      }
+    } catch {
+      if (isAnySignalAborted(signal)) {
+        return null;
+      }
+    }
+  }
+
+  const ghResult = await runDetachedProcess({
+    command: "gh",
+    args: [
+      "repo",
+      "view",
+      `${repo.owner}/${repo.repo}`,
+      "--json",
+      "defaultBranchRef",
+      "--jq",
+      ".defaultBranchRef.name",
+    ],
+    cwd: process.cwd(),
+    env: buildGitHubChildEnv(auth, options.env ?? process.env),
+    timeoutMs: DEFAULT_GH_TIMEOUT_MS,
+    timeoutGracePeriodMs: DEFAULT_GH_KILL_GRACE_PERIOD_MS,
+    signal,
+  });
+
+  if (ghResult.status === "exited" && ghResult.exitCode === 0) {
+    const branch = ghResult.stdout.trim();
+
+    if (branch.length > 0) {
+      return branch;
+    }
+  }
+
+  return null;
 };
 
 export const detectGhCli = (options: DetectGhCliOptions = {}): GhCliStatus => {

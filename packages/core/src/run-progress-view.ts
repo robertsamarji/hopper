@@ -371,6 +371,10 @@ const extractFailureExcerptSource = (failure: RunPipelineFailure): string => {
       return failure.failure.excerpt ?? "";
     }
 
+    case "workspace-failed": {
+      return failure.excerpt ?? "";
+    }
+
     case "issue-fetch-failed":
     case "interrupted":
     case "jump-limit-exceeded":
