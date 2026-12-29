@@ -18,7 +18,7 @@ This is a monorepo managed with Bun workspaces and Turborepo.
 ```text
 .
 ├── apps/
-│   └── marketing/      # Next.js marketing site
+│   └── web/            # Unified Next.js marketing site and Fumadocs documentation site (@hopper/web)
 ├── docs/
 │   ├── adr/            # Architecture Decision Records
 │   ├── agents/         # Agent workflow guides
@@ -84,6 +84,7 @@ If you also have a standalone binary installed at `~/.local/bin/hopper`, run `wh
 | Script | Description |
 | --- | --- |
 | `dev` | Run all packages in development mode |
+| `dev:web` | Run `@hopper/web` in development mode |
 | `build` | Build all packages |
 | `build:binary` | Compile the standalone `hopper` executable (`--target <t>`, `--all`, `--outfile <p>`) |
 | `link` | Link `packages/cli` globally via `bun link` |

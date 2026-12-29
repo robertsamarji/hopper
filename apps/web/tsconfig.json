@@ -13,7 +13,7 @@
     "paths": {
       "@/*": ["./*"]
     },
-    "types": ["node"]
+    "types": ["bun", "node"]
   },
   "include": [
     "next-env.d.ts",

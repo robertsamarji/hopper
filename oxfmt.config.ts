@@ -6,5 +6,6 @@ export default defineConfig({
   ignorePatterns: [
     ...(ultracite.ignorePatterns ?? []),
     "schemas/*.schema.json",
+    "apps/web/content/**/*.mdx",
   ],
 });

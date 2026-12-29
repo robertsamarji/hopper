@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <style>
+    .bg { fill: #20201d; }
+    .mark { fill: #fafaf7; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #e9e9e3; }
+      .mark { fill: #20201d; }
+    }
+  </style>
+  <rect class="bg" width="32" height="32" rx="7" />
+  <g transform="translate(6 6)">
+    <path class="mark" d="M3.5 4.5H16.5L12.2 10.2V15.5L7.8 13.8V10.2L3.5 4.5Z" />
+  </g>
+</svg>

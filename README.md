@@ -4,7 +4,7 @@
 
 **Compose your own software factory. Run configurable Pipelines of shell commands and AI agent prompts against GitHub issues — even while you sleep.**
 
-Hopper is a standalone CLI that turns your engineering workflow into an explicit, repeatable **Pipeline** declared in `hopper.json`. Combine focused AI agent prompts with deterministic shell commands (linters, type-checkers, test suites, build scripts), wire up automatic fix-and-retry loops, and run the whole sequence against a single GitHub issue (`hopper issue 42`) or across your entire eligible backlog overnight (`hopper flow`).
+Hopper is a standalone CLI that turns your engineering workflow into an explicit, repeatable **Pipeline** declared in `hopper.json`. Combine focused AI agent prompts with deterministic shell commands (linters, type-checkers, test suites, build scripts), wire up automatic fix-and-retry loops, and run the whole sequence against a single GitHub issue (`hopper issue 42`) or across your entire eligible backlog (`hopper flow`).
 
 > [!NOTE] **v1 Stack:** Hopper targets **GitHub (`github.com`)** and **Google Antigravity CLI (`agy >= 1.6.4`)** on **macOS** (`arm64`, `x64`) and **glibc Linux** (`x64`, `arm64`). Your project itself can use any language or toolchain.
 
@@ -36,7 +36,7 @@ Hopper splits the work into explicit **Steps** inside a version-controlled **Hop
 - **Deterministic shell gates**: Linters, type-checkers, and test suites run as real shell commands — not polite suggestions in a prompt.
 - **Self-healing loops**: When a shell check fails, an **Outcome Handler** feeds the failing output directly to a fix prompt and automatically retries the command (or jumps to another Step).
 - **Explicit context control**: Choose between fresh agent conversations with summarized handoffs (`isolated`) or a single shared conversation (`shared`), with GitHub issue metadata, parent issue context, and step outputs injected automatically.
-- **Unattended overnight execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, and wake up to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
+- **Unattended execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
 
 ### Example Workflow: Automating `Implement → Ship`
 
