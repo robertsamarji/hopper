@@ -1208,4 +1208,155 @@ describe("executeRunsDelete", () => {
     expect(confirmRes.exitCode).toBe(0);
     expect(confirmOut).toEqual([`Deleted 1 run: ${confirmFlowRunId}`]);
   });
+
+  test("handles PromptCancelledError by printing 'Deletion cancelled.' in default mode and returning exit code 130", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const { runAcme1 } = seedSampleRuns(dbPath);
+    const stdoutLines: string[] = [];
+
+    const cancelledError = new Error("User cancelled");
+    cancelledError.name = "PromptCancelledError";
+
+    const result = await executeRunsDelete(
+      [runAcme1.id],
+      {},
+      {
+        dbPath,
+        stdinIsTTY: true,
+        prompt: {
+          confirm: async () => await Promise.reject(cancelledError),
+        },
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(result.exitCode).toBe(130);
+    expect(stdoutLines).toEqual(["Deletion cancelled."]);
+
+    const store = createRunStore({ dbPath });
+
+    try {
+      expect(store.getRun(runAcme1.id)).not.toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("suppresses 'Deletion cancelled.' on PromptCancelledError when formatExplicit is true and returns exit code 130", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const { runAcme1 } = seedSampleRuns(dbPath);
+    const stdoutLines: string[] = [];
+    const outputPayloads: RunsStructuredOutput[] = [];
+
+    const cancelledError = new Error("User cancelled");
+    cancelledError.name = "PromptCancelledError";
+
+    const result = await executeRunsDelete(
+      [runAcme1.id],
+      {},
+      {
+        dbPath,
+        stdinIsTTY: true,
+        formatExplicit: true,
+        output: (data) => {
+          outputPayloads.push(data);
+        },
+        prompt: {
+          confirm: async () => await Promise.reject(cancelledError),
+        },
+        stdout: (line) => {
+          stdoutLines.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(result.exitCode).toBe(130);
+    expect(stdoutLines).toEqual([]);
+    expect(outputPayloads).toEqual([]);
+
+    const store = createRunStore({ dbPath });
+
+    try {
+      expect(store.getRun(runAcme1.id)).not.toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("returns exit code 130 when signal is aborted before or during confirmation", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const { runAcme1 } = seedSampleRuns(dbPath);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preOut: string[] = [];
+    let promptCalled = false;
+
+    const preResult = await executeRunsDelete(
+      [runAcme1.id],
+      {},
+      {
+        dbPath,
+        stdinIsTTY: true,
+        signal: preAborted.signal,
+        prompt: {
+          confirm: async () => {
+            promptCalled = true;
+
+            return await Promise.resolve(true);
+          },
+        },
+        stdout: (line) => {
+          preOut.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(preResult.exitCode).toBe(130);
+    expect(promptCalled).toBe(false);
+    expect(preOut).toEqual(["Deletion cancelled."]);
+
+    const midAbort = new AbortController();
+    const midOut: string[] = [];
+
+    const midResult = await executeRunsDelete(
+      [runAcme1.id],
+      {},
+      {
+        dbPath,
+        stdinIsTTY: true,
+        signal: midAbort.signal,
+        prompt: {
+          confirm: async () => {
+            midAbort.abort();
+
+            return await Promise.resolve(true);
+          },
+        },
+        stdout: (line) => {
+          midOut.push(line);
+        },
+        stderr: noop,
+      }
+    );
+
+    expect(midResult.exitCode).toBe(130);
+    expect(midOut).toEqual(["Deletion cancelled."]);
+
+    const store = createRunStore({ dbPath });
+
+    try {
+      expect(store.getRun(runAcme1.id)).not.toBeNull();
+    } finally {
+      store.close();
+    }
+  });
 });

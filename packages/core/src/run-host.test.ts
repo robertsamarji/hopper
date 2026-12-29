@@ -45,7 +45,7 @@ describe("createRunHost", () => {
     expect(host.tty.isCI).toBe(isCIEnv(process.env));
     expect(host.tty.stdout).toBe(defaultStdout);
     expect(host.tty.stderr).toBe(defaultStderr);
-    expect(host.tty.prompt).toBeUndefined();
+    expect(host.tty.prompt.confirm).toBeInstanceOf(Function);
     expect(host.tty.promptAgentQuestions).toBeUndefined();
     expect(host.tty.spinnerFactory).toBeInstanceOf(Function);
 

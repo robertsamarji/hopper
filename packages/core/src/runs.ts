@@ -1,5 +1,9 @@
 import type { GitHubOriginRepo } from "./github-validation.ts";
 import {
+  createInlineTtyPrompts,
+  isPromptCancellationError,
+} from "./inline-tty-prompts.ts";
+import {
   formatRunShowDocument,
   formatRunsTable,
   shouldUseAnsiColor,
@@ -19,8 +23,10 @@ import type {
   RunsListFlagInput,
 } from "./runs-query.ts";
 import {
+  createLinkedAbortController,
   defaultStderr,
   defaultStdout,
+  EXIT_CANCELLED,
   EXIT_FAILURE,
   EXIT_OK,
 } from "./runtime.ts";
@@ -90,6 +96,7 @@ export type ParseRunsDeleteTargetResult =
 export interface RunsDeleteOptions extends RunsCommandBaseOptions {
   stdinIsTTY?: boolean;
   prompt?: RunsPrompt;
+  signal?: AbortSignal;
 }
 
 export interface RunsCommandResult {
@@ -405,18 +412,26 @@ const confirmDeleteTargetRuns = async (
     stdinIsTTY: boolean;
     formatExplicit: boolean;
     prompt?: RunsPrompt;
+    signal: AbortSignal;
     stdout: (line: string) => void;
     stderr: (line: string) => void;
   }
-): Promise<"proceed" | "cancelled" | "blocked"> => {
+): Promise<"proceed" | "declined" | "aborted" | "blocked"> => {
   const {
     skipConfirmation,
     stdinIsTTY,
     formatExplicit,
     prompt,
+    signal,
     stdout,
     stderr,
   } = options;
+
+  const emitCancelledNotice = (): void => {
+    if (!formatExplicit) {
+      stdout("Deletion cancelled.");
+    }
+  };
 
   const warningLines = formatRunningWarningLines(runningRuns);
 
@@ -426,13 +441,19 @@ const confirmDeleteTargetRuns = async (
     return "proceed";
   }
 
-  if (!stdinIsTTY || prompt === undefined) {
+  if (!stdinIsTTY) {
     writeLines(stderr, warningLines);
     stderr(
       "Refusing to delete runs in non-interactive mode without -y / --yes."
     );
 
     return "blocked";
+  }
+
+  if (signal.aborted) {
+    emitCancelledNotice();
+
+    return "aborted";
   }
 
   for (const run of found) {
@@ -444,17 +465,37 @@ const confirmDeleteTargetRuns = async (
   writeLines(stderr, warningLines);
 
   const noun = found.length === 1 ? "run" : "runs";
+  const activePrompt = prompt ?? createInlineTtyPrompts({ signal });
 
-  const confirmed = await prompt.confirm(`Delete ${found.length} ${noun}?`, {
-    default: false,
-  });
+  let confirmed: boolean;
 
-  if (!confirmed) {
-    if (!formatExplicit) {
-      stdout("Deletion cancelled.");
+  try {
+    confirmed = await activePrompt.confirm(`Delete ${found.length} ${noun}?`, {
+      default: false,
+    });
+  } catch (error) {
+    if (
+      signal.aborted ||
+      (error instanceof Error && isPromptCancellationError(error))
+    ) {
+      emitCancelledNotice();
+
+      return "aborted";
     }
 
-    return "cancelled";
+    throw error;
+  }
+
+  if (signal.aborted) {
+    emitCancelledNotice();
+
+    return "aborted";
+  }
+
+  if (!confirmed) {
+    emitCancelledNotice();
+
+    return "declined";
   }
 
   return "proceed";
@@ -514,59 +555,70 @@ export const executeRunsDelete = async (
     return { exitCode: EXIT_FAILURE };
   }
 
-  return await withRunStoreAsync(options, stderr, async (store) => {
-    const resolved = resolveDeleteTargets(store, parsedTarget.target);
+  const { controller, dispose } = createLinkedAbortController(options.signal);
 
-    if (!resolved.ok) {
-      stderr(resolved.message);
+  try {
+    return await withRunStoreAsync(options, stderr, async (store) => {
+      const resolved = resolveDeleteTargets(store, parsedTarget.target);
 
-      return { exitCode: EXIT_FAILURE };
-    }
+      if (!resolved.ok) {
+        stderr(resolved.message);
 
-    const { found, ids } = resolved;
-    const runningRuns = found.filter((run) => run.status === "running");
+        return { exitCode: EXIT_FAILURE };
+      }
 
-    const gate = await confirmDeleteTargetRuns(found, runningRuns, {
-      skipConfirmation,
-      stdinIsTTY,
-      formatExplicit,
-      prompt: options.prompt,
-      stdout,
-      stderr,
+      const { found, ids } = resolved;
+      const runningRuns = found.filter((run) => run.status === "running");
+
+      const gate = await confirmDeleteTargetRuns(found, runningRuns, {
+        skipConfirmation,
+        stdinIsTTY,
+        formatExplicit,
+        prompt: options.prompt,
+        signal: controller.signal,
+        stdout,
+        stderr,
+      });
+
+      if (gate === "blocked") {
+        return { exitCode: EXIT_FAILURE };
+      }
+
+      if (gate === "aborted") {
+        return { exitCode: EXIT_CANCELLED };
+      }
+
+      if (gate === "declined") {
+        return { exitCode: EXIT_OK };
+      }
+
+      const deleteResult = store.deleteRuns(ids);
+
+      if (!deleteResult.deleted) {
+        stderr(formatMissingIdsMessage(deleteResult.missingIds));
+
+        return { exitCode: EXIT_FAILURE };
+      }
+
+      const payload: RunsDeleteOutputPayload = {
+        deletedIds: ids,
+        deletedCount: deleteResult.deletedCount,
+      };
+
+      if (formatExplicit) {
+        emitStructuredOutput(payload, options);
+
+        return { exitCode: EXIT_OK };
+      }
+
+      const noun = payload.deletedCount === 1 ? "run" : "runs";
+      stdout(
+        `Deleted ${payload.deletedCount} ${noun}: ${payload.deletedIds.join(", ")}`
+      );
+
+      return { exitCode: EXIT_OK };
     });
-
-    if (gate === "blocked") {
-      return { exitCode: EXIT_FAILURE };
-    }
-
-    if (gate === "cancelled") {
-      return { exitCode: EXIT_OK };
-    }
-
-    const deleteResult = store.deleteRuns(ids);
-
-    if (!deleteResult.deleted) {
-      stderr(formatMissingIdsMessage(deleteResult.missingIds));
-
-      return { exitCode: EXIT_FAILURE };
-    }
-
-    const payload: RunsDeleteOutputPayload = {
-      deletedIds: ids,
-      deletedCount: deleteResult.deletedCount,
-    };
-
-    if (formatExplicit) {
-      emitStructuredOutput(payload, options);
-
-      return { exitCode: EXIT_OK };
-    }
-
-    const noun = payload.deletedCount === 1 ? "run" : "runs";
-    stdout(
-      `Deleted ${payload.deletedCount} ${noun}: ${payload.deletedIds.join(", ")}`
-    );
-
-    return { exitCode: EXIT_OK };
-  });
+  } finally {
+    dispose();
+  }
 };
