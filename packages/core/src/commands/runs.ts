@@ -39,7 +39,7 @@ export const runsDeleteCommand = defineCommand({
     flags,
     cwd,
     env,
-    prompt,
+    signal,
     formatExplicit,
     output,
   }) => {
@@ -52,7 +52,7 @@ export const runsDeleteCommand = defineCommand({
       {
         cwd,
         env,
-        prompt,
+        signal,
         formatExplicit,
         output,
       }

@@ -18,7 +18,7 @@ export const uninstallCommand = defineCommand({
       argumentKind: "flag",
     }),
   },
-  handler: async ({ flags, env, prompt, signal }) => {
+  handler: async ({ flags, env, signal }) => {
     const result = await executeUninstall(
       {
         purge: flags.purge,
@@ -26,7 +26,6 @@ export const uninstallCommand = defineCommand({
       },
       {
         env,
-        prompt,
         signal,
       }
     );

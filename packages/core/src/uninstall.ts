@@ -3,6 +3,10 @@ import { rm, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  createInlineTtyPrompts,
+  isPromptCancellationError,
+} from "./inline-tty-prompts.ts";
+import {
   createLinkedAbortController,
   defaultStderr,
   defaultStdout,
@@ -64,7 +68,7 @@ interface ResolvedUninstallTargets {
 
 type ValidatedUninstallPlan =
   | { kind: "yes"; purge: boolean }
-  | { kind: "interactive"; purge: boolean; prompt: UninstallPrompt };
+  | { kind: "interactive"; purge: boolean; prompt?: UninstallPrompt };
 
 type PreconditionResult =
   | { ok: true; plan: ValidatedUninstallPlan }
@@ -319,10 +323,7 @@ const handleUninstallError = (
   stdout: (line: string) => void,
   stderr: (line: string) => void
 ): UninstallResult => {
-  const cancelledByError =
-    error.name === "PromptCancelledError" || error.name === "AbortError";
-
-  if (signal.aborted || cancelledByError) {
+  if (signal.aborted || isPromptCancellationError(error)) {
     stdout("Uninstall cancelled.");
 
     return { exitCode: EXIT_CANCELLED };
@@ -372,12 +373,6 @@ const validateUninstallPreconditions = (
     return { ok: false };
   }
 
-  if (options.prompt === undefined) {
-    stderr("Interactive prompt is unavailable. Pass `-y` or `--yes` instead.");
-
-    return { ok: false };
-  }
-
   return {
     ok: true,
     plan: { kind: "interactive", purge: mode.purge, prompt: options.prompt },
@@ -413,10 +408,13 @@ export const runUninstall = async (
     let shouldRemoveStateDir = plan.purge;
 
     if (plan.kind === "interactive") {
+      const prompt =
+        plan.prompt ?? createInlineTtyPrompts({ signal: controller.signal });
+
       const decision = await confirmInteractiveUninstall({
         purge: plan.purge,
         targets,
-        prompt: plan.prompt,
+        prompt,
         signal: controller.signal,
       });
 

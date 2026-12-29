@@ -77,7 +77,9 @@ const resolveFakeTty = (
     ((line: string) => {
       stderrLines.push(line);
     }),
-  prompt: overrides?.prompt,
+  prompt: overrides?.prompt ?? {
+    confirm: unstubbedAsync("RunHost.tty.prompt.confirm"),
+  },
   promptAgentQuestions: overrides?.promptAgentQuestions,
   spinner: overrides?.spinner ?? createNoopSpinnerFactory(),
 });

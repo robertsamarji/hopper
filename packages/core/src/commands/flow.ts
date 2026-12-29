@@ -39,13 +39,10 @@ export const createFlowCommand = (
         argumentKind: "flag",
       }),
     },
-    handler: async ({ positional, flags, cwd, env, prompt, signal }) => {
+    handler: async ({ positional, flags, cwd, env, signal }) => {
       const host = createRunHost({
         cwd,
         env,
-        tty: {
-          prompt,
-        },
         signals: {
           externalSignal: signal,
         },

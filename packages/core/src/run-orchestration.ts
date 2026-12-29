@@ -15,7 +15,12 @@ import type {
   RunPipelineResult,
 } from "./pipeline-runner.ts";
 import { collectKnownSecrets, createSecretRedactor } from "./redaction.ts";
-import type { RunHost, RunHostSignals, RunHostTty } from "./run-host.ts";
+import type {
+  RunConfirmPrompt,
+  RunHost,
+  RunHostSignals,
+  RunHostTty,
+} from "./run-host.ts";
 import { createRunLifecycleSession } from "./run-lifecycle.ts";
 import type {
   RunProgressMode,
@@ -115,7 +120,9 @@ export interface RunSignalScope extends Disposable {
 }
 
 export interface RunInteractiveConfirmationGateOptions {
-  tty: Pick<RunHostTty, "stdinIsTTY" | "prompt" | "stdout" | "stderr">;
+  tty: Pick<RunHostTty, "stdinIsTTY" | "stdout" | "stderr"> & {
+    prompt?: RunConfirmPrompt;
+  };
   signals: RunSignalScope;
   yes: boolean;
   previewLines: readonly string[];
@@ -275,7 +282,11 @@ export const runInteractiveConfirmationGate = async (
   }
 
   try {
-    const confirmed = await options.tty.prompt.confirm(options.promptMessage, {
+    const prompt =
+      options.tty.prompt.withSignal?.(options.signals.signal) ??
+      options.tty.prompt;
+
+    const confirmed = await prompt.confirm(options.promptMessage, {
       default: false,
     });
 

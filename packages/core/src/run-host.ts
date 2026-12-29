@@ -21,6 +21,7 @@ import type {
 } from "./github-issues.ts";
 import { detectGitHubOriginRepo } from "./github-validation.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
+import { createInlineTtyPrompts } from "./inline-tty-prompts.ts";
 import { createInlineTtySpinnerFactory } from "./inline-tty-spinner.ts";
 import type { AgentQuestionPromptDriver } from "./pipeline-runner.ts";
 import type { RunProgressSpinnerFactory } from "./run-progress-view.ts";
@@ -34,6 +35,7 @@ export interface RunConfirmPrompt {
     message: string,
     options?: { default?: boolean }
   ) => Promise<boolean>;
+  withSignal?: (signal: AbortSignal) => RunConfirmPrompt;
 }
 
 export interface RunHostTty {
@@ -42,7 +44,7 @@ export interface RunHostTty {
   isCI: boolean;
   stdout: (line: string) => void;
   stderr: (line: string) => void;
-  prompt?: RunConfirmPrompt;
+  prompt: RunConfirmPrompt;
   promptAgentQuestions?: AgentQuestionPromptDriver;
   spinnerFactory: RunProgressSpinnerFactory;
 }
@@ -147,14 +149,19 @@ const resolveStreamIsTty = (
 
 const resolveRunHostTty = (
   env: NodeJS.ProcessEnv,
-  overrides?: RunHostTtyOverrides
+  overrides?: RunHostTtyOverrides,
+  externalSignal?: AbortSignal
 ): RunHostTty => ({
   stdinIsTTY: resolveStreamIsTty(process.stdin, overrides?.stdinIsTTY),
   stdoutIsTTY: resolveStreamIsTty(process.stdout, overrides?.stdoutIsTTY),
   isCI: overrides?.isCI ?? isCIEnv(env),
   stdout: overrides?.stdout ?? defaultStdout,
   stderr: overrides?.stderr ?? defaultStderr,
-  prompt: overrides?.prompt,
+  prompt:
+    overrides?.prompt ??
+    createInlineTtyPrompts({
+      signal: externalSignal,
+    }),
   promptAgentQuestions: overrides?.promptAgentQuestions,
   spinnerFactory:
     normalizeSpinnerFactory(overrides?.spinner) ??
@@ -190,7 +197,11 @@ export const createRunHost = (overrides: RunHostOverrides = {}): RunHost => {
     env,
     homeDir: overrides.homeDir,
     credentialsFilePath: overrides.credentialsFilePath,
-    tty: resolveRunHostTty(env, overrides.tty),
+    tty: resolveRunHostTty(
+      env,
+      overrides.tty,
+      overrides.signals?.externalSignal
+    ),
     signals: {
       externalSignal: overrides.signals?.externalSignal,
       target: overrides.signals?.target,
