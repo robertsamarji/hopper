@@ -22,6 +22,7 @@ import {
   resolveStateDir,
 } from "./runtime.ts";
 import type { XdgPathOptions } from "./runtime.ts";
+import { resolveWorktreesRootDir } from "./workspace.ts";
 
 export type UninstallMode =
   | { kind: "interactive"; purge: boolean }
@@ -64,6 +65,7 @@ interface ResolvedUninstallTargets {
   dataDirExists: boolean;
   stateDir: string;
   stateDirExists: boolean;
+  worktreesDir: string;
 }
 
 type ValidatedUninstallPlan =
@@ -162,6 +164,11 @@ const resolveUninstallTargets = (
   const dataDir = resolveDataDir({ env, homeDir: options.homeDir });
   const stateDir = resolveStateDir({ env, homeDir: options.homeDir });
 
+  const worktreesDir = resolveWorktreesRootDir({
+    env,
+    homeDir: options.homeDir,
+  });
+
   return {
     resolvedBinaryPath,
     symlinkPath,
@@ -170,6 +177,7 @@ const resolveUninstallTargets = (
     dataDirExists: existsSync(dataDir),
     stateDir,
     stateDirExists: existsSync(stateDir),
+    worktreesDir,
   };
 };
 
@@ -206,6 +214,7 @@ const printRemovalPlan = (
   if (purge) {
     stdout(`  - Credentials Store: ${targets.dataDir}`);
     stdout(`  - Run Store: ${targets.stateDir}`);
+    stdout(`  - Preserved worktrees: ${targets.worktreesDir}`);
   }
 };
 
@@ -253,7 +262,7 @@ const confirmInteractiveUninstall = async (params: {
 
   if (params.targets.stateDirExists) {
     removeStateDir = await params.prompt.confirm(
-      `Also remove Run Store at ${params.targets.stateDir}?`,
+      `Also remove Run Store and preserved worktrees at ${params.targets.stateDir} (including ${params.targets.worktreesDir})?`,
       { default: false }
     );
 
@@ -312,7 +321,9 @@ const performRemoval = async (
   }
 
   if (!removeOptions.removeStateDir && targets.stateDirExists) {
-    stdout(`  Kept Run Store: ${targets.stateDir}`);
+    stdout(
+      `  Kept Run Store: ${targets.stateDir} (including preserved worktrees at ${targets.worktreesDir})`
+    );
   }
 };
 

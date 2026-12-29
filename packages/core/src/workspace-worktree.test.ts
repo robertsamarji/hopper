@@ -224,6 +224,18 @@ const makeReadyAgyReadiness = () =>
     },
   }).readiness;
 
+const makeWorktreeConfig = (
+  overrides: Partial<Omit<WorkspaceWorktree, "mode">> = {}
+): WorkspaceWorktree => ({
+  mode: "worktree",
+  baseBranch: { mode: "auto" },
+  copyFiles: [],
+  setup: { mode: "none" },
+  cleanup: "on-success",
+  requireCleanExit: true,
+  ...overrides,
+});
+
 const listRepoWorktrees = (xdgStateHome: string): string[] => {
   const repoWorktreesDir = path.join(
     resolveWorktreesRootDir({ env: { XDG_STATE_HOME: xdgStateHome } }),
@@ -260,44 +272,35 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     const captureFile = path.join(fixture.rootDir, "step-capture.txt");
 
-    writeHopperConfig(
-      fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
-      {
-        implement: {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "Inspect",
-              type: "command",
-              command: `printf '%s|%s|%s|%s|%s' "$(pwd)" "$HOPPER_WORKSPACE_MODE" "$HOPPER_BASE_BRANCH" "$(git rev-parse HEAD)" "$(git symbolic-ref -q HEAD || echo DETACHED)" > "${captureFile}"`,
-              timeoutSeconds: 30,
-              addToContext: { mode: "basic" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "Implement",
-              type: "prompt",
+    writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), {
+      implement: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "Inspect",
+            type: "command",
+            command: `printf '%s|%s|%s|%s|%s' "$(pwd)" "$HOPPER_WORKSPACE_MODE" "$HOPPER_BASE_BRANCH" "$(git rev-parse HEAD)" "$(git symbolic-ref -q HEAD || echo DETACHED)" > "${captureFile}"`,
+            timeoutSeconds: 30,
+            addToContext: { mode: "basic" },
+            onSuccess: { action: "continue" },
+            onFail: { action: "stop", outcome: "fail" },
+          },
+          {
+            name: "Implement",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "auto",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Fix #{{issue.number}}" },
+            addToContext: {
+              mode: "summarize",
               model: "gemini-4-hydrogen-low",
-              permissions: "auto",
               timeoutSeconds: 30,
-              prompt: { source: "inline", text: "Fix #{{issue.number}}" },
-              addToContext: {
-                mode: "summarize",
-                model: "gemini-4-hydrogen-low",
-                timeoutSeconds: 30,
-              },
             },
-          ],
-        },
-      }
-    );
+          },
+        ],
+      },
+    });
 
     const store = createRunStore({
       dbPath: path.join(fixture.rootDir, "runs.db"),
@@ -404,12 +407,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      makeWorktreeConfig(),
       makeCommandOnlyPipeline("true")
     );
 
@@ -457,12 +455,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      makeWorktreeConfig(),
       makeCommandOnlyPipeline(
         `printf '%s|%s' "$HOPPER_BASE_BRANCH" "$(cat README.md)" > "${captureFile}"`
       )
@@ -511,12 +504,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixtureDevelop.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      makeWorktreeConfig(),
       makeCommandOnlyPipeline(
         `printf '%s' "$HOPPER_BASE_BRANCH" > "${captureDevelop}"`
       )
@@ -564,12 +552,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixtureMain.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      makeWorktreeConfig(),
       makeCommandOnlyPipeline(
         `printf '%s' "$HOPPER_BASE_BRANCH" > "${captureMain}"`
       )
@@ -620,12 +603,9 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
+      makeWorktreeConfig({
         baseBranch: { mode: "branch", name: "release/v2" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      }),
       makeCommandOnlyPipeline(
         `printf '%s|%s' "$HOPPER_BASE_BRANCH" "$(cat VERSION)" > "${captureFile}"`
       )
@@ -661,12 +641,9 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
       writeHopperConfig(
         fixture.cloneDir,
-        {
-          mode: "worktree",
+        makeWorktreeConfig({
           baseBranch: { mode: "branch", name: "does-not-exist" },
-          copyFiles: [],
-          setup: { mode: "none" },
-        },
+        }),
         makeCommandOnlyPipeline(`touch "${stepRanMarker}"`)
       );
 
@@ -718,12 +695,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      makeWorktreeConfig({ requireCleanExit: false }),
       {
         implement: {
           conversation: "shared",
@@ -804,12 +776,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
     // Step 1 on issue #10 pushes a new commit to origin/main; issue #11 verifies it starts from that commit.
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
+      makeWorktreeConfig(),
       makeCommandOnlyPipeline(
         [
           `if [ ! -f issue-10.txt ]; then`,
@@ -875,6 +842,14 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
   it("copies present copyFiles before setup, skips missing entries with a notice, and rejects symlink escapes", async () => {
     const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
+    writeFileSync(
+      path.join(fixture.cloneDir, ".gitignore"),
+      ".env\nconfig/local.json\n"
+    );
+    runGitSync(fixture.cloneDir, ["add", ".gitignore"]);
+    runGitSync(fixture.cloneDir, ["commit", "-m", "ignore local files"]);
+    runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+
     writeFileSync(path.join(fixture.cloneDir, ".env"), "SECRET_KEY=ok\n");
     mkdirSync(path.join(fixture.cloneDir, "config"), { recursive: true });
     writeFileSync(
@@ -886,16 +861,14 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
+      makeWorktreeConfig({
         copyFiles: [".env", "config/local.json", ".env.missing"],
         setup: {
           mode: "command",
           command: `printf '%s|%s|%s' "$(cat .env)" "$(cat config/local.json)" "$HOPPER_WORKSPACE_MODE:$HOPPER_BASE_BRANCH" > "${setupCapture}"`,
           timeoutSeconds: 30,
         },
-      },
+      }),
       makeCommandOnlyPipeline("test -f .env && test -f config/local.json")
     );
 
@@ -938,12 +911,7 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
       writeHopperConfig(
         fixture.cloneDir,
-        {
-          mode: "worktree",
-          baseBranch: { mode: "auto" },
-          copyFiles: [".env", "escape-link"],
-          setup: { mode: "none" },
-        },
+        makeWorktreeConfig({ copyFiles: [".env", "escape-link"] }),
         makeCommandOnlyPipeline(`touch "${stepRan}"`)
       );
 
@@ -987,16 +955,13 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
       // 1. Non-zero exit
       writeHopperConfig(
         fixture.cloneDir,
-        {
-          mode: "worktree",
-          baseBranch: { mode: "auto" },
-          copyFiles: [],
+        makeWorktreeConfig({
           setup: {
             mode: "command",
             command: "echo 'setup broke' >&2 && exit 7",
             timeoutSeconds: 30,
           },
-        },
+        }),
         makeCommandOnlyPipeline(`touch "${stepRan}"`)
       );
 
@@ -1024,16 +989,13 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
       // 2. Timeout
       writeHopperConfig(
         fixture.cloneDir,
-        {
-          mode: "worktree",
-          baseBranch: { mode: "auto" },
-          copyFiles: [],
+        makeWorktreeConfig({
           setup: {
             mode: "command",
             command: "sleep 5",
             timeoutSeconds: 1,
           },
-        },
+        }),
         makeCommandOnlyPipeline(`touch "${stepRan}"`)
       );
 
@@ -1050,16 +1012,13 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
       // 3. Cancellation via AbortSignal during setup
       writeHopperConfig(
         fixture.cloneDir,
-        {
-          mode: "worktree",
-          baseBranch: { mode: "auto" },
-          copyFiles: [],
+        makeWorktreeConfig({
           setup: {
             mode: "command",
             command: "sleep 10",
             timeoutSeconds: 30,
           },
-        },
+        }),
         makeCommandOnlyPipeline(`touch "${stepRan}"`)
       );
 
@@ -1126,12 +1085,9 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
 
     writeHopperConfig(
       fixture.cloneDir,
-      {
-        mode: "worktree",
-        baseBranch: { mode: "auto" },
-        copyFiles: [],
+      makeWorktreeConfig({
         setup: { mode: "command", command: "exit 99", timeoutSeconds: 10 },
-      },
+      }),
       {
         implement: {
           conversation: "isolated",
@@ -1239,6 +1195,599 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
       expect(runs[0]?.projectRoot).toBe(fixture.cloneDir);
     } finally {
       store.close();
+    }
+  });
+});
+
+const localBranchExists = (repoDir: string, branchName: string): boolean => {
+  const result = spawnSync(
+    "git",
+    ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`],
+    { cwd: repoDir }
+  );
+
+  return result.status === 0;
+};
+
+const CLEAN_SCENARIO_COMMANDS: Record<
+  "succeeded" | "failed" | "interrupted",
+  string
+> = {
+  succeeded: "true",
+  failed: "exit 2",
+  interrupted: "sleep 10",
+};
+
+const runCleanCleanupScenario = async (options: {
+  cleanup: WorkspaceWorktree["cleanup"];
+  keepWorktree?: boolean;
+  outcome: "succeeded" | "failed" | "interrupted";
+}) => {
+  const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+  const store = createRunStore({
+    dbPath: path.join(fixture.rootDir, "runs.db"),
+  });
+
+  writeHopperConfig(
+    fixture.cloneDir,
+    makeWorktreeConfig({
+      cleanup: options.cleanup,
+      requireCleanExit: true,
+    }),
+    makeCommandOnlyPipeline(CLEAN_SCENARIO_COMMANDS[options.outcome])
+  );
+
+  const abortController = new AbortController();
+
+  try {
+    const fake = createFakeRunHost({
+      cwd: fixture.cloneDir,
+      env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+      signals:
+        options.outcome === "interrupted"
+          ? { externalSignal: abortController.signal }
+          : undefined,
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(300),
+          }),
+      },
+      shell: { runCommandProcess: defaultShellCommandProcessRunner },
+      store: { kind: "borrowed", store },
+    });
+
+    const timer =
+      options.outcome === "interrupted"
+        ? setTimeout(() => {
+            abortController.abort();
+          }, 250)
+        : null;
+
+    const result = await executeIssue(
+      ["300"],
+      { yes: true, keepWorktree: options.keepWorktree },
+      fake.host
+    );
+
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+
+    return {
+      exitCode: result.exitCode,
+      remainingWorktrees: listRepoWorktrees(fixture.xdgStateHome),
+      stderr: fake.stderrLines.join("\n"),
+    };
+  } finally {
+    store.close();
+  }
+};
+
+describe("post-Run worktree hygiene gate, cleanup policies, and local branch cleanup", () => {
+  it("accepts ancestor merge, squash merge with deleted remote branch, and open PR with upstream, removing clean worktrees and deleting local ticket branches", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+    const store = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs.db"),
+    });
+
+    const runTicketCommand = async (issueNumber: number, command: string) => {
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+        makeCommandOnlyPipeline(command)
+      );
+
+      const fake = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(issueNumber),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store },
+      });
+
+      return await executeIssue(
+        [String(issueNumber)],
+        { yes: true },
+        fake.host
+      );
+    };
+
+    try {
+      // 1. Ancestor merge (ticket branch pushed directly to origin/main)
+      const mergeRes = await runTicketCommand(
+        101,
+        [
+          `git checkout -b feat/ticket-101`,
+          `echo "merged" > merged-101.txt`,
+          `git add merged-101.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "feat: ticket 101"`,
+          `git push origin HEAD:refs/heads/main`,
+        ].join("\n")
+      );
+
+      expect(mergeRes.exitCode).toBe(0);
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      expect(localBranchExists(fixture.cloneDir, "feat/ticket-101")).toBe(
+        false
+      );
+
+      // 2. Squash merge with deleted remote branch (HEAD is not ancestor of origin/main,
+      //    but tree matches origin/main via `git diff --quiet HEAD origin/main`)
+      const squashDir = path.join(fixture.rootDir, "squash-helper");
+
+      const squashRes = await runTicketCommand(
+        102,
+        [
+          `git checkout -b feat/ticket-102`,
+          `echo "part1" > squash-102.txt`,
+          `git add squash-102.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 1"`,
+          `echo "part2" >> squash-102.txt`,
+          `git add squash-102.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 2"`,
+          `git push -u origin feat/ticket-102`,
+          // Simulate GitHub squash merge on origin/main + remote branch deletion
+          `git clone "${fixture.bareOriginDir}" "${squashDir}"`,
+          `git -C "${squashDir}" checkout main`,
+          `git -C "${squashDir}" merge --squash origin/feat/ticket-102`,
+          `git -C "${squashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 102"`,
+          `git -C "${squashDir}" push origin main`,
+          `git push origin --delete feat/ticket-102`,
+        ].join("\n")
+      );
+
+      expect(squashRes.exitCode).toBe(0);
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      expect(localBranchExists(fixture.cloneDir, "feat/ticket-102")).toBe(
+        false
+      );
+
+      // 3. Open PR: ticket branch pushed with upstream tracking ref and 0 commits ahead
+      const openPrRes = await runTicketCommand(
+        103,
+        [
+          `git checkout -b feat/ticket-103`,
+          `echo "open-pr" > pr-103.txt`,
+          `git add pr-103.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "feat: open pr 103"`,
+          `git push -u origin feat/ticket-103`,
+        ].join("\n")
+      );
+
+      expect(openPrRes.exitCode).toBe(0);
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      expect(localBranchExists(fixture.cloneDir, "feat/ticket-103")).toBe(
+        false
+      );
+
+      // Main branch must never be deleted
+      expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("never deletes the base branch or a ticket branch checked out in another worktree during teardown", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+    // Switch main checkout away from `main` so worktree can check out `main` cleanly
+    runGitSync(fixture.cloneDir, ["checkout", "--detach", "HEAD"]);
+
+    writeHopperConfig(
+      fixture.cloneDir,
+      makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+      makeCommandOnlyPipeline("git checkout main")
+    );
+
+    const store = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs.db"),
+    });
+
+    try {
+      const fake = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async ({ issueNumber }) =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(issueNumber),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store },
+      });
+
+      const baseRes = await executeIssue(["104"], { yes: true }, fake.host);
+      expect(baseRes.exitCode).toBe(0);
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
+
+      // Now check out `feat/shared-105` in the main checkout and also in the worktree
+      // via `--ignore-other-worktrees`; teardown must NOT delete it since it is checked out elsewhere.
+      runGitSync(fixture.cloneDir, ["checkout", "-b", "feat/shared-105"]);
+      runGitSync(fixture.cloneDir, ["push", "-u", "origin", "feat/shared-105"]);
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+        makeCommandOnlyPipeline(
+          "git checkout --ignore-other-worktrees feat/shared-105"
+        )
+      );
+
+      const sharedRes = await executeIssue(["105"], { yes: true }, fake.host);
+      expect(sharedRes.exitCode).toBe(0);
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      expect(localBranchExists(fixture.cloneDir, "feat/shared-105")).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("never deletes dirty or unpushed worktrees even under cleanup always, enforces requireCleanExit, and prints path, reason, and removal command", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+    const store = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs.db"),
+    });
+
+    const executeCase = async (options: {
+      issueNumber: number;
+      command: string;
+      requireCleanExit: boolean;
+    }) => {
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({
+          cleanup: "always",
+          requireCleanExit: options.requireCleanExit,
+        }),
+        makeCommandOnlyPipeline(options.command)
+      );
+
+      const fake = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(options.issueNumber),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store },
+      });
+
+      const result = await executeIssue(
+        [String(options.issueNumber)],
+        { yes: true },
+        fake.host
+      );
+
+      return { result, stderr: fake.stderrLines.join("\n") };
+    };
+
+    try {
+      // 1. Dirty working tree + requireCleanExit: true + cleanup: "always"
+      const dirtyStrict = await executeCase({
+        issueNumber: 201,
+        command: `echo "uncommitted" > dirty.txt`,
+        requireCleanExit: true,
+      });
+
+      expect(dirtyStrict.result.exitCode).toBe(1);
+      expect(dirtyStrict.stderr).toContain("Preserved worktree at ");
+      expect(dirtyStrict.stderr).toContain("uncommitted changes");
+      expect(dirtyStrict.stderr).toContain("git worktree remove ");
+
+      // 2. Unpushed commit (no upstream) + requireCleanExit: true + cleanup: "always"
+      const noUpstream = await executeCase({
+        issueNumber: 202,
+        command: [
+          `git checkout -b feat/unpushed-202`,
+          `echo "local" > local-202.txt`,
+          `git add local-202.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "unpushed"`,
+        ].join("\n"),
+        requireCleanExit: true,
+      });
+
+      expect(noUpstream.result.exitCode).toBe(1);
+      expect(noUpstream.stderr).toContain("Preserved worktree at ");
+      expect(noUpstream.stderr).toContain("unpushed commits");
+      expect(noUpstream.stderr).toContain("git worktree remove ");
+
+      // 3. Branch ahead of upstream (@{u}..HEAD > 0) + requireCleanExit: true + cleanup: "always"
+      const aheadOfUpstream = await executeCase({
+        issueNumber: 203,
+        command: [
+          `git checkout -b feat/ahead-203`,
+          `echo "v1" > ahead-203.txt`,
+          `git add ahead-203.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "v1"`,
+          `git push -u origin feat/ahead-203`,
+          `echo "v2" >> ahead-203.txt`,
+          `git add ahead-203.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "v2 unpushed"`,
+        ].join("\n"),
+        requireCleanExit: true,
+      });
+
+      expect(aheadOfUpstream.result.exitCode).toBe(1);
+      expect(aheadOfUpstream.stderr).toContain("Preserved worktree at ");
+      expect(aheadOfUpstream.stderr).toContain("unpushed commits");
+      expect(aheadOfUpstream.stderr).toContain("git worktree remove ");
+
+      // 4. Dirty working tree + requireCleanExit: false + cleanup: "always"
+      //    -> Run stays succeeded, worktree STILL preserved
+      const dirtyRelaxed = await executeCase({
+        issueNumber: 204,
+        command: `echo "keep-me" > relaxed.txt`,
+        requireCleanExit: false,
+      });
+
+      expect(dirtyRelaxed.result.exitCode).toBe(0);
+      expect(dirtyRelaxed.stderr).toContain("Preserved worktree at ");
+      expect(dirtyRelaxed.stderr).toContain("uncommitted changes");
+      expect(dirtyRelaxed.stderr).toContain("git worktree remove ");
+
+      // All 4 dirty/unpushed worktrees must still exist on disk
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(4);
+
+      const runsByIssue = new Map(
+        store.listRuns().map((run) => [run.issue.number, run])
+      );
+
+      expect(runsByIssue.get(201)?.status).toBe("failed");
+      expect(runsByIssue.get(202)?.status).toBe("failed");
+      expect(runsByIssue.get(203)?.status).toBe("failed");
+      expect(runsByIssue.get(204)?.status).toBe("succeeded");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("preserves clean worktrees under cleanup never, --keep-worktree, and cleanup on-success on failure or interruption", async () => {
+    // cleanup: "never" preserves on success, failure, and interruption
+    const neverSuccess = await runCleanCleanupScenario({
+      cleanup: "never",
+      outcome: "succeeded",
+    });
+
+    expect(neverSuccess.exitCode).toBe(0);
+    expect(neverSuccess.remainingWorktrees).toHaveLength(1);
+    expect(neverSuccess.stderr).toContain('cleanup policy is "never"');
+    expect(neverSuccess.stderr).toContain("git worktree remove ");
+
+    const neverFail = await runCleanCleanupScenario({
+      cleanup: "never",
+      outcome: "failed",
+    });
+
+    expect(neverFail.exitCode).toBe(1);
+    expect(neverFail.remainingWorktrees).toHaveLength(1);
+    expect(neverFail.stderr).toContain('cleanup policy is "never"');
+    expect(neverFail.stderr).toContain("git worktree remove ");
+
+    // --keep-worktree preserves even under cleanup: "always"
+    const keepAlways = await runCleanCleanupScenario({
+      cleanup: "always",
+      keepWorktree: true,
+      outcome: "succeeded",
+    });
+
+    expect(keepAlways.exitCode).toBe(0);
+    expect(keepAlways.remainingWorktrees).toHaveLength(1);
+    expect(keepAlways.stderr).toContain("--keep-worktree");
+    expect(keepAlways.stderr).toContain("git worktree remove ");
+
+    // cleanup: "on-success" preserves on failure and interruption
+    const onSuccessFail = await runCleanCleanupScenario({
+      cleanup: "on-success",
+      outcome: "failed",
+    });
+
+    expect(onSuccessFail.exitCode).toBe(1);
+    expect(onSuccessFail.remainingWorktrees).toHaveLength(1);
+    expect(onSuccessFail.stderr).toContain(
+      'run failed under cleanup "on-success"'
+    );
+    expect(onSuccessFail.stderr).toContain("git worktree remove ");
+
+    const onSuccessInterrupt = await runCleanCleanupScenario({
+      cleanup: "on-success",
+      outcome: "interrupted",
+    });
+
+    expect(onSuccessInterrupt.exitCode).toBe(130);
+    expect(onSuccessInterrupt.remainingWorktrees).toHaveLength(1);
+    expect(onSuccessInterrupt.stderr).toContain(
+      'run interrupted under cleanup "on-success"'
+    );
+    expect(onSuccessInterrupt.stderr).toContain("git worktree remove ");
+  });
+
+  it("removes clean worktrees under cleanup always across success, failure, and interruption", async () => {
+    const alwaysSuccess = await runCleanCleanupScenario({
+      cleanup: "always",
+      outcome: "succeeded",
+    });
+
+    expect(alwaysSuccess.exitCode).toBe(0);
+    expect(alwaysSuccess.remainingWorktrees).toEqual([]);
+
+    const alwaysFail = await runCleanCleanupScenario({
+      cleanup: "always",
+      outcome: "failed",
+    });
+
+    expect(alwaysFail.exitCode).toBe(1);
+    expect(alwaysFail.remainingWorktrees).toEqual([]);
+
+    const alwaysInterrupt = await runCleanCleanupScenario({
+      cleanup: "always",
+      outcome: "interrupted",
+    });
+
+    expect(alwaysInterrupt.exitCode).toBe(130);
+    expect(alwaysInterrupt.remainingWorktrees).toEqual([]);
+  });
+
+  it("halts hopper flow fail-fast when requireCleanExit catches dirty exit, unless --continue-on-error is passed", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+    const markerFile = path.join(fixture.rootDir, "flow-hygiene-log.txt");
+
+    // Issue 401 leaves a dirty file while exiting 0; Issue 402 stays clean and exits 0.
+    writeHopperConfig(
+      fixture.cloneDir,
+      makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+      makeCommandOnlyPipeline(
+        [
+          `if [ ! -f "${markerFile}" ]; then`,
+          `  echo "first" >> "${markerFile}"`,
+          `  echo "dirty" > left-behind.txt`,
+          `else`,
+          `  echo "second" >> "${markerFile}"`,
+          `fi`,
+        ].join("\n")
+      )
+    );
+
+    const storeFailFast = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs-fail-fast.db"),
+    });
+
+    try {
+      const fakeFailFast = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [makeOpenIssue(401), makeOpenIssue(402)],
+            }),
+          fetchIssueContext: async ({ issueNumber }) =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(issueNumber),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store: storeFailFast },
+      });
+
+      const failFastRes = await executeFlow(
+        [],
+        { yes: true },
+        fakeFailFast.host
+      );
+
+      expect(failFastRes.exitCode).toBe(1);
+      expect(readFileSync(markerFile, "utf-8").trim().split("\n")).toEqual([
+        "first",
+      ]);
+      expect(storeFailFast.listRuns()).toHaveLength(1);
+      expect(storeFailFast.listRuns()[0]?.status).toBe("failed");
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(1);
+    } finally {
+      storeFailFast.close();
+    }
+
+    // Now test --continue-on-error: first issue fails hygiene, second issue still runs and succeeds
+    rmSync(markerFile, { force: true });
+    const xdgContinue = path.join(fixture.rootDir, "xdg-continue");
+
+    const storeContinue = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs-continue.db"),
+    });
+
+    try {
+      const fakeContinue = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...process.env, XDG_STATE_HOME: xdgContinue },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchOpenIssues: async () =>
+            await Promise.resolve({
+              ok: true,
+              issues: [makeOpenIssue(401), makeOpenIssue(402)],
+            }),
+          fetchIssueContext: async ({ issueNumber }) =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(issueNumber),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store: storeContinue },
+      });
+
+      const continueRes = await executeFlow(
+        [],
+        { yes: true, continueOnError: true },
+        fakeContinue.host
+      );
+
+      expect(continueRes.exitCode).toBe(1);
+      expect(readFileSync(markerFile, "utf-8").trim().split("\n")).toEqual([
+        "first",
+        "second",
+      ]);
+
+      const runsByIssue = new Map(
+        storeContinue.listRuns().map((run) => [run.issue.number, run])
+      );
+
+      expect(runsByIssue.get(401)?.status).toBe("failed");
+      expect(runsByIssue.get(402)?.status).toBe("succeeded");
+      // Only issue 401's dirty worktree is preserved; issue 402's clean worktree was removed
+      expect(listRepoWorktrees(xdgContinue)).toHaveLength(1);
+    } finally {
+      storeContinue.close();
     }
   });
 });

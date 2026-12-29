@@ -9,7 +9,7 @@ export const uninstallCommand = defineCommand({
   options: {
     purge: option(z.boolean().default(false), {
       description:
-        "Also remove Hopper's Credentials Store ($XDG_DATA_HOME/hopper) and Run Store ($XDG_STATE_HOME/hopper)",
+        "Also remove Hopper's Credentials Store ($XDG_DATA_HOME/hopper), Run Store ($XDG_STATE_HOME/hopper), and preserved worktrees ($XDG_STATE_HOME/hopper/worktrees)",
       argumentKind: "flag",
     }),
     yes: option(z.boolean().default(false), {

@@ -118,13 +118,26 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "cleanup": {
+              "type": "string",
+              "enum": [
+                "on-success",
+                "always",
+                "never"
+              ]
+            },
+            "requireCleanExit": {
+              "type": "boolean"
             }
           },
           "required": [
             "mode",
             "baseBranch",
             "copyFiles",
-            "setup"
+            "setup",
+            "cleanup",
+            "requireCleanExit"
           ],
           "additionalProperties": false
         }

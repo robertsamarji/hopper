@@ -647,7 +647,7 @@ describe("HopperConfigSchema", () => {
     }
   });
 
-  it("accepts workspace.mode worktree with auto baseBranch, copyFiles, and setup none/command", () => {
+  it("accepts workspace.mode worktree with auto baseBranch, copyFiles, setup, cleanup, and requireCleanExit", () => {
     const autoNone = HopperConfigSchema.safeParse({
       ...makeValidConfig(),
       workspace: {
@@ -655,12 +655,14 @@ describe("HopperConfigSchema", () => {
         baseBranch: { mode: "auto" },
         copyFiles: [".env", "config/local.json"],
         setup: { mode: "none" },
+        cleanup: "on-success",
+        requireCleanExit: true,
       },
     });
 
     expect(autoNone.success).toBe(true);
 
-    const branchCommand = HopperConfigSchema.safeParse({
+    const branchCommandAlways = HopperConfigSchema.safeParse({
       ...makeValidConfig(),
       workspace: {
         mode: "worktree",
@@ -671,10 +673,26 @@ describe("HopperConfigSchema", () => {
           command: "bun install --frozen-lockfile",
           timeoutSeconds: 300,
         },
+        cleanup: "always",
+        requireCleanExit: false,
       },
     });
 
-    expect(branchCommand.success).toBe(true);
+    expect(branchCommandAlways.success).toBe(true);
+
+    const neverCleanup = HopperConfigSchema.safeParse({
+      ...makeValidConfig(),
+      workspace: {
+        mode: "worktree",
+        baseBranch: { mode: "auto" },
+        copyFiles: [],
+        setup: { mode: "none" },
+        cleanup: "never",
+        requireCleanExit: true,
+      },
+    });
+
+    expect(neverCleanup.success).toBe(true);
   });
 
   it("rejects invalid or incomplete workspace.mode worktree configurations", () => {
@@ -683,12 +701,39 @@ describe("HopperConfigSchema", () => {
       baseBranch: { mode: "auto" },
       copyFiles: [],
       setup: { mode: "none" },
+      cleanup: "on-success",
+      requireCleanExit: true,
     };
 
     const invalidWorkspaces = [
       // Missing required fields
       { mode: "worktree" },
       { mode: "worktree", baseBranch: { mode: "auto" }, copyFiles: [] },
+      {
+        mode: "worktree",
+        baseBranch: { mode: "auto" },
+        copyFiles: [],
+        setup: { mode: "none" },
+      },
+      {
+        mode: "worktree",
+        baseBranch: { mode: "auto" },
+        copyFiles: [],
+        setup: { mode: "none" },
+        cleanup: "on-success",
+      },
+      {
+        mode: "worktree",
+        baseBranch: { mode: "auto" },
+        copyFiles: [],
+        setup: { mode: "none" },
+        requireCleanExit: true,
+      },
+      // Invalid cleanup / requireCleanExit values
+      { ...baseWorktree, cleanup: "on-fail" },
+      { ...baseWorktree, cleanup: "" },
+      { ...baseWorktree, requireCleanExit: "true" },
+      { ...baseWorktree, requireCleanExit: null },
       // Extra unknown fields (strict)
       { ...baseWorktree, extra: true },
       {

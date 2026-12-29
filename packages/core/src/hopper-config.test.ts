@@ -742,6 +742,8 @@ describe("Phase 3: Cross-Field & Referential Integrity", () => {
         baseBranch: { mode: "auto" as const },
         copyFiles: [".env", "/etc/passwd", "../secret.txt", "nested/../../out"],
         setup: { mode: "none" as const },
+        cleanup: "on-success" as const,
+        requireCleanExit: true,
       },
     };
 
