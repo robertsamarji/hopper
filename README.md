@@ -36,7 +36,7 @@ Hopper splits the work into explicit **Steps** inside a version-controlled **Hop
 - **Deterministic shell gates**: Linters, type-checkers, and test suites run as real shell commands — not polite suggestions in a prompt.
 - **Self-healing loops**: When a shell check fails, an **Outcome Handler** feeds the failing output directly to a fix prompt and automatically retries the command (or jumps to another Step).
 - **Explicit context control**: Choose between fresh agent conversations with summarized handoffs (`isolated`) or a single shared conversation (`shared`), with GitHub issue metadata, parent issue context, and step outputs injected automatically.
-- **Unattended execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
+- **Unattended execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, step away from your computer and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
 
 ### Example Workflow: Automating `Implement → Ship`
 
