@@ -1,0 +1,283 @@
+---
+title: Workspace
+description: Reference for the top-level workspace object in hopper.json, including worktree and in-place modes, baseBranch resolution, copyFiles, setup, cleanup, requireCleanExit, and CLI overrides.
+---
+
+The top-level [`workspace`](/docs/reference/config/hopper-json#workspace) object configures the **Workspace** execution mode for every [`hopper issue`](/docs/reference/cli/issue) and [`hopper flow`](/docs/reference/cli/flow) [Run](/docs/learn/why-hopper#run). Use [`"worktree"`](#mode-worktree) to isolate each **Run** inside a fresh detached `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/`, or [`"in-place"`](#mode-in-place) to opt out and run directly in the main repository checkout.
+
+## Properties
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| [`mode`](#mode) | `"worktree"` \| `"in-place"` | Required | Discriminator selecting isolated `git worktree` execution or direct main-checkout execution. |
+| [`baseBranch`](#basebranch) | `object` (`mode` union) | Required (`worktree` only) | How Hopper resolves the base branch (`origin/<base>`) for provisioning and post-**Run** hygiene checks. |
+| [`copyFiles`](#copyfiles) | `string[]` | Required (`worktree` only) | Project-relative paths (files or directories, such as `.env.local`) copied from the main checkout into the worktree before `setup`. |
+| [`setup`](#setup) | `object` (`mode` union) | Required (`worktree` only) | Optional bootstrap command (such as dependency installation) executed inside the worktree after `copyFiles`. |
+| [`cleanup`](#cleanup) | `"on-success"` \| `"always"` \| `"never"` | Required (`worktree` only) | Retention policy for clean, remote-safe worktrees after a **Run** finishes. |
+| [`requireCleanExit`](#requirecleanexit) | `boolean` | Required (`worktree` only) | Marks the **Run** as failed if the worktree finishes with uncommitted changes or unpushed commits. |
+
+### `mode` [#mode]
+
+Required discriminator selecting the **Workspace** execution mode in [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config). Supported variants: [`"worktree"`](#mode-worktree) and [`"in-place"`](#mode-in-place).
+
+| Rule | Value |
+| --- | --- |
+| Type | `"worktree"` \| `"in-place"` (`WorkspaceConfigSchema`) |
+| Required | Yes |
+| CLI override | Pass `--in-place` on `hopper issue` or `hopper flow` to force `"in-place"` for that invocation |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `baseBranch` [#basebranch]
+
+Required on `"worktree"` configs (forbidden on `"in-place"`). Discriminated union on `mode` controlling which remote branch `origin/<base>` Hopper fetches before creating the detached worktree and verifies against during post-[Run](/docs/learn/why-hopper#run) hygiene checks. Supported variants: [`"auto"`](#basebranch-auto) and [`"branch"`](#basebranch-branch).
+
+| Rule | Value |
+| --- | --- |
+| Type | `WorkspaceBaseBranchSchema` (`mode`: `"auto"` \| `"branch"`) |
+| Required | Yes when `mode: "worktree"` |
+| Environment variable | Exposed to `setup`, command **Steps**, and `agy` turns as `HOPPER_BASE_BRANCH` |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `copyFiles` [#copyfiles]
+
+Required array of trimmed non-empty project-relative paths on `"worktree"` configs (use `[]` when no files need copying). Before [`setup`](#setup) runs, Hopper validates every entry, copies each present file or directory from the main checkout into the worktree, and emits a notice while skipping missing entries. Entries that are absolute, end with a trailing separator, escape the repository root via `..`, or traverse symlinks outside the repository root are rejected.
+
+```json not-checked
+"copyFiles": [".env.local", "config/local.json"]
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `string[]` (trimmed, non-empty, project-relative paths) |
+| Required | Yes when `mode: "worktree"` (may be `[]`) |
+| Preflight check | Phase 3 enforces lexical path containment; provisioning enforces canonical symlink containment |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `setup` [#setup]
+
+Required discriminated union on `mode` for `"worktree"` configs controlling whether Hopper runs a shell bootstrap command inside the new worktree after [`copyFiles`](#copyfiles) completes and before the first [Pipeline](/docs/learn/why-hopper#pipeline) **Step** starts. Supported variants: [`"none"`](#setup-none) and [`"command"`](#setup-command).
+
+| Rule | Value |
+| --- | --- |
+| Type | `WorkspaceSetupSchema` (`mode`: `"none"` \| `"command"`) |
+| Required | Yes when `mode: "worktree"` |
+| Working directory | New worktree path with `HOPPER_WORKSPACE_MODE=worktree` and `HOPPER_BASE_BRANCH=<base>` |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `cleanup` [#cleanup]
+
+Required enum on `"worktree"` configs specifying when Hopper removes a **clean, remote-safe** worktree and deletes the local ticket branch created during the [Run](/docs/learn/why-hopper#run). Supported values: [`"on-success"`](#cleanup-on-success), [`"always"`](#cleanup-always), and [`"never"`](#cleanup-never). Hopper **never** deletes a worktree that has uncommitted changes or unpushed commits, even under `"always"`.
+
+| Rule | Value |
+| --- | --- |
+| Type | `"on-success"` \| `"always"` \| `"never"` (`WorkspaceCleanupPolicySchema`) |
+| Required | Yes when `mode: "worktree"` |
+| CLI override | Pass `--keep-worktree` on `hopper issue` or `hopper flow` to preserve the worktree regardless of `cleanup` |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `requireCleanExit` [#requirecleanexit]
+
+Required boolean on `"worktree"` configs. When `true`, any [Run](/docs/learn/why-hopper#run) whose worktree ends with uncommitted changes, unpushed commits not on `origin/<base>` or upstream, or an unreachable `origin/<base>` verification fetch is marked `failed` (halting `hopper flow` unless `--continue-on-error` is set) and its worktree is preserved with its path and `git worktree remove` command printed. When `false`, dirty or unpushed worktrees are still preserved, but do not override a `succeeded` **Run** status.
+
+```json not-checked
+"requireCleanExit": true
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `boolean` |
+| Required | Yes when `mode: "worktree"` |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+## Variants
+
+### `mode: "worktree"` [#mode-worktree]
+
+Runs each [Run](/docs/learn/why-hopper#run) inside an ephemeral linked `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` on detached `HEAD` at `origin/<base>`, keeping the main repository checkout untouched.
+
+```json schema="WorkspaceWorktreeSchema"
+{
+  "mode": "worktree",
+  "baseBranch": {
+    "mode": "auto"
+  },
+  "copyFiles": [],
+  "setup": {
+    "mode": "command",
+    "command": "bun install --frozen-lockfile",
+    "timeoutSeconds": 300
+  },
+  "cleanup": "on-success",
+  "requireCleanExit": true
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"worktree"` | Required | Selects isolated `git worktree` execution. |
+| `baseBranch` | `WorkspaceBaseBranchSchema` | Required | Base branch resolution (`auto` or explicit `branch`). |
+| `copyFiles` | `string[]` | Required | Project-relative files or directories copied from the main checkout before `setup`. |
+| `setup` | `WorkspaceSetupSchema` | Required | Bootstrap command (`none` or `command`). |
+| `cleanup` | `WorkspaceCleanupPolicySchema` | Required | Clean worktree retention (`on-success`, `always`, or `never`). |
+| `requireCleanExit` | `boolean` | Required | Fails the **Run** if the worktree finishes dirty or unpushed. |
+| Concept | — | — | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `mode: "in-place"` [#mode-in-place]
+
+Opt-out mode that executes every [Step](/docs/learn/why-hopper#step) directly in the main repository checkout without creating a worktree or running post-**Run** git hygiene checks. Rejects all worktree-only keys (`baseBranch`, `copyFiles`, `setup`, `cleanup`, `requireCleanExit`).
+
+```json schema="WorkspaceInPlaceSchema"
+{
+  "mode": "in-place"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"in-place"` | Required | Selects direct main-checkout execution. |
+| Concept | — | — | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `baseBranch.mode: "auto"` [#basebranch-auto]
+
+Resolves the base branch automatically before each [Run](/docs/learn/why-hopper#run) by checking `git symbolic-ref --quiet --short refs/remotes/origin/HEAD`, falling back to the GitHub repository's default branch via API, and finally falling back to `"main"`.
+
+```json schema="WorkspaceBaseBranchSchema"
+{
+  "mode": "auto"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"auto"` | Required | Auto-detects the default base branch. |
+| Concept | — | — | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `baseBranch.mode: "branch"` [#basebranch-branch]
+
+Pins the base branch to an explicit remote branch name on `origin` (for example, `develop` or `release/v2`) for every [Run](/docs/learn/why-hopper#run).
+
+```json schema="WorkspaceBaseBranchSchema"
+{
+  "mode": "branch",
+  "name": "develop"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"branch"` | Required | Uses an explicit base branch name. |
+| `name` | `string` | Required | Trimmed non-empty branch name fetched from `origin/<name>`. |
+| Concept | — | — | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `setup.mode: "none"` [#setup-none]
+
+Skips running a workspace bootstrap command after [`copyFiles`](#copyfiles) completes. Useful when dependencies are already resolved on demand by your toolchain (for example, `cargo` in Rust) or no local install step is needed for a [Run](/docs/learn/why-hopper#run).
+
+```json schema="WorkspaceSetupSchema"
+{
+  "mode": "none"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"none"` | Required | Disables the workspace bootstrap command. |
+| Concept | — | — | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `setup.mode: "command"` [#setup-command]
+
+Runs a `/bin/sh -c <command>` bootstrap command inside the new worktree with a wall-clock timeout before any [Pipeline](/docs/learn/why-hopper#pipeline) **Step** executes. If the command exits non-zero or times out, Hopper fails provisioning and rolls back the worktree (unless `--keep-worktree` was passed).
+
+```json schema="WorkspaceSetupSchema"
+{
+  "mode": "command",
+  "command": "bun install --frozen-lockfile",
+  "timeoutSeconds": 300
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"command"` | Required | Runs a bootstrap shell command in the worktree. |
+| `command` | `string` | Required | Non-blank shell command executed via `/bin/sh -c`. |
+| `timeoutSeconds` | `integer >= 1` | Required | Wall-clock timeout in seconds. |
+| Concept | — | — | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `cleanup: "on-success"` [#cleanup-on-success]
+
+Removes the worktree and deletes the local ticket branch created during the [Run](/docs/learn/why-hopper#run) only when the **Run** finishes `succeeded` **and** passes clean/remote-safe verification. Failed or interrupted **Runs** preserve the worktree for inspection.
+
+```json not-checked
+"cleanup": "on-success"
+```
+
+| Rule | Value |
+| --- | --- |
+| Value | `"on-success"` |
+| Recommended for | Default day-to-day and overnight **Flows** |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `cleanup: "always"` [#cleanup-always]
+
+Removes clean, remote-safe worktrees after both `succeeded` and `failed` / `interrupted` [Runs](/docs/learn/why-hopper#run). Dirty or unpushed worktrees are **still preserved** so Hopper never silently discards uncommitted or unpushed work.
+
+```json not-checked
+"cleanup": "always"
+```
+
+| Rule | Value |
+| --- | --- |
+| Value | `"always"` |
+| Safety invariant | Never deletes dirty or unpushed worktrees |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `cleanup: "never"` [#cleanup-never]
+
+Always preserves the worktree after the [Run](/docs/learn/why-hopper#run) completes and prints its path along with the exact `git worktree remove <path>` command.
+
+```json not-checked
+"cleanup": "never"
+```
+
+| Rule | Value |
+| --- | --- |
+| Value | `"never"` |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+## Runtime behavior
+
+### Worktree lifecycle and environment variables [#worktree-lifecycle]
+
+When the resolved **Workspace** mode in [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) is `"worktree"`:
+
+1. **Provisioning**: Hopper resolves `<base>`, runs `git fetch origin <base>` and `git worktree prune`, creates a detached linked worktree at `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` pointing at `origin/<base>`, copies present [`copyFiles`](#copyfiles), and runs [`setup`](#setup).
+2. **Execution**: Every command **Step**, `agy acp` turn, and summarization turn runs with the worktree as its working directory and receives:
+   - `HOPPER_WORKSPACE_MODE=worktree` (in `"in-place"` mode, Hopper sets `HOPPER_WORKSPACE_MODE=in-place` and does not set `HOPPER_BASE_BRANCH`).
+   - `HOPPER_BASE_BRANCH=<base>` (the resolved base branch name).
+   - `agy --add-dir <gitCommonDir>` so sandboxed `"auto"` **Permission Mode** turns can run `git status` and `git diff` against the shared `.git` directory without exposing the main checkout's working tree.
+3. **Post-Run hygiene and teardown**: Hopper fetches `origin/<base>` and verifies that `git status --porcelain` is empty and that `HEAD` is remote-safe (an ancestor of `origin/<base>`, tree-identical to `origin/<base>` after a squash merge, or on an upstream branch with `rev-list --count @{u}..HEAD == 0`). On clean teardown, Hopper removes the worktree, runs `git worktree prune`, and deletes the local ticket branch created during that **Run** (never deleting `<base>` or a branch checked out elsewhere).
+4. **Run Store**: The [Run Store](/docs/learn/run-store#run-store) continues to record the main repository root as `projectRoot` so `hopper runs` queries stay scoped to the repository.
+
+### CLI overrides and preserved worktree recovery [#cli-overrides-and-recovery]
+
+Both [`hopper issue`](/docs/reference/cli/issue) and [`hopper flow`](/docs/reference/cli/flow) accept two **Workspace** override flags for a [Run](/docs/learn/why-hopper#run) or [Flow](/docs/learn/flows-and-filtering#flow):
+
+- `--in-place`: Forces `"in-place"` execution in the main repository checkout for that invocation, even when `hopper.json` declares `workspace.mode: "worktree"`.
+- `--keep-worktree`: Preserves the worktree after completion regardless of `workspace.cleanup` (even if provisioning fails during `setup`).
+
+Combining `--in-place` and `--keep-worktree`, or passing `--keep-worktree` when the resolved workspace mode is `"in-place"`, fails immediately before execution starts.
+
+Whenever Hopper preserves a worktree (due to uncommitted changes, unpushed commits, a failed **Run** under `"on-success"`, `cleanup: "never"`, or `--keep-worktree`), it prints the worktree path and exact removal command:
+
+```text output
+Preserved worktree at ~/.local/state/hopper/worktrees/owner-repo/issue-42-... (worktree has uncommitted changes). Remove with: git worktree remove ~/.local/state/hopper/worktrees/owner-repo/issue-42-...
+```
+
+Inspect or rescue work directly inside that directory, then remove it with the printed `git worktree remove <path>` command (or `git worktree remove --force <path>` if you want to discard dirty changes). `hopper uninstall --purge` also removes `$XDG_STATE_HOME/hopper/worktrees/`.
+
+## Related
+
+- [hopper.json reference](/docs/reference/config/hopper-json)
+- [Run overnight Flows safely](/docs/guides/run-overnight-flows-safely)
+- [Customize the Starter Config](/docs/guides/customize-starter-config)
+- [Debug failed Runs](/docs/guides/debug-failed-runs)

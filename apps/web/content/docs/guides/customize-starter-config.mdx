@@ -1,6 +1,6 @@
 ---
 title: Customize the Starter Config
-description: Switch between isolated and shared Conversation Modes, edit .hopper/prompts/*.md files, and update model slugs and timeouts in hopper.json.
+description: Switch between isolated and shared Conversation Modes, configure worktree vs in-place Workspace isolation, edit .hopper/prompts/*.md files, and update model slugs and timeouts in hopper.json.
 ---
 
 Adapt the [Starter Config](/docs/learn/environment-and-starter-config#starter-config) (`hopper.json` and `.hopper/prompts/*.md`) to match your preferred [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), team prompt rules, model slugs, and timeouts.
@@ -70,7 +70,44 @@ When you edit [`conversation`](/docs/reference/config/pipelines-and-steps#conver
   </Tab>
 </Tabs>
 
-## 2. Edit `.hopper/prompts/*.md`
+## 2. Configure Workspace isolation (`worktree` vs `in-place`)
+
+The **Starter Config** scaffolds [`workspace`](/docs/reference/config/workspace) in [`"worktree"`](/docs/reference/config/workspace#mode-worktree) mode and detects lockfiles (`bun.lock`, `bun.lockb`, `pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`, or `package.json`) to populate [`setup`](/docs/reference/config/workspace#setup) automatically (falling back to `{ "mode": "none" }` when none are present).
+
+- Add gitignored local files (such as `.env.local`) to [`copyFiles`](/docs/reference/config/workspace#copyfiles) so Hopper copies them from your main checkout into each worktree before `setup` runs.
+- Pin a non-default base branch with [`baseBranch`](/docs/reference/config/workspace#basebranch) (`{ "mode": "branch", "name": "develop" }`), or keep `{ "mode": "auto" }` to resolve `origin/HEAD` / the GitHub default branch.
+- Tune [`cleanup`](/docs/reference/config/workspace#cleanup) (`"on-success"`, `"always"`, or `"never"`) and [`requireCleanExit`](/docs/reference/config/workspace#requirecleanexit), or switch to [`mode: "in-place"`](/docs/reference/config/workspace#mode-in-place) if your repository cannot use linked git worktrees.
+- Override per invocation with `--in-place` (run directly in the main checkout) or `--keep-worktree` (preserve the worktree after the **Run**).
+
+<Tabs items={["worktree Workspace", "in-place Workspace"]}>
+  <Tab value="worktree Workspace">
+    ```json schema="WorkspaceWorktreeSchema"
+    {
+      "mode": "worktree",
+      "baseBranch": {
+        "mode": "auto"
+      },
+      "copyFiles": [".env.local"],
+      "setup": {
+        "mode": "command",
+        "command": "bun install --frozen-lockfile",
+        "timeoutSeconds": 300
+      },
+      "cleanup": "on-success",
+      "requireCleanExit": true
+    }
+    ```
+  </Tab>
+  <Tab value="in-place Workspace">
+    ```json schema="WorkspaceInPlaceSchema"
+    {
+      "mode": "in-place"
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## 3. Edit `.hopper/prompts/*.md`
 
 All **Starter Config** prompt files live under `.hopper/prompts/` and are referenced by workspace-relative [`prompt`](/docs/reference/config/pipelines-and-steps#prompt) paths:
 
@@ -86,9 +123,10 @@ When editing prompt files:
 
 1. Use [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) anywhere you need the numeric GitHub issue ID.
 2. Rely on the injected [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) ([`<hopper-issue>`](/docs/reference/templates-and-xml#hopper-issue) and [`<hopper-parent-issue>`](/docs/reference/templates-and-xml#hopper-parent-issue)) and [Run Context](/docs/learn/context-and-conversations#run-context) ([`<hopper-run-context>`](/docs/reference/templates-and-xml#hopper-run-context)) instead of instructing the agent to fetch the ticket again.
-3. Keep every prompt file inside the repository root and non-empty UTF-8 so [Preflight](/docs/learn/hopper-config-and-preflight#preflight) passes.
+3. Read `HOPPER_WORKSPACE_MODE` (`worktree` or `in-place`) and `HOPPER_BASE_BRANCH` (set in `worktree` mode) in custom git/review/ship prompts so diffs target `origin/<base>` and shipping **Steps** handle detached `HEAD` without trying to check out `<base>` inside a linked worktree.
+4. Keep every prompt file inside the repository root and non-empty UTF-8 so [Preflight](/docs/learn/hopper-config-and-preflight#preflight) passes.
 
-## 3. Update model slugs
+## 4. Update model slugs
 
 Query your installed `agy` catalog for exact case-sensitive slugs:
 
@@ -108,7 +146,7 @@ To regenerate a fresh **Starter Config** with different slugs instead of editing
 hopper init --force --model <primary-model-slug> --summarizer-model <summarizer-model-slug>
 ```
 
-## 4. Tune timeouts
+## 5. Tune timeouts
 
 Adjust [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) per **Step** and per **Outcome Handler** based on your repository size:
 
@@ -145,7 +183,7 @@ Adjust [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseco
 - Command **Step** [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) is a wall-clock timeout.
 - Prompt **Step** and prompt **Outcome Handler** [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) tracks active execution time and pauses while waiting for a human to answer an [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
 
-## 5. Verify your changes
+## 6. Verify your changes
 
 Run [`hopper flow`](/docs/reference/cli/flow) with [`--dry-run`](/docs/reference/cli/flow#--dry-run) to validate the updated `hopper.json` and prompt file paths:
 

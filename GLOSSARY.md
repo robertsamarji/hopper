@@ -10,9 +10,11 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 **Credentials Store**: The user-level store where **Setup** persists Hopper secrets across projects. _Avoid_: Config file, env file
 
-**Hopper Config**: A project's configuration file declaring its **Pipelines**, default **Pipeline**, and **Flow Filter**. _Avoid_: Settings, manifest, credentials store
+**Hopper Config**: A project's configuration file declaring its **Pipelines**, default **Pipeline**, **Workspace**, and **Flow Filter**. _Avoid_: Settings, manifest, credentials store
 
 **Starter Config**: A packaged, ready-to-use **Hopper Config** and its companion prompt files that Hopper scaffolds into a project. _Avoid_: Example config, template, preset, boilerplate
+
+**Workspace**: The execution directory mode (`worktree` or `in-place`) declared in **Hopper Config** that determines whether each **Run** executes inside an ephemeral linked `git worktree` or directly in the main repository checkout. _Avoid_: Sandbox, workdir, checkout mode
 
 **Pipeline**: A named ordered sequence of **Steps** that a project declares in its **Hopper Config** for working GitHub issues. _Avoid_: Workflow, script
 

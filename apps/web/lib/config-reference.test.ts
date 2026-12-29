@@ -16,6 +16,7 @@ const CONFIG_REF_DIR = path.join(CONTENT_DIR, "reference/config");
 
 const EXPECTED_CONFIG_SLUGS = [
   "hopper-json",
+  "workspace",
   "flow-filter",
   "pipelines-and-steps",
   "outcome-handlers",
@@ -39,7 +40,33 @@ const EXPECTED_ENTRY_ANCHORS: Record<
     "excludeissuetypes-none",
     "excludeissuetypes-any",
   ],
-  "hopper-json": ["schema", "version", "defaultpipeline", "flow", "pipelines"],
+  "hopper-json": [
+    "schema",
+    "version",
+    "defaultpipeline",
+    "workspace",
+    "flow",
+    "pipelines",
+  ],
+  workspace: [
+    "mode",
+    "basebranch",
+    "copyfiles",
+    "setup",
+    "cleanup",
+    "requirecleanexit",
+    "mode-worktree",
+    "mode-in-place",
+    "basebranch-auto",
+    "basebranch-branch",
+    "setup-none",
+    "setup-command",
+    "cleanup-on-success",
+    "cleanup-always",
+    "cleanup-never",
+    "worktree-lifecycle",
+    "cli-overrides-and-recovery",
+  ],
   "outcome-handlers": [
     "handler-continue",
     "handler-stop",
@@ -80,6 +107,7 @@ const EXPECTED_ENTRY_ANCHORS: Record<
 const CONFIG_REF_H2_ALLOWLIST = new Set([
   "Properties",
   "Variants",
+  "Runtime behavior",
   "Allowed actions",
   "JSON Schema",
   "Preflight phases",
@@ -93,7 +121,7 @@ const H3_ANCHOR_PATTERN = /^### .+ \[#(?<anchor>[a-z0-9-]+)\]$/u;
 const LEARN_LINK_PATTERN = /\]\(\/docs\/learn\/[a-z0-9/#-]+\)/u;
 
 describe("hopper.json Config Reference pages", () => {
-  it("registers all 4 Config Reference pages in docs navigation meta.json files", async () => {
+  it("registers all 5 Config Reference pages in docs navigation meta.json files", async () => {
     const [rootMetaRaw, referenceMetaRaw, configMetaRaw] = await Promise.all([
       readFile(path.join(CONTENT_DIR, "meta.json"), "utf-8"),
       readFile(path.join(CONTENT_DIR, "reference/meta.json"), "utf-8"),
@@ -113,7 +141,7 @@ describe("hopper.json Config Reference pages", () => {
     });
   });
 
-  it("covers all 48 deduplicated entries with explicit anchors, allowlisted H2 headings, and Learn links", async () => {
+  it("covers all 66 deduplicated entries with explicit anchors, allowlisted H2 headings, and Learn links", async () => {
     const pages = await Promise.all(
       EXPECTED_CONFIG_SLUGS.map(async (slug) => ({
         mdx: await readFile(path.join(CONFIG_REF_DIR, `${slug}.mdx`), "utf-8"),
@@ -194,7 +222,7 @@ describe("hopper.json Config Reference pages", () => {
       }
     }
 
-    expect(totalEntries).toBe(48);
+    expect(totalEntries).toBe(66);
   });
 
   it("tags every fenced code block explicitly and validates all schema and hopper-config blocks", async () => {

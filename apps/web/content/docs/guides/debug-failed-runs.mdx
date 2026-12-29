@@ -1,6 +1,6 @@
 ---
 title: Debug failed Runs
-description: Triage unattended-agent-question, retry-exhausted, permission-denied, and Run Store degraded mode using the OpenTUI viewer and --format json.
+description: Triage unattended-agent-question, retry-exhausted, permission-denied, preserved worktrees, and Run Store degraded mode using the OpenTUI viewer and --format json.
 ---
 
 Inspect failed [Runs](/docs/learn/why-hopper#run) in the [Run Store](/docs/learn/run-store#run-store) with the interactive OpenTUI viewer or [`--format`](/docs/reference/cli/runs#--format) `json`, diagnose the failure kind, and recover cleanly.
@@ -72,6 +72,32 @@ When a **Run** fails with [`permission-denied`](/docs/reference/cli/overview#fai
    - `"plan"` denies shell commands (including `git` and `gh`). Use `"auto"` if the **Step** runs shell commands inside the OS sandbox.
    - `"accept-edits"` allows workspace file edits only. Use `"auto"` if the **Step** runs local tools.
    - `"auto"` runs inside `agy`'s OS sandbox. Use `"dangerously-skip"` only for **Steps** that require outbound network access blocked by the sandbox (such as `git push` and `gh pr create` in `ship`).
+
+### Preserved worktrees and dirty or unpushed exits
+
+In [`workspace.mode: "worktree"`](/docs/reference/config/workspace#mode-worktree), Hopper preserves the worktree under `${XDG_STATE_HOME:-$HOME/.local/state}/hopper/worktrees/<owner>-<repo>/<run-slug>` whenever a **Run** exits with uncommitted changes or unpushed commits, fails under `cleanup: "on-success"`, or runs with `cleanup: "never"` / `--keep-worktree`. Hopper never silently deletes dirty or unpushed worktrees (even under `cleanup: "always"`).
+
+1. Locate the printed `Preserved worktree at <path> (...). Remove with: git worktree remove <path>` notice in the command output, or list active linked worktrees from your repository root:
+
+```bash not-checked
+git worktree list
+```
+
+2. Inspect the preserved directory to review uncommitted edits or unpushed commits, and either commit/push them or apply them elsewhere:
+
+```bash not-checked
+cd <worktree-path>
+git status
+git log --oneline origin/main..HEAD
+```
+
+3. Once you have recovered what you need (or decided to discard it), remove the worktree from your repository root:
+
+```bash not-checked
+git worktree remove <worktree-path>
+# If the worktree still has uncommitted changes you want to discard:
+git worktree remove --force <worktree-path>
+```
 
 ### Run Store degraded mode
 

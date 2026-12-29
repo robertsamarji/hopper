@@ -21,6 +21,12 @@ import {
   SharedPipelineSchema,
   SharedPromptStepSchema,
   StopActionSchema,
+  WorkspaceBaseBranchSchema,
+  WorkspaceCleanupPolicySchema,
+  WorkspaceConfigSchema,
+  WorkspaceInPlaceSchema,
+  WorkspaceSetupSchema,
+  WorkspaceWorktreeSchema,
 } from "../../../packages/core/src/hopper-config-schema.ts";
 
 export interface FencedCodeBlock {
@@ -55,6 +61,12 @@ const DOCS_SUB_SCHEMAS = {
   SharedPipelineSchema,
   SharedPromptStepSchema,
   StopActionSchema,
+  WorkspaceBaseBranchSchema,
+  WorkspaceCleanupPolicySchema,
+  WorkspaceConfigSchema,
+  WorkspaceInPlaceSchema,
+  WorkspaceSetupSchema,
+  WorkspaceWorktreeSchema,
 } as const;
 
 type DocsSubSchemaName = keyof typeof DOCS_SUB_SCHEMAS;

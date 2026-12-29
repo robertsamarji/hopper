@@ -12,6 +12,7 @@ description: Reference for the top-level Hopper Config schema, JSON Schema URLs,
 | [`$schema`](#schema) | `string` | Optional | JSON Schema URL or path for editor autocomplete and validation. |
 | [`version`](#version) | `1` | Required | Schema version number. Must be `1`. |
 | [`defaultPipeline`](#defaultpipeline) | `string` | Required | Name of the default [Pipeline](/docs/learn/why-hopper#pipeline) executed when `--pipeline` is omitted. |
+| [`workspace`](#workspace) | `object` (`mode` union) | Required | **Workspace** execution mode (`"worktree"` or `"in-place"`), base-branch resolution, `copyFiles`, `setup`, `cleanup`, and `requireCleanExit`. |
 | [`flow`](#flow) | `object` | Required | Project-wide [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) rules. |
 | [`pipelines`](#pipelines) | `Record<string, Pipeline>` | Required | Map of named **Pipelines** declared for the project. |
 
@@ -58,6 +59,33 @@ Required trimmed non-empty string naming the [Pipeline](/docs/learn/why-hopper#p
 | Required | Yes |
 | Referential check | Must exist as a key in [`pipelines`](#pipelines) (case-sensitive) |
 | Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `workspace` [#workspace]
+
+Required discriminated union on `mode` (`"worktree"` or `"in-place"`) declaring where each [`hopper issue`](/docs/reference/cli/issue) and [`hopper flow`](/docs/reference/cli/flow) [Run](/docs/learn/why-hopper#run) executes. See the [Workspace reference](/docs/reference/config/workspace) for all properties, variants, environment variables (`HOPPER_WORKSPACE_MODE`, `HOPPER_BASE_BRANCH`), CLI flags (`--in-place`, `--keep-worktree`), and post-**Run** hygiene rules.
+
+```json schema="WorkspaceConfigSchema"
+{
+  "mode": "worktree",
+  "baseBranch": {
+    "mode": "auto"
+  },
+  "copyFiles": [],
+  "setup": {
+    "mode": "command",
+    "command": "bun install --frozen-lockfile",
+    "timeoutSeconds": 300
+  },
+  "cleanup": "on-success",
+  "requireCleanExit": true
+}
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `WorkspaceConfigSchema` (`mode`: `"worktree"` \| `"in-place"`) |
+| Required | Yes |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
 
 ### `flow` [#flow]
 
@@ -159,6 +187,7 @@ Phase 3 enforces these cross-field rules in addition to structural JSON Schema c
 | Unique **Step** names | `pipelines.<name>.steps[].name` | Every **Step** within a **Pipeline** must have a unique case-sensitive `name`. |
 | Valid non-self jump target | `onSuccess` / `onFail` / `then` `jump.target` | `target` must match another **Step**'s exact `name` in the same **Pipeline**. Self-jumps are rejected; use `retry` on `onFail` instead. |
 | Lexical prompt path containment | `prompt.path` (`source: "file"`) | Must be a project-relative POSIX path with no NUL bytes, no leading `/`, no trailing `/`, and no `..` escape above the project root. |
+| Lexical workspace `copyFiles` containment | `workspace.copyFiles[]` (`mode: "worktree"`) | Every entry must be a project-relative path with no NUL bytes, no leading `/` or `\`, no trailing separator, and no `..` escape above the project root. |
 | No duplicate **Labels** | `flow.includeLabels.labels`, `flow.excludeLabels.labels` | Rejects case-insensitive duplicates within either list. |
 | No overlapping **Labels** | `flow.includeLabels.labels` vs `flow.excludeLabels.labels` | Rejects any **Label** appearing in both lists (case-insensitive). |
 | No duplicate **Issue Types** | `flow.excludeIssueTypes.types` | Rejects case-insensitive duplicates in `types`. |
@@ -173,7 +202,18 @@ Complete minimal `hopper.json` with one `isolated` **Pipeline**:
   "version": 1,
   "defaultPipeline": "implement-and-test",
   "workspace": {
-    "mode": "in-place"
+    "mode": "worktree",
+    "baseBranch": {
+      "mode": "auto"
+    },
+    "copyFiles": [],
+    "setup": {
+      "mode": "command",
+      "command": "bun install --frozen-lockfile",
+      "timeoutSeconds": 300
+    },
+    "cleanup": "on-success",
+    "requireCleanExit": true
   },
   "flow": {
     "includeLabels": {
@@ -235,6 +275,7 @@ Complete minimal `hopper.json` with one `isolated` **Pipeline**:
 ## Related
 
 - [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+- [Workspace reference](/docs/reference/config/workspace)
 - [Flow Filter reference](/docs/reference/config/flow-filter)
 - [Pipelines and Steps reference](/docs/reference/config/pipelines-and-steps)
 - [Outcome Handlers reference](/docs/reference/config/outcome-handlers)

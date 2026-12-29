@@ -63,6 +63,7 @@ describe("stack guide hopper.json fixtures", () => {
         expect(validation.config.defaultPipeline).toBe(
           "implement-and-ship-isolated"
         );
+        expect(validation.config.workspace.mode).toBe("worktree");
       }
 
       expect(raw).toContain('"<primary-model-slug>"');
@@ -118,6 +119,6 @@ describe("guides navigation, schema snippets, and fenced code block meta tags", 
       }
     }
 
-    expect(validatedSchemaSnippets).toBe(7);
+    expect(validatedSchemaSnippets).toBe(10);
   });
 });

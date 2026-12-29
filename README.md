@@ -36,6 +36,7 @@ Hopper splits the work into explicit **Steps** inside a version-controlled **Hop
 - **Deterministic shell gates**: Linters, type-checkers, and test suites run as real shell commands — not polite suggestions in a prompt.
 - **Self-healing loops**: When a shell check fails, an **Outcome Handler** feeds the failing output directly to a fix prompt and automatically retries the command (or jumps to another Step).
 - **Explicit context control**: Choose between fresh agent conversations with summarized handoffs (`isolated`) or a single shared conversation (`shared`), with GitHub issue metadata, parent issue context, and step outputs injected automatically.
+- **Isolated git worktree Workspaces**: By default, each **Run** executes in an ephemeral linked `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/`, leaving your main checkout untouched while you work and enforcing post-**Run** git hygiene before teardown.
 - **Unattended execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, step away from your computer and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
 
 ### Example Workflow: Automating `Implement → Ship`
@@ -200,7 +201,7 @@ During `hopper init`, Hopper:
 
 1. Explains the tradeoffs between `isolated` and `shared` **Conversation Modes** and asks which Pipeline to set as `defaultPipeline`.
 2. Queries your live `agy models` catalog so you choose exact valid slugs for your primary model and (for `isolated`) summarizer model.
-3. Auto-detects `check`/`lint`, `typecheck`, and `test` scripts from `package.json` if present (falling back to `bun run check`, `bun run typecheck`, `bun test`).
+3. Auto-detects `check`/`lint`, `typecheck`, and `test` scripts from `package.json` if present (falling back to `bun run check`, `bun run typecheck`, `bun test`), and configures `workspace.mode: "worktree"` with lockfile-detected `workspace.setup` (`bun.lock`/`bun.lockb`, `pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`, or `package.json`, falling back to `{ "mode": "none" }`).
 
 ### Language-Agnostic by Design
 
@@ -276,6 +277,8 @@ hopper issue https://github.com/owner/repo/issues/42 --yes
 | --- | --- |
 | `-p`, `--pipeline <name>` | Pipeline declared in `hopper.json` (defaults to `defaultPipeline`). |
 | `-y`, `--yes` | Proceed without prompting if the issue is closed or excluded by your Flow Filter. Does **not** suppress mid-step Agent Questions. |
+| `--in-place` | Run directly in the main repository checkout instead of an isolated worktree (cannot be combined with `--keep-worktree`). |
+| `--keep-worktree` | Preserve the worktree after completion instead of removing it (valid only when the resolved Workspace mode is `worktree`). |
 
 ### `hopper flow`
 
@@ -296,6 +299,8 @@ hopper flow --limit 5 --continue-on-error --yes
 | `--limit <n>` | Maximum number of Pipeline Runs to execute (`>= 1`). |
 | `-y`, `--yes` | Skip the interactive start confirmation prompt (required in non-TTY mode). |
 | `--continue-on-error` | Continue processing remaining issues after a non-systemic issue or Run failure (default is fail-fast; systemic GitHub auth or rate-limit errors still stop the Flow). |
+| `--in-place` | Run directly in the main repository checkout instead of an isolated worktree (cannot be combined with `--keep-worktree`). |
+| `--keep-worktree` | Preserve each Run's worktree after completion instead of removing it (valid only when the resolved Workspace mode is `worktree`). |
 
 ### `hopper runs`
 
@@ -364,7 +369,7 @@ Remove the standalone binary and Hopper's cache directory (`$XDG_CACHE_HOME/hopp
 
 | Flag | Description |
 | --- | --- |
-| `--purge` | Also remove the Credentials Store (`$XDG_DATA_HOME/hopper/`) and Run Store (`$XDG_STATE_HOME/hopper/`). |
+| `--purge` | Also remove the Credentials Store (`$XDG_DATA_HOME/hopper/`), Run Store, and preserved worktrees (`$XDG_STATE_HOME/hopper/`). |
 | `-y`, `--yes` | Skip interactive confirmation prompts (required in non-TTY execution). |
 
 ---
@@ -390,6 +395,20 @@ Replace `<primary-model-slug>` and `<summarizer-model-slug>` with exact model sl
   "$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
   "version": 1,
   "defaultPipeline": "implement-and-ship",
+  "workspace": {
+    "mode": "worktree",
+    "baseBranch": {
+      "mode": "auto"
+    },
+    "copyFiles": [],
+    "setup": {
+      "mode": "command",
+      "command": "bun install --frozen-lockfile",
+      "timeoutSeconds": 300
+    },
+    "cleanup": "on-success",
+    "requireCleanExit": true
+  },
   "flow": {
     "includeLabels": {
       "mode": "match-any",
@@ -474,6 +493,23 @@ Replace `<primary-model-slug>` and `<summarizer-model-slug>` with exact model sl
 
 </details>
 
+### Workspace (`worktree` vs `in-place`)
+
+Every `hopper.json` requires a top-level `workspace` object selecting how each **Run** executes:
+
+- **`"mode": "worktree"` (recommended)**: Before executing **Steps**, Hopper resolves the base branch, runs `git fetch origin <base>` and `git worktree prune`, creates a detached linked worktree at `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` pointing at `origin/<base>`, copies any present `copyFiles`, and runs `setup`. Every command **Step** and `agy` turn executes inside the worktree with `HOPPER_WORKSPACE_MODE=worktree` and `HOPPER_BASE_BRANCH=<base>` set, and `agy` receives `--add-dir <gitCommonDir>` so sandboxed `auto` turns can run `git status` and `git diff` without accessing your main checkout.
+- **`"mode": "in-place"`**: Opt-out mode that executes directly in the main repository checkout with `HOPPER_WORKSPACE_MODE=in-place` (without setting `HOPPER_BASE_BRANCH`), skipping worktree creation and post-**Run** git hygiene checks.
+
+| Field (`worktree` only) | Options | Behavior |
+| --- | --- | --- |
+| `baseBranch` | `{ "mode": "auto" }` or `{ "mode": "branch", "name": "<branch>" }` | Resolves `origin/HEAD` → GitHub default branch → `"main"` in `auto` mode, or pins an explicit branch on `origin`. |
+| `copyFiles` | `string[]` (e.g., `[".env.local"]`) | Project-relative files or directories copied from the main checkout before `setup` (missing entries are skipped with a notice; path traversal and symlink escapes are rejected). |
+| `setup` | `{ "mode": "none" }` or `{ "mode": "command", "command": "...", "timeoutSeconds": 300 }` | Optional `/bin/sh -c` bootstrap command executed in the new worktree before the first **Step**. |
+| `cleanup` | `"on-success"` \| `"always"` \| `"never"` | Controls when clean, remote-safe worktrees (and their local ticket branches) are removed. Hopper **never** deletes dirty or unpushed worktrees, even under `"always"`. |
+| `requireCleanExit` | `true` \| `false` | When `true`, marks a **Run** as `failed` if the worktree exits with uncommitted changes or unpushed commits relative to `origin/<base>` or upstream. |
+
+When Hopper preserves a worktree (dirty/unpushed exit, failed **Run** under `"on-success"`, `cleanup: "never"`, or `--keep-worktree`), it prints the exact path and removal command (`git worktree remove <path>`). Inspect or rescue your changes there, then run `git worktree remove <path>` (or `git worktree remove --force <path>` to discard dirty changes).
+
 ### Conversation Modes
 
 Every Pipeline declares `"conversation": "isolated" | "shared"`:
@@ -546,7 +582,7 @@ Every `hopper issue` and `hopper flow` invocation validates your configuration b
 
 1. **Discovery & UTF-8 read** — locates `hopper.json` at `<git-root>` (or `<cwd>`).
 2. **Strict JSON parse & `version: 1` gate** — rejects malformed JSON and unsupported versions.
-3. **Static schema & referential integrity** — strict object keys (`additionalProperties: false`), `defaultPipeline` exists, unique Step names, valid non-self `jump.target`, no duplicate or overlapping Flow Filter Labels/Issue Types, lexical prompt path containment.
+3. **Static schema & referential integrity** — strict object keys (`additionalProperties: false`), `defaultPipeline` exists, unique Step names, valid non-self `jump.target`, no duplicate or overlapping Flow Filter Labels/Issue Types, lexical prompt path and `workspace.copyFiles` containment.
 4. **Local filesystem preflight** — resolves symlinks to verify every prompt file stays inside the project root, exists, and is non-empty UTF-8.
 5. **Live `agy` preflight** (selected Pipeline only; skipped for command-only Pipelines and `hopper flow --dry-run`) — verifies `agy >= 1.6.4`, active `agy login`, and exact `agy models` slug matches.
 
@@ -574,10 +610,11 @@ If `agy` requests an interactive tool permission that is not allowed by the conf
 
 > [!WARNING] **Running Overnight Safely:** In the Starter Config, the `ship` Step uses `permissions: "dangerously-skip"` so it can push branches and open/merge PRs via `gh`. Before running `hopper flow` unattended overnight:
 >
-> 1. Preview your queue with `hopper flow --dry-run` and start small with `--limit 1` or `--limit 3`.
-> 2. Protect your default branch (`main`) with required status checks and/or pull request reviews on GitHub.
-> 3. If you want to wake up to **open PRs for human review** instead of auto-merged PRs, edit `.hopper/prompts/ship.md` to remove the merge section (Section 6).
-> 4. Keep secrets out of the repo (the Starter Config's `ship.md` refuses to commit `.env*`, keys, or credentials, and Hopper redacts secrets from Run Context and the Run Store).
+> 1. Keep `workspace.mode: "worktree"` with `requireCleanExit: true` and `cleanup: "on-success"` so overnight **Flows** never collide with your main checkout and never silently lose uncommitted or unpushed work.
+> 2. Preview your queue with `hopper flow --dry-run` and start small with `--limit 1` or `--limit 3`.
+> 3. Protect your default branch (`main`) with required status checks and/or pull request reviews on GitHub.
+> 4. If you want to wake up to **open PRs for human review** instead of auto-merged PRs, edit `.hopper/prompts/ship.md` to remove the merge section (Section 6).
+> 5. Keep secrets out of the repo (the Starter Config's `ship.md` refuses to commit `.env*`, keys, or credentials, and Hopper redacts secrets from Run Context and the Run Store).
 
 ---
 
@@ -589,6 +626,7 @@ Hopper follows XDG Base Directory conventions for all machine-local state:
 | --- | --- | --- | --- |
 | **Credentials Store** | `~/.local/share/hopper/credentials.json` (`0600`) | `XDG_DATA_HOME` | Optional GitHub PAT saved via `hopper setup` |
 | **Run Store** | `~/.local/state/hopper/runs.db` (`0600`, SQLite WAL) | `XDG_STATE_HOME` | Persisted Runs, Steps, Outcome Handlers, Agent Questions, and Flow links |
+| **Worktrees** | `~/.local/state/hopper/worktrees/` (`0700`) | `XDG_STATE_HOME` | Isolated per-Run linked git worktrees (cleaned automatically when clean/remote-safe, or preserved for inspection) |
 | **Update Cache** | `~/.cache/hopper/update-check.json` | `XDG_CACHE_HOME` | Cached 24-hour GitHub Release check for standalone binaries |
 
 ---
