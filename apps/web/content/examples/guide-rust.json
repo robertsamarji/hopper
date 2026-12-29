@@ -1,0 +1,229 @@
+{
+  "$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
+  "version": 1,
+  "defaultPipeline": "implement-and-ship-isolated",
+  "flow": {
+    "includeLabels": {
+      "mode": "match-any",
+      "labels": ["ready-for-agent"]
+    },
+    "excludeLabels": {
+      "mode": "any",
+      "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+    },
+    "skipParentIssues": true,
+    "skipBlockedIssues": true,
+    "excludeIssueTypes": {
+      "mode": "none"
+    }
+  },
+  "pipelines": {
+    "implement-and-ship-isolated": {
+      "conversation": "isolated",
+      "steps": [
+        {
+          "name": "implement",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 1200,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/implement.md"
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "check",
+          "type": "command",
+          "command": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+          "timeoutSeconds": 180,
+          "addToContext": {
+            "mode": "basic"
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "<primary-model-slug>",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "file",
+              "path": ".hopper/prompts/fix-checks.md"
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        },
+        {
+          "name": "typecheck",
+          "type": "command",
+          "command": "cargo check --all-targets",
+          "timeoutSeconds": 180,
+          "addToContext": {
+            "mode": "basic"
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "<primary-model-slug>",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "file",
+              "path": ".hopper/prompts/fix-checks.md"
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        },
+        {
+          "name": "test",
+          "type": "command",
+          "command": "cargo test",
+          "timeoutSeconds": 300,
+          "addToContext": {
+            "mode": "basic"
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "<primary-model-slug>",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "file",
+              "path": ".hopper/prompts/fix-checks.md"
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        },
+        {
+          "name": "review-standards",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 300,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/review-standards.md"
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "review-spec",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 300,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/review-spec.md"
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "address-review",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 600,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/address-review.md"
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "verify",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 600,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/verify.md"
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "final-checks",
+          "type": "command",
+          "command": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+          "timeoutSeconds": 480,
+          "addToContext": {
+            "mode": "basic"
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "<primary-model-slug>",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "file",
+              "path": ".hopper/prompts/fix-checks.md"
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        },
+        {
+          "name": "ship",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "dangerously-skip",
+          "timeoutSeconds": 600,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/ship.md"
+          },
+          "addToContext": {
+            "mode": "none"
+          }
+        }
+      ]
+    }
+  }
+}

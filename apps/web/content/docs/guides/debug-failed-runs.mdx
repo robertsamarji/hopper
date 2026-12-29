@@ -1,0 +1,92 @@
+---
+title: Debug failed Runs
+description: Triage unattended-agent-question, retry-exhausted, permission-denied, and Run Store degraded mode using the OpenTUI viewer and --format json.
+---
+
+Inspect failed [Runs](/docs/learn/why-hopper#run) in the [Run Store](/docs/learn/run-store#run-store) with the interactive OpenTUI viewer or [`--format`](/docs/reference/cli/runs#--format) `json`, diagnose the failure kind, and recover cleanly.
+
+## What this assumes
+
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Run Store](/docs/learn/run-store)
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+
+## 1. Locate the failed Run
+
+List failed **Runs** for the current repository with [`hopper runs`](/docs/reference/cli/runs) and [`--status`](/docs/reference/cli/runs#--status):
+
+```bash cli
+hopper runs --status failed --limit 10
+```
+
+For scripts or pasting into an agent prompt, pass [`--format`](/docs/reference/cli/runs#--format) `json` to list failed **Runs** and inspect a specific **Run** with [`hopper runs show`](/docs/reference/cli/runs#runs-show):
+
+```bash cli
+hopper runs --status failed --limit 5 --format json
+hopper runs show <run-id> --format json
+```
+
+## 2. Inspect the failure in OpenTUI
+
+Launch the interactive viewer in a local terminal:
+
+```bash cli
+hopper runs
+```
+
+Use these keys to inspect the failure details (see full [Keybindings](/docs/reference/cli/runs#keybindings)):
+
+1. Move with `j` / `k` or `↑` / `↓` and check the bottom preview drawer for the failing [Step](/docs/learn/why-hopper#step) and failure kind.
+2. Press `Enter` to open the detail accordion. Failing **Steps** and unanswered [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) auto-expand.
+3. Press `Tab` / `Shift+Tab` to jump between collapsible nodes, `Enter` / `Space` to toggle a node, and `e` / `c` to expand or collapse all nodes.
+
+## 3. Resolve each failure kind
+
+### `unattended-agent-question`
+
+When a **Run** fails with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds), the agent raised an **Agent Question** during an unattended [Flow](/docs/learn/flows-and-filtering#flow) or non-TTY **Run**, so Hopper stopped the **Run** cleanly without guessing.
+
+1. Read the recorded question under the auto-expanded `Agent Questions` node in [`hopper runs`](/docs/reference/cli/runs) or in the `steps[].detail.agentQuestions` array from [`hopper runs show`](/docs/reference/cli/runs#runs-show) with [`--format`](/docs/reference/cli/runs#--format) `json`.
+2. Re-run the issue interactively in a local TTY with [`hopper issue`](/docs/reference/cli/issue) to answer the question inline:
+
+```bash cli
+hopper issue 42
+```
+
+3. If the same ambiguity recurs across issues, tighten the issue template or `.hopper/prompts/implement.md`.
+
+### `retry-exhausted`
+
+When a **Run** fails with [`retry-exhausted`](/docs/reference/cli/overview#failure-kinds), a command **Step** failed and used all [`maxRetries`](/docs/reference/config/outcome-handlers#handler-retry) configured in its [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler).
+
+1. Expand every attempt (`Attempt 1/3`, `Attempt 2/3`, `Attempt 3/3`) and its `onFail [prompt]` node in [`hopper runs`](/docs/reference/cli/runs), or inspect `steps[].detail.attempts` in [`hopper runs show`](/docs/reference/cli/runs#runs-show) with [`--format`](/docs/reference/cli/runs#--format) `json`.
+2. Check whether the failure output was truncated ([`maxOutputChars`](/docs/reference/config/outcome-handlers#handler-prompt)), the command timed out ([`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds)), or the fix prompt lacked context.
+3. Run the failing command locally to reproduce, adjust [`maxOutputChars`](/docs/reference/config/outcome-handlers#handler-prompt), [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds), or [`maxRetries`](/docs/reference/config/outcome-handlers#handler-retry) in `hopper.json`, and re-run [`hopper issue`](/docs/reference/cli/issue).
+
+### `permission-denied`
+
+When a **Run** fails with [`permission-denied`](/docs/reference/cli/overview#failure-kinds), `agy` requested an interactive tool permission that is disallowed by the **Step**'s configured [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), so Hopper auto-rejected the request and failed the turn.
+
+1. Inspect the failing **Step**'s [`permissions`](/docs/reference/config/pipelines-and-steps#permissions) value and failure message via [`hopper runs show`](/docs/reference/cli/runs#runs-show) with [`--format`](/docs/reference/cli/runs#--format) `json`.
+2. Match the **Permission Mode** to what the **Step** actually needs:
+   - `"plan"` denies shell commands (including `git` and `gh`). Use `"auto"` if the **Step** runs shell commands inside the OS sandbox.
+   - `"accept-edits"` allows workspace file edits only. Use `"auto"` if the **Step** runs local tools.
+   - `"auto"` runs inside `agy`'s OS sandbox. Use `"dangerously-skip"` only for **Steps** that require outbound network access blocked by the sandbox (such as `git push` and `gh pr create` in `ship`).
+
+### Run Store degraded mode
+
+When Hopper cannot open or write `runs.db` under [`XDG_STATE_HOME`](/docs/reference/environment-and-paths#xdg-state-home) (default `~/.local/state/hopper/runs.db`), it logs a degradation warning to `stderr`, prints `Run: unavailable (Run Store degraded)` or `Note: Run Store persistence was degraded` in the progress output, and finishes the **Run** or **Flow** without aborting execution.
+
+1. Check directory ownership, permissions (`0700` directory, `0600` database file), and free disk space under `~/.local/state/hopper` (or [`XDG_STATE_HOME`](/docs/reference/environment-and-paths#xdg-state-home)):
+
+```bash not-checked
+ls -ld "${XDG_STATE_HOME:-$HOME/.local/state}/hopper" "${XDG_STATE_HOME:-$HOME/.local/state}/hopper/runs.db"
+df -h "${XDG_STATE_HOME:-$HOME/.local/state}"
+```
+
+2. Verify no stale process holds an exclusive SQLite lock on `runs.db`.
+3. To test against a clean **Run Store** without touching your existing database, override [`XDG_STATE_HOME`](/docs/reference/environment-and-paths#xdg-state-home) temporarily:
+
+```bash cli
+XDG_STATE_HOME=/tmp/hopper-state hopper runs
+```

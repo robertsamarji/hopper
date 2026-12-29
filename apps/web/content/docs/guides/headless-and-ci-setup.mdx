@@ -1,0 +1,89 @@
+---
+title: Set up Hopper on SSH, headless machines, and CI
+description: Configure Hopper on remote SSH hosts with --github-token-stdin and --no-browser, or run non-interactive CI pipelines with HOPPER_GH_TOKEN and --yes.
+---
+
+Run Hopper without a local browser or interactive TTY on remote SSH hosts or inside CI jobs.
+
+## What this assumes
+
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+- [Flows and filtering](/docs/learn/flows-and-filtering)
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+
+## Track 1: SSH and headless machines
+
+Use this track when setting up a persistent remote workstation, container, or VM where Hopper stores credentials in the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store).
+
+### 1. Install Hopper and verify prerequisites
+
+Run the [Installation](/docs/learn/environment-and-starter-config#installation) script and confirm `hopper`, `gh`, and `agy` are on `PATH`:
+
+```bash cli
+curl -fsSL https://raw.githubusercontent.com/robertsamarji/hopper/main/install.sh | sh
+hopper --version
+```
+
+### 2. Store a GitHub token over stdin
+
+Pipe a GitHub PAT (see [PAT permissions](/docs/reference/environment-and-paths#pat-permissions)) into [`hopper setup`](/docs/reference/cli/setup) with [`--github-token-stdin`](/docs/reference/cli/setup#--github-token-stdin). Hopper validates the token live against GitHub and writes it to the **Credentials Store** (`0600`):
+
+```bash cli
+printf '%s' "$GITHUB_PAT" | hopper setup --github-token-stdin
+```
+
+### 3. Sign in to Antigravity without a local browser
+
+Run [Setup](/docs/learn/environment-and-starter-config#setup) with [`--no-browser`](/docs/reference/cli/setup#--no-browser) to forward `--no-browser` to `agy login`:
+
+```bash cli
+hopper setup --no-browser
+```
+
+### 4. Verify readiness
+
+Confirm all four readiness checks (`gh`, `agy`, GitHub auth, and Antigravity auth) pass with [`--status`](/docs/reference/cli/setup#--status):
+
+```bash cli
+hopper setup --status
+```
+
+## Track 2: Non-interactive CI execution
+
+Use this track for ephemeral CI runners where secrets come from CI environment variables and no TTY is attached.
+
+### 1. Provide `HOPPER_GH_TOKEN` and verify auth
+
+Export [`HOPPER_GH_TOKEN`](/docs/reference/environment-and-paths#hopper-gh-token) in your CI job environment. It takes highest precedence in [GitHub auth precedence](/docs/reference/environment-and-paths#github-auth-precedence) and is injected as [`GH_TOKEN`](/docs/reference/environment-and-paths#gh-token) into child command [Steps](/docs/learn/why-hopper#step) and `agy` turns.
+
+Verify readiness before starting a [Run](/docs/learn/why-hopper#run) or [Flow](/docs/learn/flows-and-filtering#flow) (exits `0` when ready, `1` otherwise):
+
+```bash cli
+HOPPER_GH_TOKEN="$HOPPER_GH_TOKEN" hopper setup --status
+```
+
+When [`CI`](/docs/reference/environment-and-paths#ci) is set (or [`HOPPER_NO_UPDATE_CHECK`](/docs/reference/environment-and-paths#hopper-no-update-check) is `1`), Hopper skips the background update check automatically.
+
+### 2. Run a single issue or bounded Flow with `--yes`
+
+Pass [`--yes`](/docs/reference/cli/issue#--yes) on [`hopper issue`](/docs/reference/cli/issue) to proceed without prompting if an issue is closed or excluded by your [Flow Filter](/docs/learn/flows-and-filtering#flow-filter):
+
+```bash cli
+HOPPER_GH_TOKEN="$HOPPER_GH_TOKEN" hopper issue 42 --yes
+```
+
+Pass [`--yes`](/docs/reference/cli/flow#--yes) on [`hopper flow`](/docs/reference/cli/flow) (required in non-TTY mode) along with [`--limit`](/docs/reference/cli/flow#--limit):
+
+```bash cli
+HOPPER_GH_TOKEN="$HOPPER_GH_TOKEN" hopper flow --limit 1 --continue-on-error --yes
+```
+
+If an agent raises a mid-step [Agent Question](/docs/learn/steps-and-control-flow#agent-question) in CI, Hopper fails that **Run** cleanly with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds) instead of hanging.
+
+### 3. Emit structured Run output in CI logs
+
+Because CI has no interactive TTY, use [`hopper runs`](/docs/reference/cli/runs) with [`--format`](/docs/reference/cli/runs#--format) `json` to archive or inspect recorded **Runs** in your job logs:
+
+```bash cli
+hopper runs --status failed --limit 5 --format json
+```
