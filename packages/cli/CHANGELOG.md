@@ -1,5 +1,16 @@
 # @hopper/cli
 
+## 0.2.0
+
+### Minor Changes
+
+- Add git worktree Workspace mode (`workspace.mode: "worktree"`) with the required `workspace` config envelope, automatic worktree provisioning and isolated Run execution, hygiene gate and cleanup policies, and worktree-first Starter Config and prompts.
+
+### Patch Changes
+
+- Updated dependencies
+  - @hopper/core@0.2.0
+
 ## 0.1.2
 
 ### Patch Changes
