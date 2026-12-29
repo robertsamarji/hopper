@@ -250,6 +250,10 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
                 },
                 warnings: [],
               },
+              workspaceSetup: {
+                setup: { mode: "none" as const },
+                detectedFile: null,
+              },
             });
           },
         }
@@ -268,6 +272,7 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
 
   it("scaffolds Starter Config in non-TTY mode when --yes is passed", async () => {
     const repoDir = await createTempGitRepo();
+    await writeFile(path.join(repoDir, "bun.lock"), "", "utf-8");
     await writeFile(
       path.join(repoDir, "package.json"),
       JSON.stringify({
@@ -295,12 +300,30 @@ describe("executeInit positional arguments and non-TTY contracts", () => {
 
     expect(result.exitCode).toBe(0);
     expect(output.stdoutText()).toContain("Starter Config created");
+    expect(output.stdoutText()).toContain(
+      "    mode: worktree (baseBranch: auto, cleanup: on-success, requireCleanExit: true)"
+    );
+    expect(output.stdoutText()).toContain(
+      "    setup: bun install --frozen-lockfile (from bun.lock)"
+    );
 
     const writtenConfig = HopperConfigSchema.parse(
       JSON.parse(await readFile(path.join(repoDir, "hopper.json"), "utf-8"))
     );
 
     expect(writtenConfig.defaultPipeline).toBe("implement-and-ship-isolated");
+    expect(writtenConfig.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: {
+        mode: "command",
+        command: "bun install --frozen-lockfile",
+        timeoutSeconds: 300,
+      },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
 
     const firstStep =
       writtenConfig.pipelines["implement-and-ship-isolated"]?.steps[0];

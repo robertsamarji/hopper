@@ -198,6 +198,11 @@ describe("scaffoldStarterConfig", () => {
     expect(summary).toContain("    Summarizer (isolated): gemini-3-pro");
     expect(summary).toContain("bun run fix && bun run check");
     expect(summary).toContain("detected");
+    expect(summary).toContain("  Workspace:\n");
+    expect(summary).toContain(
+      "    mode: worktree (baseBranch: auto, cleanup: on-success, requireCleanExit: true)"
+    );
+    expect(summary).toContain("    setup: bun install (from package.json)");
     expect(summary).toContain("ready-for-agent");
     expect(summary).not.toContain("VS Code");
     expect(output.stderrLines).toEqual([]);
@@ -209,6 +214,18 @@ describe("scaffoldStarterConfig", () => {
 
     const writtenConfig = HopperConfigSchema.parse(JSON.parse(rawConfig));
     expect(writtenConfig.defaultPipeline).toBe("implement-and-ship-isolated");
+    expect(writtenConfig.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: {
+        mode: "command",
+        command: "bun install",
+        timeoutSeconds: 300,
+      },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
   });
 
   it("prompts for default Pipeline before Primary and Summarizer when 2+ models are returned, defaulting Summarizer to chosen Primary", async () => {
@@ -1011,6 +1028,14 @@ describe("scaffoldStarterConfig", () => {
         },
         warnings: [],
       },
+      workspaceSetup: {
+        setup: {
+          mode: "command" as const,
+          command: "bun install --frozen-lockfile",
+          timeoutSeconds: 300,
+        },
+        detectedFile: "bun.lock",
+      },
     };
 
     const isolatedSummary = formatStarterConfigSummary({
@@ -1021,6 +1046,10 @@ describe("scaffoldStarterConfig", () => {
     const sharedSummary = formatStarterConfigSummary({
       ...baseInput,
       defaultPipeline: "implement-and-ship-shared",
+      workspaceSetup: {
+        setup: { mode: "none" },
+        detectedFile: null,
+      },
     });
 
     expect(isolatedSummary).toContain(
@@ -1035,6 +1064,14 @@ describe("scaffoldStarterConfig", () => {
       ].join("\n")
     );
 
+    expect(isolatedSummary).toContain(
+      [
+        "  Workspace:",
+        "    mode: worktree (baseBranch: auto, cleanup: on-success, requireCleanExit: true)",
+        "    setup: bun install --frozen-lockfile (from bun.lock)",
+      ].join("\n")
+    );
+
     expect(sharedSummary).toContain(
       [
         "    create    hopper.json",
@@ -1046,5 +1083,73 @@ describe("scaffoldStarterConfig", () => {
         "    Summarizer (isolated): gemini-3-flash",
       ].join("\n")
     );
+
+    expect(sharedSummary).toContain(
+      [
+        "  Workspace:",
+        "    mode: worktree (baseBranch: auto, cleanup: on-success, requireCleanExit: true)",
+        "    setup: none",
+      ].join("\n")
+    );
+  });
+
+  it("scaffolds worktree workspace with lockfile-detected setup command into hopper.json", async () => {
+    const projectRoot = await createTempProjectDir();
+    await writeFile(path.join(projectRoot, "pnpm-lock.yaml"), "", "utf-8");
+    await writeFile(
+      path.join(projectRoot, "package.json"),
+      JSON.stringify({
+        scripts: { check: "pnpm lint", typecheck: "tsc", test: "vitest" },
+      }),
+      "utf-8"
+    );
+
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
+    const output = createOutputCapture();
+
+    const result = await scaffoldStarterConfig({
+      cwd: projectRoot,
+      resolveConfigLocation: resolveFixedLocation(projectRoot),
+      interactive: false,
+      agyReadiness: agy.readiness,
+      stdout: output.stdout,
+      stderr: output.stderr,
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.workspaceSetup).toEqual({
+      setup: {
+        mode: "command",
+        command: "pnpm install --frozen-lockfile",
+        timeoutSeconds: 300,
+      },
+      detectedFile: "pnpm-lock.yaml",
+    });
+
+    expect(output.stdoutText()).toContain(
+      "    setup: pnpm install --frozen-lockfile (from pnpm-lock.yaml)"
+    );
+
+    const writtenConfig = HopperConfigSchema.parse(
+      JSON.parse(await readFile(path.join(projectRoot, "hopper.json"), "utf-8"))
+    );
+
+    expect(writtenConfig.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: {
+        mode: "command",
+        command: "pnpm install --frozen-lockfile",
+        timeoutSeconds: 300,
+      },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
   });
 });

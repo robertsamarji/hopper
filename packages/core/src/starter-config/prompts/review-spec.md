@@ -9,13 +9,15 @@ Perform a read-only specification compliance review of the changes for issue `#{
 
 ## 1. Resolve Base Branch and Capture Diff
 
-1. Resolve the repository's default branch `<base>`:
-   - Try `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix.
+1. Resolve the base branch `<base>` and diff ref `<base-ref>`:
+   - If `HOPPER_BASE_BRANCH` is set and non-empty, use it as `<base>`.
+   - Otherwise, try `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix.
    - If that fails, try `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`.
-   - If both fail, fall back to `main`.
-2. Capture all changes relative to `<base>`:
+   - If all fail, fall back to `main`.
+   - Resolve `<base-ref>`: if `git rev-parse --verify --quiet "refs/remotes/origin/<base>"` succeeds, use `origin/<base>`; otherwise fall back to `<base>` (preferring `origin/<base>` avoids false diffs against a stale local `<base>` branch).
+2. Capture all changes relative to `<base-ref>`:
    - Run `git status --porcelain`.
-   - If the working tree has staged or unstaged tracked changes, run `git diff <base>`; otherwise run `git diff <base>...HEAD`.
+   - If the working tree has staged or unstaged tracked changes, run `git diff <base-ref>`; otherwise run `git diff <base-ref>...HEAD`.
    - List untracked files with `git ls-files --others --exclude-standard` and inspect their full contents.
    - If both the diff and untracked file list are empty, output `NO CHANGES` and stop immediately.
 

@@ -7,14 +7,16 @@ Perform a read-only specification compliance review of the changes for issue `#{
 - **Read-only**: Do not modify any files, and do not run git write, commit, PR, or GitHub issue-editing commands.
 - Do not invoke slash commands.
 
-## 1. Capture Diff Against `main`
+## 1. Resolve Base Branch and Capture Diff
 
-Capture all changes relative to `main`:
-
-- Run `git status --porcelain`.
-- If the working tree has staged or unstaged tracked changes, run `git diff main`; otherwise run `git diff main...HEAD`.
-- List untracked files with `git ls-files --others --exclude-standard` and inspect their full contents.
-- If both the diff and untracked file list are empty, output `NO CHANGES` and stop immediately.
+1. Resolve the base branch `<base>` and diff ref `<base-ref>`:
+   - If `HOPPER_BASE_BRANCH` is set and non-empty, use it as `<base>`; otherwise fall back to `main`.
+   - Resolve `<base-ref>`: if `git rev-parse --verify --quiet "refs/remotes/origin/<base>"` succeeds, use `origin/<base>`; otherwise fall back to `<base>` (preferring `origin/<base>` avoids false diffs against a stale local `<base>` branch).
+2. Capture all changes relative to `<base-ref>`:
+   - Run `git status --porcelain`.
+   - If the working tree has staged or unstaged tracked changes, run `git diff <base-ref>`; otherwise run `git diff <base-ref>...HEAD`.
+   - List untracked files with `git ls-files --others --exclude-standard` and inspect their full contents.
+   - If both the diff and untracked file list are empty, output `NO CHANGES` and stop immediately.
 
 ## 2. Resolve Issue and Parent Spec
 

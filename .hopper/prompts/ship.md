@@ -6,27 +6,30 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
 
 - Do not invoke slash commands.
 - Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
-- Never use `--no-verify`, never force-push (`--force` or `--force-with-lease`), never reset `main`, and never use `gh pr merge --admin`.
+- Never use `--no-verify`, never force-push (`--force` or `--force-with-lease`), never reset `<base>`, and never use `gh pr merge --admin`.
 
-## 1. Resolve Parent Spec
+## 1. Resolve Base Branch and Parent Spec
 
-1. Resolve the issue and parent spec `#<spec>` when applicable:
+1. Resolve the base branch `<base>` and diff ref `<base-ref>`:
+   - If `HOPPER_BASE_BRANCH` is set and non-empty, use it as `<base>`; otherwise fall back to `main`.
+   - Resolve `<base-ref>`: if `git rev-parse --verify --quiet "refs/remotes/origin/<base>"` succeeds, use `origin/<base>`; otherwise fall back to `<base>`.
+2. Resolve the issue and parent spec `#<spec>` when applicable:
    - Use `<hopper-issue>` and `<hopper-parent-issue>` from the current turn's input when present; otherwise use them from earlier in the current conversation (or re-fetch `#{{issue.number}}` via `gh issue view {{issue.number}} --json number,title,state,parent,body,labels,comments` if Turn 1 was auto-compacted).
    - If `<hopper-parent-issue>` is present (or the fetched issue has a native `parent.number`), use that issue number as `<spec>`.
    - Otherwise, inspect the issue body for the first `Part of #<digits>` line and fetch that issue via `gh issue view <n>`.
-2. Evaluate the native sub-issue parent-closing guard (`closeSpec`):
+3. Evaluate the native sub-issue parent-closing guard (`closeSpec`):
    - Default `closeSpec = false`.
    - Only when a parent spec `#<spec>` exists, query `gh api --paginate repos/{owner}/{repo}/issues/<spec>/sub_issues`.
    - Set `closeSpec = true` **only** if `#{{issue.number}}` appears in `<spec>`'s sub-issues **and** zero other sub-issues have `state == "open"`.
 
 ## 2. Branch and Working-Tree Hygiene
 
-1. Inspect `git branch --show-current`, `git status --porcelain`, and commits ahead of `main` (`git rev-list --count main..HEAD`).
-2. If there are no uncommitted changes and zero commits ahead of `main`, abort cleanly and report that there are no changes to ship.
+1. Inspect `git branch --show-current` (empty string indicates detached `HEAD`), `git status --porcelain`, and commits ahead of `<base-ref>` (`git rev-list --count <base-ref>..HEAD`).
+2. If there are no uncommitted changes and zero commits ahead of `<base-ref>`, abort cleanly and report that there are no changes to ship.
 3. Choose the Conventional Commit `<type>` (`feat`, `fix`, `refactor`, `chore`, `docs`, `test`) and target branch `<type>/ticket-{{issue.number}}`:
-   - If currently on `main`, create and check out `<type>/ticket-{{issue.number}}`.
+   - If currently on `<base>` or on detached `HEAD` (`git branch --show-current` is empty), create and check out `<type>/ticket-{{issue.number}}`.
    - If already on an issue branch ending in `/ticket-{{issue.number}}`, stay on that branch.
-   - If on any other unrelated non-`main` branch, abort cleanly without modifying git state.
+   - If on any other unrelated non-`<base>` branch, abort cleanly without modifying git state.
 
 ## 3. Secret Refusal and Commit
 
@@ -38,7 +41,7 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
 ## 4. Push and Open or Update Pull Request
 
 1. Push the branch with `git push -u origin <branch>`.
-2. Check for an existing PR on the branch (`gh pr view --json number,url,state`). Write the PR body to a temporary file in the workspace (e.g., `.pr-body.md`), create a ready-for-review PR against `main` (`gh pr create --base main --title ... --body-file <path>`) or update the existing PR (`gh pr edit --title ... --body-file <path>`), and remove the temporary file afterwards. Never pass `--attach`.
+2. Check for an existing PR on the branch (`gh pr view --json number,url,state`). Write the PR body to a temporary file in the workspace (e.g., `.pr-body.md`), create a ready-for-review PR against `<base>` (`gh pr create --base <base> --title ... --body-file <path>`) or update the existing PR (`gh pr edit --title ... --body-file <path>`), and remove the temporary file afterwards. Never pass `--attach`.
 3. PR formatting:
    - Title: Conventional Commit format, strictly under 72 characters.
    - Body must include:
@@ -54,13 +57,20 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
 2. If the body contains `- [ ]` checklist items, read `## Acceptance Criteria Verdicts` from `<step-context name="verify">` inside `<hopper-run-context>` when present, otherwise from the earlier `verify` turn in the current conversation, and toggle `- [ ]` to `- [x]` **strictly** for criteria unambiguously marked `VERIFIED`, then save with `gh issue edit {{issue.number}} --body-file -`.
 3. Skip editing the issue body if no checklist exists or if verdicts cannot be matched unambiguously.
 
-## 6. Merge or Leave Open and Return to `main`
+## 6. Merge or Leave Open and Workspace-Aware Teardown
 
 1. Check `## Acceptance Criteria Verdicts` from `<step-context name="verify">` inside `<hopper-run-context>` when present, otherwise from the earlier `verify` turn in the current conversation.
 2. **If zero criteria are `BLOCKED`**:
-   - Merge the PR using `--squash --delete-branch` (if the repository disallows squash merges, fall back to `--merge --delete-branch`, then `--rebase --delete-branch`).
-   - Prefer `gh pr merge --auto <strategy> --delete-branch`; if `--auto` is unavailable or fails, wait for checks with `gh pr checks --watch` and then run `gh pr merge <strategy> --delete-branch`. Never use `--admin`.
-   - Once merged, return to `main`: `git checkout main && git pull --ff-only`.
+   - Choose the merge strategy: `--squash` (if the repository disallows squash merges, fall back to `--merge`, then `--rebase`). Never use `--admin`.
+   - **When `HOPPER_WORKSPACE_MODE=worktree`**:
+     - Do **not** pass `--delete-branch` to `gh pr merge` (it attempts a local `git checkout <base>` that fails inside a linked worktree when `<base>` is checked out in the main repository).
+     - Prefer `gh pr merge --auto <strategy>`; if `--auto` is unavailable or fails, wait for checks with `gh pr checks --watch` and then run `gh pr merge <strategy>`.
+     - Once merged, delete the remote branch if it still exists (e.g., `git push origin --delete <branch>`, ignoring if GitHub already auto-deleted it on merge).
+     - Skip `git checkout <base> && git pull --ff-only` — Hopper core verifies workspace hygiene, removes the worktree, and cleans up the local ticket branch automatically.
+   - **When `HOPPER_WORKSPACE_MODE=in-place` (or unset)**:
+     - Prefer `gh pr merge --auto <strategy> --delete-branch`; if `--auto` is unavailable or fails, wait for checks with `gh pr checks --watch` and then run `gh pr merge <strategy> --delete-branch`.
+     - Once merged, fetch and return to `<base>`: `git fetch origin <base> && git checkout <base> && git pull --ff-only`.
 3. **If any criterion is `BLOCKED`, or if CI/merge fails**:
    - Leave the PR open (never use `--admin`) and report the exact blocker or failure.
-   - If `git status --porcelain` is empty, return to `main`: `git checkout main && git pull --ff-only`.
+   - If `HOPPER_WORKSPACE_MODE=worktree`, stay on the pushed ticket branch and skip `git checkout <base> && git pull --ff-only`.
+   - If `HOPPER_WORKSPACE_MODE=in-place` (or unset) and `git status --porcelain` is empty, fetch and return to `<base>`: `git fetch origin <base> && git checkout <base> && git pull --ff-only`.

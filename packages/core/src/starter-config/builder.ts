@@ -12,6 +12,7 @@ import type {
   PromptPermissions,
   SharedPromptStep,
   SharedStep,
+  WorkspaceSetup,
 } from "../hopper-config-schema.ts";
 import addressReviewPrompt from "./prompts/address-review.md" with { type: "text" };
 import codeReviewSharedPrompt from "./prompts/code-review-shared.md" with { type: "text" };
@@ -57,6 +58,16 @@ export const resolveStarterDefaultPipeline = (
   return null;
 };
 
+export const STARTER_CONFIG_WORKSPACE_DEFAULTS = {
+  mode: "worktree",
+  baseBranch: {
+    mode: "auto",
+  },
+  copyFiles: [],
+  cleanup: "on-success",
+  requireCleanExit: true,
+} as const;
+
 export const STARTER_CONFIG_FLOW_FILTER: FlowFilter = {
   includeLabels: {
     mode: "match-any",
@@ -91,6 +102,7 @@ export interface BuildStarterConfigInput {
   summarizerModel: string;
   scripts: BuildStarterConfigScriptsInput;
   defaultPipeline?: StarterConfigPipelineName;
+  workspaceSetup?: WorkspaceSetup;
 }
 
 export interface BuiltStarterConfig {
@@ -262,6 +274,7 @@ export const buildStarterConfig = (
     summarizerModel,
     scripts,
     defaultPipeline = STARTER_CONFIG_DEFAULT_PIPELINE,
+    workspaceSetup = { mode: "none" },
   } = input;
 
   const finalChecksCommand = composeStarterFinalChecksCommand(scripts);
@@ -363,7 +376,12 @@ export const buildStarterConfig = (
     version: HOPPER_CONFIG_VERSION,
     defaultPipeline,
     workspace: {
-      mode: "in-place",
+      mode: STARTER_CONFIG_WORKSPACE_DEFAULTS.mode,
+      baseBranch: { mode: STARTER_CONFIG_WORKSPACE_DEFAULTS.baseBranch.mode },
+      copyFiles: [...STARTER_CONFIG_WORKSPACE_DEFAULTS.copyFiles],
+      setup: structuredClone(workspaceSetup),
+      cleanup: STARTER_CONFIG_WORKSPACE_DEFAULTS.cleanup,
+      requireCleanExit: STARTER_CONFIG_WORKSPACE_DEFAULTS.requireCleanExit,
     },
     flow: structuredClone(STARTER_CONFIG_FLOW_FILTER),
     pipelines: {
