@@ -50,10 +50,13 @@ import type {
   RunPromptFailure,
   RunPromptStepDetail,
   RunPromptSummarization,
+  RunResumedFromInput,
   RunStepStatus,
   RunStore,
   RunTrigger,
   RunTriggerInput,
+  RunWorkspaceCreateInput,
+  RunWorkspaceMetadataInput,
   UpsertRunStepInput,
 } from "./run-store.ts";
 
@@ -200,6 +203,9 @@ export interface CompleteRunLifecycleResult {
 
 export interface RunLifecycle extends RunLifecycleObserver {
   readonly runId: string | null;
+  readonly recordWorkspaceMetadata: (
+    metadata: RunWorkspaceMetadataInput
+  ) => void;
   readonly complete: (result: RunPipelineResult) => CompleteRunLifecycleResult;
   readonly failUnexpected: (error: Error) => void;
   readonly [Symbol.dispose]: () => void;
@@ -209,6 +215,8 @@ export interface BeginRunLifecycleInput {
   issueContext: GitHubIssueContext;
   progressMode?: RunProgressMode;
   signal?: AbortSignal;
+  resumedFrom?: RunResumedFromInput;
+  workspace?: RunWorkspaceCreateInput;
 }
 
 interface CreateRunLifecycleSessionBaseOptions {
@@ -769,6 +777,8 @@ export const createRunLifecycleSession = (
           ...triggerInput,
           issue: createRunIssueSnapshot(input.issueContext),
           startedAt: runStartedDate.toISOString(),
+          resumedFrom: input.resumedFrom,
+          workspace: input.workspace,
         });
 
         runId = header.id;
@@ -1763,10 +1773,20 @@ export const createRunLifecycleSession = (
       }
     };
 
+    const recordWorkspaceMetadata = (
+      metadata: RunWorkspaceMetadataInput
+    ): void => {
+      assertNotCompleted("recordWorkspaceMetadata");
+      runStoreWrite(runId, (store, activeRunId) => {
+        store.setWorkspaceMetadata(activeRunId, metadata);
+      });
+    };
+
     return {
       get runId(): string | null {
         return runId;
       },
+      recordWorkspaceMetadata,
       startPromptStep,
       finishPromptStep,
       startCommandStep,

@@ -4,6 +4,12 @@ import {
 } from "./flow-filter.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
+import { runPromptFilesystemPreflight } from "./hopper-config-preflight.ts";
+import {
+  formatHopperConfigValidationReport,
+  loadHopperConfig,
+} from "./hopper-config.ts";
+import type { HopperConfigLocation } from "./hopper-config.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
@@ -23,39 +29,314 @@ import {
   withTtySpinner,
 } from "./run-orchestration.ts";
 import type {
+  ExecuteIssueResumeInput,
   ProjectPreflightSuccess,
   ResolvedWorkspaceExecution,
   RunSignalScope,
   WorkspaceFlagInput,
 } from "./run-orchestration.ts";
+import { resolveIssueResumePlan } from "./run-resume.ts";
+import { RunStoreError } from "./run-store.ts";
+import type { RunStore, RunWithSteps } from "./run-store.ts";
 import { EXIT_FAILURE, EXIT_OK } from "./runtime.ts";
 
 export interface IssueFlagInput extends WorkspaceFlagInput {
   pipeline?: string;
   yes?: boolean;
+  resume?: boolean;
+  run?: string;
 }
 
 export interface IssueCommandResult {
   exitCode: number;
 }
 
+interface OpenedRunStore {
+  store: RunStore;
+  owned: boolean;
+}
+
+type ResumeRunSelector =
+  | { by: "run-id"; runId: string; expectedIssueNumber?: number }
+  | { by: "issue"; issueNumber: number };
+
 interface LocalPreflightSuccess extends ProjectPreflightSuccess {
   target: ParsedIssueTarget;
   workspace: ResolvedWorkspaceExecution;
+  resume?: ExecuteIssueResumeInput;
+  openedRunStore?: OpenedRunStore;
 }
 
 type LocalPreflightResult = LocalPreflightSuccess | { ok: false };
+
+const formatUnavailableRunStoreError = (error: RunStoreError): string =>
+  `Cannot resume Run because the Run Store is unavailable (${error.reason}): ${error.message}`;
+
+const openRequiredRunStore = (
+  host: RunHost
+): ({ ok: true } & OpenedRunStore) | { ok: false; error: string } => {
+  if (host.store.kind === "borrowed") {
+    return { ok: true, store: host.store.store, owned: false };
+  }
+
+  try {
+    const store = host.store.open({
+      env: host.env,
+      homeDir: host.homeDir,
+      now: host.clock.now,
+    });
+
+    return { ok: true, store, owned: true };
+  } catch (error) {
+    if (error instanceof RunStoreError) {
+      return {
+        ok: false,
+        error: formatUnavailableRunStoreError(error),
+      };
+    }
+
+    throw error;
+  }
+};
+
+const resolveTargetRunForResume = (params: {
+  store: RunStore;
+  originRepoFullName: string;
+  selector: ResumeRunSelector;
+}): { ok: true; targetRun: RunWithSteps } | { ok: false; error: string } => {
+  const { store, originRepoFullName, selector } = params;
+  const originRepoKey = originRepoFullName.toLowerCase();
+
+  if (selector.by === "run-id") {
+    const loaded = store.getRun(selector.runId);
+
+    if (loaded === null) {
+      return {
+        ok: false,
+        error: `Run ${JSON.stringify(selector.runId)} was not found in the Run Store.`,
+      };
+    }
+
+    if (loaded.repoKey !== originRepoKey) {
+      return {
+        ok: false,
+        error: `Run ${loaded.id} belongs to ${loaded.repo}, which does not match this repository's GitHub origin (${originRepoFullName}).`,
+      };
+    }
+
+    if (
+      selector.expectedIssueNumber !== undefined &&
+      selector.expectedIssueNumber !== loaded.issue.number
+    ) {
+      return {
+        ok: false,
+        error: `Run ${loaded.id} is for issue #${loaded.issue.number}, which does not match target issue #${selector.expectedIssueNumber}.`,
+      };
+    }
+
+    return { ok: true, targetRun: loaded };
+  }
+
+  const latestHeader = store.findLatestRunForIssue({
+    repo: originRepoFullName,
+    issueNumber: selector.issueNumber,
+    statuses: ["failed", "interrupted"],
+  });
+
+  if (latestHeader === null) {
+    return {
+      ok: false,
+      error: `No failed or interrupted Run found for issue #${selector.issueNumber} in ${originRepoFullName}.`,
+    };
+  }
+
+  const loaded = store.getRun(latestHeader.id);
+
+  if (loaded === null) {
+    return {
+      ok: false,
+      error: `Run ${JSON.stringify(latestHeader.id)} was not found in the Run Store.`,
+    };
+  }
+
+  return { ok: true, targetRun: loaded };
+};
+
+const runResumeLocalAndRepoPreflight = async (
+  selector: ResumeRunSelector,
+  parsedTarget: ParsedIssueTarget | null,
+  flags: IssueFlagInput,
+  host: RunHost
+): Promise<LocalPreflightResult> => {
+  const loadedConfig = await loadHopperConfig({ cwd: host.cwd });
+
+  if (!loadedConfig.ok) {
+    host.tty.stderr(formatHopperConfigValidationReport(loadedConfig));
+
+    return { ok: false };
+  }
+
+  const location: HopperConfigLocation = {
+    projectRoot: loadedConfig.projectRoot,
+    configPath: loadedConfig.configPath,
+  };
+
+  const originRepo = await host.github.detectOriginRepo(
+    loadedConfig.projectRoot
+  );
+
+  if (originRepo === null) {
+    host.tty.stderr(
+      `Could not detect a GitHub \`origin\` repository at ${loadedConfig.projectRoot}. Run \`hopper issue\` inside a git repository with a GitHub \`origin\` remote.`
+    );
+
+    return { ok: false };
+  }
+
+  if (parsedTarget !== null) {
+    const repoCheck = verifyIssueTargetRepo(parsedTarget, originRepo);
+
+    if (!repoCheck.ok) {
+      host.tty.stderr(repoCheck.error);
+
+      return { ok: false };
+    }
+  }
+
+  const opened = openRequiredRunStore(host);
+
+  if (!opened.ok) {
+    host.tty.stderr(opened.error);
+
+    return { ok: false };
+  }
+
+  const closeIfOwned = (): void => {
+    if (opened.owned) {
+      opened.store.close();
+    }
+  };
+
+  let targetRun: RunWithSteps;
+  let lineage: RunWithSteps[];
+
+  try {
+    const resolvedTarget = resolveTargetRunForResume({
+      store: opened.store,
+      originRepoFullName: `${originRepo.owner}/${originRepo.repo}`,
+      selector,
+    });
+
+    if (!resolvedTarget.ok) {
+      closeIfOwned();
+      host.tty.stderr(resolvedTarget.error);
+
+      return { ok: false };
+    }
+
+    ({ targetRun } = resolvedTarget);
+    lineage = opened.store.getRunLineage(targetRun.id);
+  } catch (error) {
+    closeIfOwned();
+
+    if (error instanceof RunStoreError) {
+      host.tty.stderr(formatUnavailableRunStoreError(error));
+
+      return { ok: false };
+    }
+
+    throw error;
+  }
+
+  const resumePlanResult = resolveIssueResumePlan({
+    lineage,
+    config: loadedConfig.config,
+    originRepo,
+    flags: {
+      pipeline: flags.pipeline,
+      inPlace: flags.inPlace,
+      keepWorktree: flags.keepWorktree,
+    },
+    env: host.env,
+    homeDir: host.homeDir,
+  });
+
+  if (!resumePlanResult.ok) {
+    closeIfOwned();
+    host.tty.stderr(resumePlanResult.error);
+
+    return { ok: false };
+  }
+
+  const filesystem = await runPromptFilesystemPreflight(
+    loadedConfig.config,
+    location
+  );
+
+  if (!filesystem.ok) {
+    closeIfOwned();
+    host.tty.stderr(formatHopperConfigValidationReport(filesystem));
+
+    return { ok: false };
+  }
+
+  const { plan } = resumePlanResult;
+
+  const resolvedWorkspace: ResolvedWorkspaceExecution =
+    plan.workspace.mode === "in-place"
+      ? { mode: "in-place" }
+      : {
+          mode: "worktree",
+          config: plan.workspace.config,
+          keepWorktree: plan.workspace.keepWorktree,
+        };
+
+  const resumeInput: ExecuteIssueResumeInput = {
+    resumedFromRunId: plan.targetRun.id,
+    resumedFromStep: plan.startStepName,
+    lineage: plan.lineage,
+    worktreeAttachment:
+      plan.workspace.mode === "worktree"
+        ? {
+            worktreePath: plan.workspace.worktreePath,
+            baseBranch: plan.workspace.baseBranch,
+            allowFreshProvisionIfMissing:
+              plan.workspace.allowFreshProvisionIfMissing,
+          }
+        : undefined,
+  };
+
+  return {
+    ok: true,
+    config: loadedConfig.config,
+    location,
+    selectedPipelineName: plan.selectedPipelineName,
+    selectedPipeline: plan.selectedPipeline,
+    promptSnapshot: filesystem.promptSnapshot,
+    originRepo,
+    target: parsedTarget ?? {
+      kind: "number",
+      issueNumber: plan.targetRun.issue.number,
+    },
+    workspace: resolvedWorkspace,
+    resume: resumeInput,
+    openedRunStore: { store: opened.store, owned: opened.owned },
+  };
+};
 
 const runLocalAndRepoPreflight = async (
   positional: readonly string[],
   flags: IssueFlagInput,
   host: RunHost
 ): Promise<LocalPreflightResult> => {
-  // 1. Parse <target> and validate workspace flag combinations
-  const parsedArgs = parseIssueCommandArgs(positional);
+  if (flags.run !== undefined && flags.resume !== true) {
+    host.tty.stderr("Option --run requires --resume.");
 
-  if (!parsedArgs.ok) {
-    host.tty.stderr(parsedArgs.error);
+    return { ok: false };
+  }
+
+  if (flags.run !== undefined && flags.run.trim().length === 0) {
+    host.tty.stderr("Option --run requires a non-empty Run ID.");
 
     return { ok: false };
   }
@@ -66,6 +347,51 @@ const runLocalAndRepoPreflight = async (
     host.tty.stderr(workspaceFlagCheck.error);
 
     return { ok: false };
+  }
+
+  const canOmitTarget =
+    flags.resume === true && flags.run !== undefined && positional.length === 0;
+
+  let parsedTarget: ParsedIssueTarget | null = null;
+
+  if (!canOmitTarget) {
+    const parsedArgs = parseIssueCommandArgs(positional);
+
+    if (!parsedArgs.ok) {
+      host.tty.stderr(parsedArgs.error);
+
+      return { ok: false };
+    }
+
+    parsedTarget = parsedArgs.target;
+  }
+
+  if (flags.resume === true) {
+    let selector: ResumeRunSelector;
+
+    if (flags.run !== undefined) {
+      selector = {
+        by: "run-id",
+        runId: flags.run.trim(),
+        expectedIssueNumber: parsedTarget?.issueNumber,
+      };
+    } else if (parsedTarget === null) {
+      host.tty.stderr("Missing required <target> argument.");
+
+      return { ok: false };
+    } else {
+      selector = {
+        by: "issue",
+        issueNumber: parsedTarget.issueNumber,
+      };
+    }
+
+    return await runResumeLocalAndRepoPreflight(
+      selector,
+      parsedTarget,
+      flags,
+      host
+    );
   }
 
   // 2. Local config checks + detectGitHubOriginRepo(projectRoot)
@@ -90,9 +416,15 @@ const runLocalAndRepoPreflight = async (
     return { ok: false };
   }
 
+  if (parsedTarget === null) {
+    host.tty.stderr("Missing required <target> argument.");
+
+    return { ok: false };
+  }
+
   // 3. URL owner/repo verification
   const repoCheck = verifyIssueTargetRepo(
-    parsedArgs.target,
+    parsedTarget,
     projectPreflight.originRepo
   );
 
@@ -104,7 +436,7 @@ const runLocalAndRepoPreflight = async (
 
   return {
     ...projectPreflight,
-    target: parsedArgs.target,
+    target: parsedTarget,
     workspace: resolvedWorkspace.workspace,
   };
 };
@@ -120,8 +452,16 @@ const runRecordedPipeline = async (params: {
   const { preflight, auth, issueContext, host, signals, agentQuestionPolicy } =
     params;
 
+  const sessionHost: RunHost =
+    preflight.openedRunStore === undefined
+      ? host
+      : {
+          ...host,
+          store: { kind: "borrowed", store: preflight.openedRunStore.store },
+        };
+
   using session = await createRunExecutionSession({
-    host,
+    host: sessionHost,
     signals,
     originRepo: preflight.originRepo,
     projectRoot: preflight.location.projectRoot,
@@ -137,6 +477,7 @@ const runRecordedPipeline = async (params: {
   const { pipelineResult } = await session.runIssue({
     issueContext,
     progressMode: { kind: "issue" },
+    resume: preflight.resume,
   });
 
   if (pipelineResult.ok) {
@@ -275,43 +616,49 @@ export const executeIssue = async (
     return { exitCode: EXIT_FAILURE };
   }
 
-  using signals = createRunSignalScope(host.signals);
+  try {
+    using signals = createRunSignalScope(host.signals);
 
-  if (signals.isAborted) {
-    return { exitCode: signals.interruptedExitCode() };
+    if (signals.isAborted) {
+      return { exitCode: signals.interruptedExitCode() };
+    }
+
+    const remote = await runRemotePreflightAndGate({
+      preflight,
+      flags,
+      host,
+      signals,
+    });
+
+    if (!remote.ok) {
+      return { exitCode: remote.exitCode };
+    }
+
+    // 7. Create Run Execution Session -> runPipeline
+    const agentQuestionPolicy: AgentQuestionPolicy = isAttended
+      ? {
+          mode: "attended",
+          promptQuestions: host.tty.promptAgentQuestions,
+          onRawCtrlC: () => {
+            signals.triggerSigint();
+          },
+        }
+      : {
+          mode: "unattended",
+          context: host.tty.isCI ? "ci" : "non-tty",
+        };
+
+    return await runRecordedPipeline({
+      preflight,
+      auth: remote.auth,
+      issueContext: remote.issueContext,
+      host,
+      signals,
+      agentQuestionPolicy,
+    });
+  } finally {
+    if (preflight.openedRunStore?.owned === true) {
+      preflight.openedRunStore.store.close();
+    }
   }
-
-  const remote = await runRemotePreflightAndGate({
-    preflight,
-    flags,
-    host,
-    signals,
-  });
-
-  if (!remote.ok) {
-    return { exitCode: remote.exitCode };
-  }
-
-  // 7. Create Run Execution Session -> runPipeline
-  const agentQuestionPolicy: AgentQuestionPolicy = isAttended
-    ? {
-        mode: "attended",
-        promptQuestions: host.tty.promptAgentQuestions,
-        onRawCtrlC: () => {
-          signals.triggerSigint();
-        },
-      }
-    : {
-        mode: "unattended",
-        context: host.tty.isCI ? "ci" : "non-tty",
-      };
-
-  return await runRecordedPipeline({
-    preflight,
-    auth: remote.auth,
-    issueContext: remote.issueContext,
-    host,
-    signals,
-    agentQuestionPolicy,
-  });
 };

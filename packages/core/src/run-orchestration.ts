@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import type { GitHubOriginRepo } from "./github-validation.ts";
@@ -31,7 +33,12 @@ import type {
   RunProgressMode,
   RunProgressSpinnerFactory,
 } from "./run-progress-view.ts";
-import type { RunTriggerInput } from "./run-store.ts";
+import { reconstructResumeInitialState } from "./run-resume.ts";
+import type {
+  RunTriggerInput,
+  RunWithSteps,
+  RunWorkspaceCreateInput,
+} from "./run-store.ts";
 import {
   EXIT_CANCELLED,
   EXIT_FAILURE,
@@ -40,6 +47,7 @@ import {
 } from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import {
+  attachWorktree,
   generateWorktreeRunSlug,
   HOPPER_WORKSPACE_MODE_ENV,
   provisionWorktree,
@@ -165,9 +173,23 @@ interface CreateRunExecutionSessionBaseOptions {
 export type CreateRunExecutionSessionOptions =
   CreateRunExecutionSessionBaseOptions & RunTriggerInput;
 
+export interface ExecuteIssueResumeWorktreeAttachment {
+  worktreePath: string;
+  baseBranch: string | null;
+  allowFreshProvisionIfMissing: boolean;
+}
+
+export interface ExecuteIssueResumeInput {
+  resumedFromRunId: string;
+  resumedFromStep: string;
+  lineage: readonly RunWithSteps[];
+  worktreeAttachment?: ExecuteIssueResumeWorktreeAttachment;
+}
+
 export interface ExecuteIssueRunInput {
   issueContext: GitHubIssueContext;
   progressMode?: RunProgressMode;
+  resume?: ExecuteIssueResumeInput;
 }
 
 export interface ExecuteIssueRunResult {
@@ -561,6 +583,75 @@ export const runAgyReadinessCheck = async (
   return { ok: true };
 };
 
+const buildWorktreeFailurePipelineResult = (
+  issueContext: GitHubIssueContext,
+  failure:
+    | { kind: "interrupted"; message: string }
+    | { kind: "failed"; message: string; excerpt?: string }
+): RunPipelineResult =>
+  failure.kind === "interrupted"
+    ? {
+        ok: false,
+        kind: "interrupted",
+        stepName: null,
+        message: failure.message,
+        issueContext,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      }
+    : {
+        ok: false,
+        kind: "workspace-failed",
+        message: failure.message,
+        excerpt: failure.excerpt,
+        issueContext,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      };
+
+const finalizeRunWorktree = async (
+  provisionedWorktree: ProvisionedWorktree,
+  workspace: ResolvedWorkspaceExecution,
+  pipelineResult: RunPipelineResult
+): Promise<RunPipelineResult> => {
+  let runOutcome: WorktreeRunOutcome = "failed";
+
+  if (pipelineResult.ok) {
+    runOutcome = "succeeded";
+  } else if (pipelineResult.kind === "interrupted") {
+    runOutcome = "interrupted";
+  }
+
+  const finalized = await provisionedWorktree.finalize(runOutcome);
+
+  if (
+    pipelineResult.ok &&
+    workspace.mode === "worktree" &&
+    workspace.config.requireCleanExit &&
+    !finalized.cleanAndRemoteSafe
+  ) {
+    const sharedConversationId =
+      pipelineResult.conversation === "shared"
+        ? pipelineResult.sharedConversationId
+        : null;
+
+    return {
+      ok: false,
+      kind: "workspace-failed",
+      message: `Worktree hygiene check failed: ${finalized.reason}.`,
+      excerpt: finalized.excerpt,
+      issueContext: pipelineResult.issueContext,
+      sharedConversationId,
+      completedSteps: pipelineResult.steps,
+      runContext: pipelineResult.runContext,
+    };
+  }
+
+  return pipelineResult;
+};
+
 export const createRunExecutionSession = async (
   options: CreateRunExecutionSessionOptions
 ): Promise<RunExecutionSession> => {
@@ -604,16 +695,171 @@ export const createRunExecutionSession = async (
     ...storeOptions,
   });
 
+  const fetchDefaultBranch = async (): Promise<string | null> =>
+    await host.github.fetchDefaultBranch({
+      repo: options.originRepo,
+      auth: options.auth,
+      env: host.env,
+      signal: signals.signal,
+    });
+
+  const tryAttachResumedWorktree = async (
+    input: ExecuteIssueRunInput
+  ): Promise<
+    | { ok: true; worktree: ProvisionedWorktree | null }
+    | { ok: false; result: ExecuteIssueRunResult }
+  > => {
+    if (
+      options.workspace.mode !== "worktree" ||
+      input.resume?.worktreeAttachment === undefined
+    ) {
+      return { ok: true, worktree: null };
+    }
+
+    const { worktreeAttachment } = input.resume;
+
+    const shouldAttach =
+      !worktreeAttachment.allowFreshProvisionIfMissing ||
+      existsSync(worktreeAttachment.worktreePath);
+
+    if (!shouldAttach) {
+      return { ok: true, worktree: null };
+    }
+
+    const attachResult = await attachWorktree({
+      projectRoot: options.projectRoot,
+      worktreePath: worktreeAttachment.worktreePath,
+      baseBranch: worktreeAttachment.baseBranch,
+      worktreeConfig: options.workspace.config,
+      keepWorktree: options.workspace.keepWorktree,
+      auth: options.auth,
+      env: host.env,
+      signal: signals.signal,
+      forceKillSignal: signals.forceKillSignal,
+      redactor,
+      fetchDefaultBranch,
+      onNotice: host.tty.stderr,
+    });
+
+    if (attachResult.ok) {
+      return { ok: true, worktree: attachResult.worktree };
+    }
+
+    if (attachResult.kind === "failed") {
+      host.tty.stderr(attachResult.message);
+    }
+
+    return {
+      ok: false,
+      result: {
+        pipelineResult: buildWorktreeFailurePipelineResult(
+          input.issueContext,
+          attachResult
+        ),
+        durationMs: 0,
+        runId: null,
+        isDegraded: lifecycleSession.isDegraded(),
+      },
+    };
+  };
+
+  const provisionFreshWorktree = async (
+    issueNumber: number,
+    runId: string | null
+  ) => {
+    if (options.workspace.mode !== "worktree") {
+      throw new Error("Cannot provision worktree in in-place mode.");
+    }
+
+    const runSlug = generateWorktreeRunSlug({ issueNumber, runId });
+
+    return await provisionWorktree({
+      projectRoot: options.projectRoot,
+      originRepo: options.originRepo,
+      worktreeConfig: options.workspace.config,
+      keepWorktree: options.workspace.keepWorktree,
+      runSlug,
+      auth: options.auth,
+      env: host.env,
+      homeDir: host.homeDir,
+      signal: signals.signal,
+      forceKillSignal: signals.forceKillSignal,
+      redactor,
+      fetchDefaultBranch,
+      runCommandProcess: host.shell.runCommandProcess,
+      onNotice: host.tty.stderr,
+    });
+  };
+
   const runIssue = async (
     input: ExecuteIssueRunInput
   ): Promise<ExecuteIssueRunResult> => {
+    const attachOutcome = await tryAttachResumedWorktree(input);
+
+    if (!attachOutcome.ok) {
+      return attachOutcome.result;
+    }
+
+    const attachedWorktree = attachOutcome.worktree;
+
+    const workspaceCreateInput: RunWorkspaceCreateInput =
+      options.workspace.mode === "in-place"
+        ? { mode: "in-place" }
+        : {
+            mode: "worktree",
+            attached:
+              attachedWorktree === null
+                ? undefined
+                : {
+                    worktreePath: attachedWorktree.worktreePath,
+                    baseBranch: attachedWorktree.baseBranch,
+                  },
+          };
+
     using lifecycle = lifecycleSession.beginRun({
       issueContext: input.issueContext,
       progressMode: input.progressMode,
       signal: signals.signal,
+      resumedFrom:
+        input.resume === undefined
+          ? undefined
+          : {
+              runId: input.resume.resumedFromRunId,
+              stepName: input.resume.resumedFromStep,
+            },
+      workspace: workspaceCreateInput,
     });
 
-    let provisionedWorktree: ProvisionedWorktree | null = null;
+    if (
+      input.resume !== undefined &&
+      (lifecycleSession.isDegraded() || lifecycle.runId === null)
+    ) {
+      const degradedMessage =
+        "Cannot resume Run because the Run Store became unavailable while creating the resumed Run record.";
+
+      host.tty.stderr(degradedMessage);
+
+      const failureResult: RunPipelineResult = {
+        ok: false,
+        kind: "workspace-failed",
+        message: degradedMessage,
+        issueContext: input.issueContext,
+        sharedConversationId: null,
+        completedSteps: [],
+        runContext: [],
+      };
+
+      const completion = lifecycle.complete(failureResult);
+
+      return {
+        pipelineResult: failureResult,
+        durationMs: completion.durationMs,
+        runId: completion.runId,
+        isDegraded: true,
+      };
+    }
+
+    let provisionedWorktree: ProvisionedWorktree | null = attachedWorktree;
     let executionCwd = options.projectRoot;
 
     let executionEnv: NodeJS.ProcessEnv = {
@@ -624,73 +870,50 @@ export const createRunExecutionSession = async (
     let agyAddDirs: readonly string[] | undefined;
 
     if (options.workspace.mode === "worktree") {
-      const runSlug = generateWorktreeRunSlug({
-        issueNumber: input.issueContext.issue.number,
-        runId: lifecycle.runId,
-      });
+      if (provisionedWorktree === null) {
+        const provisionResult = await provisionFreshWorktree(
+          input.issueContext.issue.number,
+          lifecycle.runId
+        );
 
-      const provisionResult = await provisionWorktree({
-        projectRoot: options.projectRoot,
-        originRepo: options.originRepo,
-        worktreeConfig: options.workspace.config,
-        keepWorktree: options.workspace.keepWorktree,
-        runSlug,
-        auth: options.auth,
-        env: host.env,
-        homeDir: host.homeDir,
-        signal: signals.signal,
-        forceKillSignal: signals.forceKillSignal,
-        redactor,
-        fetchDefaultBranch: async () =>
-          await host.github.fetchDefaultBranch({
-            repo: options.originRepo,
-            auth: options.auth,
-            env: host.env,
-            signal: signals.signal,
-          }),
-        runCommandProcess: host.shell.runCommandProcess,
-        onNotice: host.tty.stderr,
-      });
+        if (!provisionResult.ok) {
+          const failureResult = buildWorktreeFailurePipelineResult(
+            input.issueContext,
+            provisionResult
+          );
 
-      if (!provisionResult.ok) {
-        const failureResult: RunPipelineResult =
-          provisionResult.kind === "interrupted"
-            ? {
-                ok: false,
-                kind: "interrupted",
-                stepName: null,
-                message: provisionResult.message,
-                issueContext: input.issueContext,
-                sharedConversationId: null,
-                completedSteps: [],
-                runContext: [],
-              }
-            : {
-                ok: false,
-                kind: "workspace-failed",
-                message: provisionResult.message,
-                excerpt: provisionResult.excerpt,
-                issueContext: input.issueContext,
-                sharedConversationId: null,
-                completedSteps: [],
-                runContext: [],
-              };
+          const completion = lifecycle.complete(failureResult);
 
-        const completion = lifecycle.complete(failureResult);
+          return {
+            pipelineResult: failureResult,
+            durationMs: completion.durationMs,
+            runId: completion.runId,
+            isDegraded: completion.isDegraded,
+          };
+        }
 
-        return {
-          pipelineResult: failureResult,
-          durationMs: completion.durationMs,
-          runId: completion.runId,
-          isDegraded: completion.isDegraded,
-        };
+        provisionedWorktree = provisionResult.worktree;
+        lifecycle.recordWorkspaceMetadata({
+          workspaceMode: "worktree",
+          worktreePath: provisionedWorktree.worktreePath,
+          baseBranch: provisionedWorktree.baseBranch,
+        });
       }
 
-      provisionedWorktree = provisionResult.worktree;
       executionCwd = provisionedWorktree.worktreePath;
       executionEnv = provisionedWorktree.env;
       agyAddDirs = [provisionedWorktree.gitCommonDir];
     }
+
+    const initialState =
+      input.resume === undefined
+        ? undefined
+        : reconstructResumeInitialState({
+            lineage: input.resume.lineage,
+            pipeline: options.selectedPipeline,
+            startStepName: input.resume.resumedFromStep,
+            redactor,
+          });
 
     let pipelineResult: RunPipelineResult;
 
@@ -705,6 +928,7 @@ export const createRunExecutionSession = async (
         agyAddDirs,
         promptSnapshot: options.promptSnapshot,
         issueContext: input.issueContext,
+        initialState,
         redactor,
         signal: signals.signal,
         forceKillSignal: signals.forceKillSignal,
@@ -734,38 +958,11 @@ export const createRunExecutionSession = async (
     }
 
     if (provisionedWorktree !== null) {
-      let runOutcome: WorktreeRunOutcome = "failed";
-
-      if (pipelineResult.ok) {
-        runOutcome = "succeeded";
-      } else if (pipelineResult.kind === "interrupted") {
-        runOutcome = "interrupted";
-      }
-
-      const finalized = await provisionedWorktree.finalize(runOutcome);
-
-      if (
-        pipelineResult.ok &&
-        options.workspace.mode === "worktree" &&
-        options.workspace.config.requireCleanExit &&
-        !finalized.cleanAndRemoteSafe
-      ) {
-        const sharedConversationId =
-          pipelineResult.conversation === "shared"
-            ? pipelineResult.sharedConversationId
-            : null;
-
-        pipelineResult = {
-          ok: false,
-          kind: "workspace-failed",
-          message: `Worktree hygiene check failed: ${finalized.reason}.`,
-          excerpt: finalized.excerpt,
-          issueContext: pipelineResult.issueContext,
-          sharedConversationId,
-          completedSteps: pipelineResult.steps,
-          runContext: pipelineResult.runContext,
-        };
-      }
+      pipelineResult = await finalizeRunWorktree(
+        provisionedWorktree,
+        options.workspace,
+        pipelineResult
+      );
     }
 
     const completion = lifecycle.complete(pipelineResult);

@@ -462,7 +462,7 @@ describe("createRunStore", () => {
 
         expect(journalMode?.journal_mode.toLowerCase()).toBe("wal");
         expect(autoVacuum?.auto_vacuum).toBe(2);
-        expect(userVersion?.user_version).toBe(2);
+        expect(userVersion?.user_version).toBe(3);
       } finally {
         inspectDb.close();
       }
@@ -993,7 +993,7 @@ describe("createRunStore", () => {
 
     rawDb.close();
 
-    expect(userVersion?.user_version).toBe(2);
+    expect(userVersion?.user_version).toBe(3);
 
     const loaded = store.getRun(run.id);
     expect(loaded).not.toBeNull();
@@ -1448,7 +1448,7 @@ describe("createRunStore", () => {
         .query<{ user_version: number }, []>("PRAGMA user_version")
         .get();
 
-      expect(version?.user_version).toBe(2);
+      expect(version?.user_version).toBe(3);
     } finally {
       inspectDb.close();
     }
@@ -1519,7 +1519,7 @@ describe("createRunStore", () => {
         .query<{ user_version: number }, []>("PRAGMA user_version")
         .get();
 
-      expect(version?.user_version).toBe(2);
+      expect(version?.user_version).toBe(3);
     } finally {
       inspectDb.close();
     }
@@ -1533,7 +1533,7 @@ describe("createRunStore", () => {
 
     try {
       brokenDb.run("CREATE TABLE runs (id TEXT PRIMARY KEY)");
-      brokenDb.run("PRAGMA user_version = 2");
+      brokenDb.run("PRAGMA user_version = 3");
     } finally {
       brokenDb.close();
     }
@@ -1547,6 +1547,251 @@ describe("createRunStore", () => {
       "io-error",
       dbPath
     );
+  });
+
+  it("migrates legacy v2 runs.db to v3 with nullable lineage and workspace columns while preserving project_root", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    const v2Db = new Database(dbPath, { create: true, readwrite: true });
+
+    try {
+      v2Db.run(`
+        CREATE TABLE runs (
+          id TEXT PRIMARY KEY,
+          repo_key TEXT NOT NULL,
+          repo TEXT NOT NULL,
+          project_root TEXT NOT NULL,
+          pipeline_name TEXT NOT NULL,
+          conversation TEXT NOT NULL CHECK (conversation IN ('isolated', 'shared')),
+          shared_conversation_id TEXT,
+          trigger TEXT NOT NULL CHECK (trigger IN ('issue', 'flow')),
+          flow_id TEXT,
+          issue_number INTEGER NOT NULL,
+          issue_title TEXT NOT NULL,
+          issue_url TEXT NOT NULL,
+          issue_labels_json TEXT NOT NULL,
+          issue_type TEXT,
+          issue_parent_number INTEGER,
+          status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          duration_ms INTEGER,
+          human_wait_ms INTEGER NOT NULL DEFAULT 0 CHECK (human_wait_ms >= 0),
+          failure_json TEXT
+        )
+      `);
+
+      v2Db.run(`
+        CREATE TABLE run_steps (
+          run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          sequence INTEGER NOT NULL,
+          step_name TEXT NOT NULL,
+          step_type TEXT NOT NULL CHECK (step_type IN ('prompt', 'command')),
+          visit_number INTEGER NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          duration_ms INTEGER,
+          detail_json TEXT NOT NULL,
+          PRIMARY KEY (run_id, sequence)
+        )
+      `);
+
+      v2Db.run(
+        `
+        INSERT INTO runs (
+          id, repo_key, repo, project_root, pipeline_name, conversation,
+          shared_conversation_id, trigger, flow_id, issue_number, issue_title,
+          issue_url, issue_labels_json, issue_type, issue_parent_number,
+          status, started_at, finished_at, duration_ms, human_wait_ms, failure_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          "20260501-120000-v2aaaa",
+          "acme/hopper",
+          "Acme/Hopper",
+          "/tmp/main-repo",
+          "implement",
+          "shared",
+          "conv-v2",
+          "issue",
+          null,
+          42,
+          "Legacy v2 run",
+          "https://github.com/Acme/Hopper/issues/42",
+          '["ready"]',
+          "Feature",
+          null,
+          "failed",
+          "2026-05-01T12:00:00.000Z",
+          "2026-05-01T12:01:00.000Z",
+          60_000,
+          0,
+          JSON.stringify({
+            kind: "prompt-step-failed",
+            stepName: "ship",
+            message: "quota",
+          }),
+        ]
+      );
+
+      v2Db.run("PRAGMA user_version = 2");
+    } finally {
+      v2Db.close();
+    }
+
+    using store = createRunStore({ dbPath });
+    const legacyRun = store.getRun("20260501-120000-v2aaaa");
+
+    expect(legacyRun).not.toBeNull();
+    expect(legacyRun?.projectRoot).toBe("/tmp/main-repo");
+    expect(legacyRun?.resumedFromRunId).toBeNull();
+    expect(legacyRun?.resumedFromStep).toBeNull();
+    expect(legacyRun?.workspaceMode).toBeNull();
+    expect(legacyRun?.worktreePath).toBeNull();
+    expect(legacyRun?.baseBranch).toBeNull();
+
+    const inspectDb = new Database(dbPath, { readonly: true });
+
+    try {
+      const version = inspectDb
+        .query<{ user_version: number }, []>("PRAGMA user_version")
+        .get();
+
+      expect(version?.user_version).toBe(3);
+    } finally {
+      inspectDb.close();
+    }
+  });
+
+  it("persists lineage and workspace metadata via createRun and setWorkspaceMetadata", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+
+    const rootRun = store.createRun(
+      makeCreateRunInput({
+        projectRoot: "/tmp/main-checkout",
+        workspace: { mode: "worktree" },
+      })
+    );
+
+    expect(rootRun.projectRoot).toBe("/tmp/main-checkout");
+    expect(rootRun.workspaceMode).toBe("worktree");
+    expect(rootRun.worktreePath).toBeNull();
+    expect(rootRun.baseBranch).toBeNull();
+
+    store.setWorkspaceMetadata(rootRun.id, {
+      workspaceMode: "worktree",
+      worktreePath: "/tmp/state/worktrees/acme-hopper/issue-42-root",
+      baseBranch: "main",
+    });
+
+    const reloadedRoot = store.getRun(rootRun.id);
+    expect(reloadedRoot?.projectRoot).toBe("/tmp/main-checkout");
+    expect(reloadedRoot?.workspaceMode).toBe("worktree");
+    expect(reloadedRoot?.worktreePath).toBe(
+      "/tmp/state/worktrees/acme-hopper/issue-42-root"
+    );
+    expect(reloadedRoot?.baseBranch).toBe("main");
+
+    const resumedRun = store.createRun(
+      makeCreateRunInput({
+        projectRoot: "/tmp/main-checkout",
+        resumedFrom: { runId: rootRun.id, stepName: "review" },
+        workspace: {
+          mode: "worktree",
+          attached: {
+            worktreePath: "/tmp/state/worktrees/acme-hopper/issue-42-root",
+            baseBranch: "main",
+          },
+        },
+      })
+    );
+
+    expect(resumedRun.resumedFromRunId).toBe(rootRun.id);
+    expect(resumedRun.resumedFromStep).toBe("review");
+
+    expectRunStoreError(
+      () => {
+        store.setWorkspaceMetadata("missing-run", {
+          workspaceMode: "in-place",
+        });
+      },
+      "run-not-found",
+      dbPath
+    );
+  });
+
+  it("finds the latest resumable Run for an issue and walks chained lineage safely", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    let seq = 0;
+
+    using store = createRunStore({
+      dbPath,
+      generateRunId: () => {
+        seq += 1;
+
+        return `run-${seq}`;
+      },
+    });
+
+    const run1 = store.createRun(
+      makeCreateRunInput({ startedAt: "2026-05-01T10:00:00.000Z" })
+    );
+
+    store.completeRun(run1.id, {
+      status: "failed",
+      finishedAt: "2026-05-01T10:01:00.000Z",
+      durationMs: 60_000,
+      failure: {
+        kind: "prompt-step-failed",
+        stepName: "step2",
+        message: "boom",
+      },
+    });
+
+    const run2 = store.createRun(
+      makeCreateRunInput({
+        startedAt: "2026-05-01T11:00:00.000Z",
+        resumedFrom: { runId: run1.id, stepName: "step2" },
+      })
+    );
+
+    store.completeRun(run2.id, {
+      status: "interrupted",
+      finishedAt: "2026-05-01T11:01:00.000Z",
+      durationMs: 60_000,
+    });
+
+    // A newer running Run must not be auto-selected when statuses exclude "running".
+    const run3 = store.createRun(
+      makeCreateRunInput({
+        startedAt: "2026-05-01T12:00:00.000Z",
+        resumedFrom: { runId: run2.id, stepName: "step2" },
+      })
+    );
+
+    const latestResumable = store.findLatestRunForIssue({
+      repo: "acme/hopper",
+      issueNumber: 42,
+      statuses: ["failed", "interrupted"],
+    });
+
+    expect(latestResumable?.id).toBe(run2.id);
+
+    const lineage = store.getRunLineage(run3.id);
+    expect(lineage.map((r) => r.id)).toEqual([run1.id, run2.id, run3.id]);
+
+    // Deleting the root ancestor still returns the remaining reachable chain cleanly.
+    store.deleteRuns([run1.id]);
+    const truncatedLineage = store.getRunLineage(run3.id);
+    expect(truncatedLineage.map((r) => r.id)).toEqual([run2.id, run3.id]);
+
+    expect(store.getRunLineage("does-not-exist")).toEqual([]);
   });
 });
 

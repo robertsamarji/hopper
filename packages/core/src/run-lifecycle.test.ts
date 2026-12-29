@@ -149,11 +149,16 @@ const wrapStore = (
   createRun: overrides.createRun ?? base.createRun,
   setSharedConversationId:
     overrides.setSharedConversationId ?? base.setSharedConversationId,
+  setWorkspaceMetadata:
+    overrides.setWorkspaceMetadata ?? base.setWorkspaceMetadata,
   setHumanWaitMs: overrides.setHumanWaitMs ?? base.setHumanWaitMs,
   upsertRunStep: overrides.upsertRunStep ?? base.upsertRunStep,
   completeRun: overrides.completeRun ?? base.completeRun,
   listRuns: overrides.listRuns ?? base.listRuns,
+  findLatestRunForIssue:
+    overrides.findLatestRunForIssue ?? base.findLatestRunForIssue,
   getRun: overrides.getRun ?? base.getRun,
+  getRunLineage: overrides.getRunLineage ?? base.getRunLineage,
   getRunHeaders: overrides.getRunHeaders ?? base.getRunHeaders,
   deleteRuns: overrides.deleteRuns ?? base.deleteRuns,
   close: overrides.close ?? base.close,
