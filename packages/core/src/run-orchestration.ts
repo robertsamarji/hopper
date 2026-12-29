@@ -10,6 +10,7 @@ import type {
   HopperConfig,
   Pipeline,
   WorkspaceConfig,
+  WorkspaceWorktree,
 } from "./hopper-config-schema.ts";
 import { formatHopperConfigValidationReport } from "./hopper-config.ts";
 import type { HopperConfigLocation } from "./hopper-config.ts";
@@ -38,10 +39,19 @@ import {
   EXIT_TERMINATED,
 } from "./runtime.ts";
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
+import {
+  generateWorktreeRunSlug,
+  HOPPER_WORKSPACE_MODE_ENV,
+  provisionWorktree,
+} from "./workspace.ts";
+import type { ProvisionedWorktree } from "./workspace.ts";
+
+export {
+  HOPPER_BASE_BRANCH_ENV,
+  HOPPER_WORKSPACE_MODE_ENV,
+} from "./workspace.ts";
 
 export type HopperRunCommandLabel = "hopper issue" | "hopper flow";
-
-export const HOPPER_WORKSPACE_MODE_ENV = "HOPPER_WORKSPACE_MODE";
 
 export interface WorkspaceFlagInput {
   inPlace?: boolean;
@@ -65,8 +75,16 @@ export const validateWorkspaceFlagCombination = (
   return { ok: true };
 };
 
+export type ResolvedWorkspaceExecution =
+  | { mode: "in-place" }
+  | {
+      mode: "worktree";
+      config: WorkspaceWorktree;
+      keepWorktree: boolean;
+    };
+
 export type ResolvedWorkspaceExecutionResult =
-  | { ok: true; mode: WorkspaceConfig["mode"] }
+  | { ok: true; workspace: ResolvedWorkspaceExecution }
   | { ok: false; error: string };
 
 export const resolveWorkspaceExecutionMode = (
@@ -79,18 +97,26 @@ export const resolveWorkspaceExecutionMode = (
     return combinationCheck;
   }
 
-  const resolvedMode: WorkspaceConfig["mode"] =
-    flags.inPlace === true ? "in-place" : workspace.mode;
+  if (flags.inPlace === true || workspace.mode === "in-place") {
+    if (flags.keepWorktree === true) {
+      return {
+        ok: false,
+        error:
+          'Cannot use --keep-worktree when the resolved workspace mode is "in-place".',
+      };
+    }
 
-  if (flags.keepWorktree === true && resolvedMode === "in-place") {
-    return {
-      ok: false,
-      error:
-        'Cannot use --keep-worktree when the resolved workspace mode is "in-place".',
-    };
+    return { ok: true, workspace: { mode: "in-place" } };
   }
 
-  return { ok: true, mode: resolvedMode };
+  return {
+    ok: true,
+    workspace: {
+      mode: "worktree",
+      config: workspace,
+      keepWorktree: flags.keepWorktree === true,
+    },
+  };
 };
 
 export interface RunProjectPreflightOptions {
@@ -132,7 +158,7 @@ interface CreateRunExecutionSessionBaseOptions {
   selectedPipeline: Pipeline;
   promptSnapshot: ReadonlyMap<string, string>;
   auth: ResolvedGitHubAuth;
-  workspaceMode: WorkspaceConfig["mode"];
+  workspace: ResolvedWorkspaceExecution;
   agentQuestionPolicy?: AgentQuestionPolicy;
 }
 
@@ -578,11 +604,6 @@ export const createRunExecutionSession = async (
     ...storeOptions,
   });
 
-  const executionEnv: NodeJS.ProcessEnv = {
-    ...host.env,
-    [HOPPER_WORKSPACE_MODE_ENV]: options.workspaceMode,
-  };
-
   const runIssue = async (
     input: ExecuteIssueRunInput
   ): Promise<ExecuteIssueRunResult> => {
@@ -591,6 +612,85 @@ export const createRunExecutionSession = async (
       progressMode: input.progressMode,
       signal: signals.signal,
     });
+
+    let provisionedWorktree: ProvisionedWorktree | null = null;
+    let executionCwd = options.projectRoot;
+
+    let executionEnv: NodeJS.ProcessEnv = {
+      ...host.env,
+      [HOPPER_WORKSPACE_MODE_ENV]: "in-place",
+    };
+
+    let agyAddDirs: readonly string[] | undefined;
+
+    if (options.workspace.mode === "worktree") {
+      const runSlug = generateWorktreeRunSlug({
+        issueNumber: input.issueContext.issue.number,
+        runId: lifecycle.runId,
+      });
+
+      const provisionResult = await provisionWorktree({
+        projectRoot: options.projectRoot,
+        originRepo: options.originRepo,
+        worktreeConfig: options.workspace.config,
+        keepWorktree: options.workspace.keepWorktree,
+        runSlug,
+        auth: options.auth,
+        env: host.env,
+        homeDir: host.homeDir,
+        signal: signals.signal,
+        forceKillSignal: signals.forceKillSignal,
+        redactor,
+        fetchDefaultBranch: async () =>
+          await host.github.fetchDefaultBranch({
+            repo: options.originRepo,
+            auth: options.auth,
+            env: host.env,
+            signal: signals.signal,
+          }),
+        runCommandProcess: host.shell.runCommandProcess,
+        onNotice: host.tty.stderr,
+      });
+
+      if (!provisionResult.ok) {
+        const failureResult: RunPipelineResult =
+          provisionResult.kind === "interrupted"
+            ? {
+                ok: false,
+                kind: "interrupted",
+                stepName: null,
+                message: provisionResult.message,
+                issueContext: input.issueContext,
+                sharedConversationId: null,
+                completedSteps: [],
+                runContext: [],
+              }
+            : {
+                ok: false,
+                kind: "workspace-failed",
+                message: provisionResult.message,
+                excerpt: provisionResult.excerpt,
+                issueContext: input.issueContext,
+                sharedConversationId: null,
+                completedSteps: [],
+                runContext: [],
+              };
+
+        const completion = lifecycle.complete(failureResult);
+
+        return {
+          pipelineResult: failureResult,
+          durationMs: completion.durationMs,
+          runId: completion.runId,
+          isDegraded: completion.isDegraded,
+        };
+      }
+
+      provisionedWorktree = provisionResult.worktree;
+      executionCwd = provisionedWorktree.worktreePath;
+      executionEnv = provisionedWorktree.env;
+      agyAddDirs = [provisionedWorktree.gitCommonDir];
+    }
 
     let pipelineResult: RunPipelineResult;
 
@@ -601,6 +701,8 @@ export const createRunExecutionSession = async (
         repo: options.originRepo,
         auth: options.auth,
         projectRoot: options.projectRoot,
+        executionCwd,
+        agyAddDirs,
         promptSnapshot: options.promptSnapshot,
         issueContext: input.issueContext,
         redactor,
@@ -616,6 +718,10 @@ export const createRunExecutionSession = async (
         lifecycle,
       });
     } catch (error) {
+      if (provisionedWorktree !== null) {
+        await provisionedWorktree.teardown();
+      }
+
       try {
         lifecycle.failUnexpected(
           error instanceof Error ? error : new Error(String(error))
@@ -625,6 +731,10 @@ export const createRunExecutionSession = async (
       }
 
       throw error;
+    }
+
+    if (provisionedWorktree !== null) {
+      await provisionedWorktree.teardown();
     }
 
     const completion = lifecycle.complete(pipelineResult);

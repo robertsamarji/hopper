@@ -19,8 +19,14 @@ import type {
   FetchOpenRepositoryIssuesOptions,
   FetchOpenRepositoryIssuesResult,
 } from "./github-issues.ts";
-import { detectGitHubOriginRepo } from "./github-validation.ts";
-import type { GitHubOriginRepo } from "./github-validation.ts";
+import {
+  detectGitHubOriginRepo,
+  fetchGitHubDefaultBranch,
+} from "./github-validation.ts";
+import type {
+  FetchGitHubDefaultBranchOptions,
+  GitHubOriginRepo,
+} from "./github-validation.ts";
 import { createInlineTtyPrompts } from "./inline-tty-prompts.ts";
 import { createInlineTtySpinnerFactory } from "./inline-tty-spinner.ts";
 import type { AgentQuestionPromptDriver } from "./pipeline-runner.ts";
@@ -72,6 +78,9 @@ export interface RunHostClock {
 
 export interface RunHostGitHub {
   detectOriginRepo: (cwd: string) => Promise<GitHubOriginRepo | null>;
+  fetchDefaultBranch: (
+    options: FetchGitHubDefaultBranchOptions
+  ) => Promise<string | null>;
   resolveAuth: (
     options?: ResolveGitHubAuthOptions
   ) => Promise<ResolvedGitHubAuth>;
@@ -179,6 +188,7 @@ const resolveRunHostGitHub = (
   overrides?: Partial<RunHostGitHub>
 ): RunHostGitHub => ({
   detectOriginRepo: overrides?.detectOriginRepo ?? detectGitHubOriginRepo,
+  fetchDefaultBranch: overrides?.fetchDefaultBranch ?? fetchGitHubDefaultBranch,
   resolveAuth: overrides?.resolveAuth ?? resolveGitHubAuth,
   fetchOpenIssues: overrides?.fetchOpenIssues ?? fetchOpenRepositoryIssues,
   fetchIssueContext: overrides?.fetchIssueContext ?? fetchGitHubIssueContext,

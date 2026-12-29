@@ -90,6 +90,13 @@ const resolveFakeGitHub = (
   detectOriginRepo:
     overrides?.detectOriginRepo ??
     unstubbedAsync("RunHost.github.detectOriginRepo"),
+  fetchDefaultBranch:
+    overrides?.fetchDefaultBranch ??
+    (async () => {
+      await Promise.resolve();
+
+      return null;
+    }),
   resolveAuth:
     overrides?.resolveAuth ?? unstubbedAsync("RunHost.github.resolveAuth"),
   fetchOpenIssues:

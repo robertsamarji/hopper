@@ -28,6 +28,105 @@
             "mode"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "worktree"
+            },
+            "baseBranch": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "const": "auto"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "const": "branch"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "^\\S(?:.*\\S)?$"
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "copyFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^\\S(?:.*\\S)?$"
+              }
+            },
+            "setup": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "const": "none"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "const": "command"
+                    },
+                    "command": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "timeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "command",
+                    "timeoutSeconds"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "mode",
+            "baseBranch",
+            "copyFiles",
+            "setup"
+          ],
+          "additionalProperties": false
         }
       ]
     },

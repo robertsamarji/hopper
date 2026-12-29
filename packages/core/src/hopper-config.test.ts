@@ -731,6 +731,36 @@ describe("Phase 3: Cross-Field & Referential Integrity", () => {
       expect(paths).toContain("flow.excludeLabels.labels[0]");
     }
   });
+
+  it("rejects workspace.copyFiles entries that are absolute or escape via ..", () => {
+    const base = makeBaseConfig();
+
+    const withEscapingCopyFiles = {
+      ...base,
+      workspace: {
+        mode: "worktree" as const,
+        baseBranch: { mode: "auto" as const },
+        copyFiles: [".env", "/etc/passwd", "../secret.txt", "nested/../../out"],
+        setup: { mode: "none" as const },
+      },
+    };
+
+    const result = validateHopperConfigObject(
+      withEscapingCopyFiles,
+      DEFAULT_LOCATION
+    );
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.phase).toBe("schema");
+      const paths = result.issues.map((i) => i.path);
+      expect(paths).toContain("workspace.copyFiles[1]");
+      expect(paths).toContain("workspace.copyFiles[2]");
+      expect(paths).toContain("workspace.copyFiles[3]");
+      expect(paths).not.toContain("workspace.copyFiles[0]");
+    }
+  });
 });
 
 describe("formatHopperConfigValidationReport", () => {

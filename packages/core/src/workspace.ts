@@ -1,0 +1,941 @@
+import crypto from "node:crypto";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  realpath,
+} from "node:fs/promises";
+import path from "node:path";
+
+import { runShellCommand } from "./command-runner.ts";
+import type {
+  CommandExecutionResult,
+  ShellCommandProcessRunner,
+} from "./command-runner.ts";
+import { buildGitHubChildEnv } from "./github-auth.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import type { GitHubOriginRepo } from "./github-validation.ts";
+import type { WorkspaceWorktree } from "./hopper-config-schema.ts";
+import {
+  DEFAULT_CANCEL_GRACE_PERIOD_MS,
+  isAnySignalAborted,
+  runDetachedProcess,
+} from "./process-group.ts";
+import type { SecretRedactor } from "./redaction.ts";
+import { getErrnoCodeFromError, resolveStateDir } from "./runtime.ts";
+import type { XdgPathOptions } from "./runtime.ts";
+
+export const HOPPER_WORKSPACE_MODE_ENV = "HOPPER_WORKSPACE_MODE";
+export const HOPPER_BASE_BRANCH_ENV = "HOPPER_BASE_BRANCH";
+
+const WORKTREES_DIR_NAME = "worktrees";
+const WORKTREE_STATE_DIR_MODE = 0o700;
+const GIT_LOCAL_TIMEOUT_MS = 30_000;
+const GIT_FETCH_TIMEOUT_MS = 120_000;
+const GIT_KILL_GRACE_PERIOD_MS = 1000;
+const FALLBACK_BASE_BRANCH = "main";
+const UNSAFE_PATH_SEGMENT_PATTERN = /[^A-Za-z0-9._-]+/gu;
+const ORIGIN_PREFIX = "origin/";
+const SHELL_SAFE_TOKEN_PATTERN = /^[A-Za-z0-9_./:-]+$/u;
+
+export interface ProvisionWorktreeOptions {
+  projectRoot: string;
+  originRepo: GitHubOriginRepo;
+  worktreeConfig: WorkspaceWorktree;
+  keepWorktree: boolean;
+  runSlug: string;
+  auth: ResolvedGitHubAuth;
+  env: NodeJS.ProcessEnv;
+  homeDir?: string;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  redactor: SecretRedactor;
+  fetchDefaultBranch: () => Promise<string | null>;
+  runCommandProcess?: ShellCommandProcessRunner;
+  onNotice: (line: string) => void;
+}
+
+export interface ProvisionedWorktree {
+  readonly worktreePath: string;
+  readonly baseBranch: string;
+  readonly gitCommonDir: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly teardown: () => Promise<void>;
+}
+
+export type ProvisionWorktreeResult =
+  | { ok: true; worktree: ProvisionedWorktree }
+  | { ok: false; kind: "interrupted"; message: string }
+  | { ok: false; kind: "failed"; message: string; excerpt?: string };
+
+interface GitCommandResult {
+  status: "exited" | "signaled" | "timed_out" | "interrupted" | "error";
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  errorMessage?: string;
+}
+
+const sanitizePathSegment = (raw: string): string => {
+  const sanitized = raw
+    .replace(UNSAFE_PATH_SEGMENT_PATTERN, "-")
+    .replaceAll(/^-+|-+$/gu, "");
+
+  return sanitized.length > 0 ? sanitized : "workspace";
+};
+
+const quoteShellArg = (value: string): string => {
+  if (SHELL_SAFE_TOKEN_PATTERN.test(value)) {
+    return value;
+  }
+
+  return `'${value.replaceAll("'", "'\\''")}'`;
+};
+
+export const resolveWorktreesRootDir = (options: XdgPathOptions = {}): string =>
+  path.join(resolveStateDir(options), WORKTREES_DIR_NAME);
+
+export const generateWorktreeRunSlug = (input: {
+  issueNumber: number;
+  runId: string | null;
+}): string => {
+  if (input.runId !== null && input.runId.trim().length > 0) {
+    return `issue-${input.issueNumber}-${sanitizePathSegment(input.runId)}`;
+  }
+
+  const suffix = crypto.randomBytes(4).toString("hex");
+
+  return `issue-${input.issueNumber}-${suffix}`;
+};
+
+const runGit = async (options: {
+  args: readonly string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+}): Promise<GitCommandResult> => {
+  const result = await runDetachedProcess({
+    command: "git",
+    args: [...options.args],
+    cwd: options.cwd,
+    env: {
+      ...options.env,
+      GIT_TERMINAL_PROMPT: "0",
+    },
+    timeoutMs: options.timeoutMs ?? GIT_LOCAL_TIMEOUT_MS,
+    timeoutGracePeriodMs: GIT_KILL_GRACE_PERIOD_MS,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    cancelGracePeriodMs: DEFAULT_CANCEL_GRACE_PERIOD_MS,
+  });
+
+  if (result.status === "exited") {
+    return {
+      status: "exited",
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+  }
+
+  if (result.status === "error") {
+    return {
+      status: "error",
+      exitCode: null,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      errorMessage: result.errorMessage,
+    };
+  }
+
+  return {
+    status: result.status,
+    exitCode: null,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+};
+
+const selectFailureExcerpt = (
+  stderr: string,
+  stdout: string,
+  fallback: string
+): string => {
+  if (stderr.trim().length > 0) {
+    return stderr;
+  }
+
+  if (stdout.trim().length > 0) {
+    return stdout;
+  }
+
+  return fallback;
+};
+
+const formatGitFailureExcerpt = (
+  result: GitCommandResult,
+  redactor: SecretRedactor
+): string | undefined => {
+  const raw = selectFailureExcerpt(
+    result.stderr,
+    result.stdout,
+    result.errorMessage ?? ""
+  );
+
+  const trimmed = redactor.redact(raw).trim();
+
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const formatCommandFailureExcerpt = (
+  result: CommandExecutionResult
+): string | undefined => {
+  const fallback = result.status === "error" ? result.errorMessage : "";
+
+  const trimmed = selectFailureExcerpt(
+    result.stderr,
+    result.stdout,
+    fallback
+  ).trim();
+
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const ensureRestrictedDir = async (dirPath: string): Promise<void> => {
+  await mkdir(dirPath, { recursive: true, mode: WORKTREE_STATE_DIR_MODE });
+
+  try {
+    await chmod(dirPath, WORKTREE_STATE_DIR_MODE);
+  } catch {
+    // Ignore chmod failures on filesystems that do not support POSIX modes.
+  }
+};
+
+const ensureWorktreeParentDirs = async (options: {
+  owner: string;
+  repo: string;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}): Promise<string> => {
+  const stateDir = resolveStateDir({
+    env: options.env,
+    homeDir: options.homeDir,
+  });
+
+  const worktreesRoot = path.join(stateDir, WORKTREES_DIR_NAME);
+
+  const repoDir = path.join(
+    worktreesRoot,
+    sanitizePathSegment(`${options.owner}-${options.repo}`)
+  );
+
+  await ensureRestrictedDir(stateDir);
+  await ensureRestrictedDir(worktreesRoot);
+  await ensureRestrictedDir(repoDir);
+
+  return repoDir;
+};
+
+const resolveAutoBaseBranch = async (options: {
+  projectRoot: string;
+  gitEnv: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  fetchDefaultBranch: () => Promise<string | null>;
+}): Promise<
+  { ok: true; baseBranch: string } | { ok: false; kind: "interrupted" }
+> => {
+  const symbolicRef = await runGit({
+    args: ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+    cwd: options.projectRoot,
+    env: options.gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+  });
+
+  if (
+    symbolicRef.status === "interrupted" ||
+    isAnySignalAborted(options.signal, options.forceKillSignal)
+  ) {
+    return { ok: false, kind: "interrupted" };
+  }
+
+  if (symbolicRef.status === "exited" && symbolicRef.exitCode === 0) {
+    const trimmed = symbolicRef.stdout.trim();
+
+    if (trimmed.startsWith(ORIGIN_PREFIX)) {
+      const stripped = trimmed.slice(ORIGIN_PREFIX.length).trim();
+
+      if (stripped.length > 0) {
+        return { ok: true, baseBranch: stripped };
+      }
+    }
+  }
+
+  try {
+    const githubDefault = await options.fetchDefaultBranch();
+
+    if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+      return { ok: false, kind: "interrupted" };
+    }
+
+    if (githubDefault !== null && githubDefault.trim().length > 0) {
+      return { ok: true, baseBranch: githubDefault.trim() };
+    }
+  } catch {
+    if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+      return { ok: false, kind: "interrupted" };
+    }
+  }
+
+  return { ok: true, baseBranch: FALLBACK_BASE_BRANCH };
+};
+
+const isPathStrictlyInside = (
+  canonicalRoot: string,
+  canonicalTarget: string
+): boolean => {
+  const relative = path.relative(canonicalRoot, canonicalTarget);
+
+  if (relative.length === 0 || path.isAbsolute(relative)) {
+    return false;
+  }
+
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`);
+};
+
+export const validateCopyFileLexicalPath = (entry: string): string | null => {
+  if (entry.includes("\0")) {
+    return `Workspace copyFiles entry ${JSON.stringify(entry)} contains a NUL byte.`;
+  }
+
+  if (
+    entry.startsWith("/") ||
+    entry.startsWith("\\") ||
+    path.isAbsolute(entry) ||
+    path.win32.isAbsolute(entry)
+  ) {
+    return `Workspace copyFiles entry ${JSON.stringify(entry)} must be a relative path inside the repository root.`;
+  }
+
+  if (entry.endsWith("/") || entry.endsWith("\\")) {
+    return `Workspace copyFiles entry ${JSON.stringify(entry)} must not end with a trailing path separator.`;
+  }
+
+  const normalized = path.posix.normalize(entry.replaceAll("\\", "/"));
+
+  if (
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("../")
+  ) {
+    return `Workspace copyFiles entry ${JSON.stringify(entry)} escapes the repository root via \`..\`.`;
+  }
+
+  return null;
+};
+
+const verifyAncestorsStayInsideRoot = async (
+  canonicalRoot: string,
+  candidatePath: string
+): Promise<boolean> => {
+  let current = path.dirname(candidatePath);
+
+  while (current !== path.dirname(current)) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- Walking upward to the nearest existing ancestor directory.
+      const resolved = await realpath(current);
+
+      return (
+        resolved === canonicalRoot ||
+        isPathStrictlyInside(canonicalRoot, resolved)
+      );
+    } catch (error) {
+      const code = error instanceof Error ? getErrnoCodeFromError(error) : null;
+
+      if (code === "ENOENT") {
+        current = path.dirname(current);
+        continue;
+      }
+
+      return false;
+    }
+  }
+
+  return false;
+};
+
+interface PlannedCopyFile {
+  realSource: string;
+  destPath: string;
+  isDirectory: boolean;
+}
+
+const collectValidatedCopyPlan = async (options: {
+  canonicalRoot: string;
+  sourcePath: string;
+  destPath: string;
+  entryLabel: string;
+  plan: PlannedCopyFile[];
+}): Promise<{ ok: true } | { ok: false; message: string }> => {
+  const realSource = await realpath(options.sourcePath);
+
+  if (!isPathStrictlyInside(options.canonicalRoot, realSource)) {
+    return {
+      ok: false,
+      message: `Workspace copyFiles entry ${JSON.stringify(options.entryLabel)} resolves outside the repository root via symlink.`,
+    };
+  }
+
+  const stats = await lstat(realSource);
+
+  if (stats.isDirectory()) {
+    options.plan.push({
+      realSource,
+      destPath: options.destPath,
+      isDirectory: true,
+    });
+
+    const children = await readdir(realSource);
+
+    for (const child of children) {
+      // oxlint-disable-next-line no-await-in-loop -- Sequential validation keeps error reporting deterministic.
+      const childResult = await collectValidatedCopyPlan({
+        canonicalRoot: options.canonicalRoot,
+        sourcePath: path.join(realSource, child),
+        destPath: path.join(options.destPath, child),
+        entryLabel: path.posix.join(options.entryLabel, child),
+        plan: options.plan,
+      });
+
+      if (!childResult.ok) {
+        return childResult;
+      }
+    }
+
+    return { ok: true };
+  }
+
+  options.plan.push({
+    realSource,
+    destPath: options.destPath,
+    isDirectory: false,
+  });
+
+  return { ok: true };
+};
+
+const planWorkspaceCopyEntry = async (options: {
+  canonicalRoot: string;
+  worktreePath: string;
+  entry: string;
+  plan: PlannedCopyFile[];
+  missingEntries: string[];
+}): Promise<{ ok: true } | { ok: false; message: string }> => {
+  const lexicalError = validateCopyFileLexicalPath(options.entry);
+
+  if (lexicalError !== null) {
+    return { ok: false, message: lexicalError };
+  }
+
+  const normalizedPosix = path.posix.normalize(
+    options.entry.replaceAll("\\", "/")
+  );
+
+  const sourcePath = path.resolve(options.canonicalRoot, normalizedPosix);
+  const destPath = path.resolve(options.worktreePath, normalizedPosix);
+
+  if (!isPathStrictlyInside(options.canonicalRoot, sourcePath)) {
+    return {
+      ok: false,
+      message: `Workspace copyFiles entry ${JSON.stringify(options.entry)} escapes the repository root.`,
+    };
+  }
+
+  const ancestorsSafe = await verifyAncestorsStayInsideRoot(
+    options.canonicalRoot,
+    sourcePath
+  );
+
+  if (!ancestorsSafe) {
+    return {
+      ok: false,
+      message: `Workspace copyFiles entry ${JSON.stringify(options.entry)} traverses a symlink outside the repository root.`,
+    };
+  }
+
+  try {
+    await lstat(sourcePath);
+  } catch (error) {
+    const code = error instanceof Error ? getErrnoCodeFromError(error) : null;
+
+    if (code === "ENOENT") {
+      options.missingEntries.push(options.entry);
+
+      return { ok: true };
+    }
+
+    const detail = error instanceof Error ? error.message : String(error);
+
+    return {
+      ok: false,
+      message: `Failed to inspect workspace copyFiles entry ${JSON.stringify(options.entry)}: ${detail}`,
+    };
+  }
+
+  try {
+    return await collectValidatedCopyPlan({
+      canonicalRoot: options.canonicalRoot,
+      sourcePath,
+      destPath,
+      entryLabel: options.entry,
+      plan: options.plan,
+    });
+  } catch (error) {
+    const code = error instanceof Error ? getErrnoCodeFromError(error) : null;
+
+    if (code === "ENOENT") {
+      return {
+        ok: false,
+        message: `Workspace copyFiles entry ${JSON.stringify(options.entry)} is a broken symlink and cannot be copied.`,
+      };
+    }
+
+    const detail = error instanceof Error ? error.message : String(error);
+
+    return {
+      ok: false,
+      message: `Failed to validate workspace copyFiles entry ${JSON.stringify(options.entry)}: ${detail}`,
+    };
+  }
+};
+
+const copyWorkspaceFiles = async (options: {
+  projectRoot: string;
+  worktreePath: string;
+  copyFiles: readonly string[];
+  onNotice: (line: string) => void;
+}): Promise<{ ok: true } | { ok: false; message: string }> => {
+  if (options.copyFiles.length === 0) {
+    return { ok: true };
+  }
+
+  const canonicalRoot = await realpath(options.projectRoot);
+  const plan: PlannedCopyFile[] = [];
+  const missingEntries: string[] = [];
+
+  // Phase 1: Validate every copyFiles entry before copying any file so a
+  // later escaping entry never leaves partial copies behind.
+  for (const entry of options.copyFiles) {
+    // oxlint-disable-next-line no-await-in-loop -- Validate entries sequentially in configured order.
+    const planned = await planWorkspaceCopyEntry({
+      canonicalRoot,
+      worktreePath: options.worktreePath,
+      entry,
+      plan,
+      missingEntries,
+    });
+
+    if (!planned.ok) {
+      return planned;
+    }
+  }
+
+  // Phase 2: Emit notices for missing entries and execute the validated copy plan.
+  for (const missing of missingEntries) {
+    options.onNotice(
+      `Notice: Skipping missing workspace copyFiles entry "${missing}".`
+    );
+  }
+
+  for (const item of plan) {
+    if (item.isDirectory) {
+      // oxlint-disable-next-line no-await-in-loop -- Sequential copy preserves deterministic order.
+      await mkdir(item.destPath, { recursive: true });
+      continue;
+    }
+
+    // oxlint-disable-next-line no-await-in-loop -- Sequential copy preserves deterministic order.
+    await mkdir(path.dirname(item.destPath), { recursive: true });
+    // oxlint-disable-next-line no-await-in-loop -- Sequential copy preserves deterministic order.
+    await copyFile(item.realSource, item.destPath);
+  }
+
+  return { ok: true };
+};
+
+const createWorktreeTeardown = (options: {
+  projectRoot: string;
+  worktreePath: string;
+  keepWorktree: boolean;
+  gitEnv: NodeJS.ProcessEnv;
+  redactor: SecretRedactor;
+  onNotice: (line: string) => void;
+}): (() => Promise<void>) => {
+  let tornDown = false;
+
+  return async (): Promise<void> => {
+    if (tornDown) {
+      return;
+    }
+
+    tornDown = true;
+
+    if (options.keepWorktree) {
+      options.onNotice(
+        `Preserved worktree at ${options.worktreePath} (--keep-worktree). Remove with: git worktree remove ${quoteShellArg(options.worktreePath)}`
+      );
+
+      return;
+    }
+
+    const removeResult = await runGit({
+      args: ["worktree", "remove", "--force", options.worktreePath],
+      cwd: options.projectRoot,
+      env: options.gitEnv,
+    });
+
+    if (removeResult.status !== "exited" || removeResult.exitCode !== 0) {
+      const excerpt = formatGitFailureExcerpt(removeResult, options.redactor);
+
+      options.onNotice(
+        `Warning: Failed to remove worktree at ${options.worktreePath}${excerpt === undefined ? "." : `: ${excerpt}`}`
+      );
+    }
+
+    await runGit({
+      args: ["worktree", "prune"],
+      cwd: options.projectRoot,
+      env: options.gitEnv,
+    });
+  };
+};
+
+const resolveConfiguredBaseBranch = async (
+  options: ProvisionWorktreeOptions,
+  gitEnv: NodeJS.ProcessEnv
+): Promise<
+  { ok: true; baseBranch: string } | { ok: false; kind: "interrupted" }
+> => {
+  if (options.worktreeConfig.baseBranch.mode === "branch") {
+    return { ok: true, baseBranch: options.worktreeConfig.baseBranch.name };
+  }
+
+  return await resolveAutoBaseBranch({
+    projectRoot: options.projectRoot,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    fetchDefaultBranch: options.fetchDefaultBranch,
+  });
+};
+
+const runCheckedGitStep = async (options: {
+  args: readonly string[];
+  cwd: string;
+  gitEnv: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  redactor: SecretRedactor;
+  interruptedMessage: string;
+  failedMessage: string;
+}): Promise<
+  | { ok: true; stdout: string }
+  | { ok: false; kind: "interrupted"; message: string }
+  | { ok: false; kind: "failed"; message: string; excerpt?: string }
+> => {
+  const result = await runGit({
+    args: options.args,
+    cwd: options.cwd,
+    env: options.gitEnv,
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+  });
+
+  if (
+    result.status === "interrupted" ||
+    isAnySignalAborted(options.signal, options.forceKillSignal)
+  ) {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: options.interruptedMessage,
+    };
+  }
+
+  if (result.status !== "exited" || result.exitCode !== 0) {
+    return {
+      ok: false,
+      kind: "failed",
+      message: options.failedMessage,
+      excerpt: formatGitFailureExcerpt(result, options.redactor),
+    };
+  }
+
+  return { ok: true, stdout: result.stdout };
+};
+
+const formatSetupCommandFailureMessage = (
+  setupResult: Extract<CommandExecutionResult, { ok: false }>
+): string => {
+  if (setupResult.status === "timed_out") {
+    return `Workspace setup command timed out after ${setupResult.timeoutSeconds}s.`;
+  }
+
+  if (setupResult.status === "error") {
+    return `Workspace setup command failed (${setupResult.errorMessage}).`;
+  }
+
+  if (setupResult.status === "failed") {
+    const detail =
+      setupResult.exitCode === null
+        ? `terminated by signal ${setupResult.signal ?? "unknown"}`
+        : `exited with code ${setupResult.exitCode}`;
+
+    return `Workspace setup command failed (${detail}).`;
+  }
+
+  return "Workspace setup command was interrupted.";
+};
+
+const runWorktreeSetupCommand = async (options: {
+  worktreeConfig: WorkspaceWorktree;
+  worktreePath: string;
+  worktreeEnv: NodeJS.ProcessEnv;
+  auth: ResolvedGitHubAuth;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  redactor: SecretRedactor;
+  runCommandProcess?: ShellCommandProcessRunner;
+}): Promise<
+  | { ok: true }
+  | { ok: false; kind: "interrupted"; message: string }
+  | { ok: false; kind: "failed"; message: string; excerpt?: string }
+> => {
+  if (options.worktreeConfig.setup.mode !== "command") {
+    return { ok: true };
+  }
+
+  const setupResult = await runShellCommand({
+    command: options.worktreeConfig.setup.command,
+    cwd: options.worktreePath,
+    auth: options.auth,
+    timeoutSeconds: options.worktreeConfig.setup.timeoutSeconds,
+    env: options.worktreeEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    runProcess: options.runCommandProcess,
+  });
+
+  if (setupResult.ok) {
+    return { ok: true };
+  }
+
+  if (setupResult.status === "interrupted") {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: "Workspace setup command was interrupted.",
+    };
+  }
+
+  return {
+    ok: false,
+    kind: "failed",
+    message: formatSetupCommandFailureMessage(setupResult),
+    excerpt: formatCommandFailureExcerpt(setupResult),
+  };
+};
+
+export const provisionWorktree = async (
+  options: ProvisionWorktreeOptions
+): Promise<ProvisionWorktreeResult> => {
+  if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: "Worktree provisioning was interrupted.",
+    };
+  }
+
+  const gitEnv = buildGitHubChildEnv(options.auth, options.env);
+  const resolvedBase = await resolveConfiguredBaseBranch(options, gitEnv);
+
+  if (!resolvedBase.ok) {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: "Worktree provisioning was interrupted.",
+    };
+  }
+
+  const { baseBranch } = resolvedBase;
+
+  const fetchStep = await runCheckedGitStep({
+    args: ["fetch", "origin", baseBranch],
+    cwd: options.projectRoot,
+    gitEnv,
+    timeoutMs: GIT_FETCH_TIMEOUT_MS,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage: `Worktree provisioning was interrupted while fetching origin/${baseBranch}.`,
+    failedMessage: `Failed to fetch \`origin/${baseBranch}\` before creating worktree.`,
+  });
+
+  if (!fetchStep.ok) {
+    return fetchStep;
+  }
+
+  const pruneStep = await runCheckedGitStep({
+    args: ["worktree", "prune"],
+    cwd: options.projectRoot,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage:
+      "Worktree provisioning was interrupted while pruning worktrees.",
+    failedMessage:
+      "Failed to run `git worktree prune` before creating worktree.",
+  });
+
+  if (!pruneStep.ok) {
+    return pruneStep;
+  }
+
+  const repoDir = await ensureWorktreeParentDirs({
+    owner: options.originRepo.owner,
+    repo: options.originRepo.repo,
+    env: options.env,
+    homeDir: options.homeDir,
+  });
+
+  const targetWorktreePath = path.join(
+    repoDir,
+    sanitizePathSegment(options.runSlug)
+  );
+
+  const addStep = await runCheckedGitStep({
+    args: [
+      "worktree",
+      "add",
+      "--detach",
+      targetWorktreePath,
+      `origin/${baseBranch}`,
+    ],
+    cwd: options.projectRoot,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage:
+      "Worktree provisioning was interrupted while creating worktree.",
+    failedMessage: `Failed to create detached worktree at \`origin/${baseBranch}\`.`,
+  });
+
+  if (!addStep.ok) {
+    return addStep;
+  }
+
+  const worktreePath = await realpath(targetWorktreePath);
+
+  const teardown = createWorktreeTeardown({
+    projectRoot: options.projectRoot,
+    worktreePath,
+    keepWorktree: options.keepWorktree,
+    gitEnv,
+    redactor: options.redactor,
+    onNotice: options.onNotice,
+  });
+
+  const commonDirStep = await runCheckedGitStep({
+    args: ["rev-parse", "--git-common-dir"],
+    cwd: worktreePath,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage:
+      "Worktree provisioning was interrupted while resolving git common directory.",
+    failedMessage: "Failed to resolve git common directory for worktree.",
+  });
+
+  if (!commonDirStep.ok) {
+    await teardown();
+
+    return commonDirStep;
+  }
+
+  const rawCommonDir = commonDirStep.stdout.trim();
+
+  if (rawCommonDir.length === 0) {
+    await teardown();
+
+    return {
+      ok: false,
+      kind: "failed",
+      message: "Failed to resolve git common directory for worktree.",
+    };
+  }
+
+  const gitCommonDir = await realpath(path.resolve(worktreePath, rawCommonDir));
+
+  const copyResult = await copyWorkspaceFiles({
+    projectRoot: options.projectRoot,
+    worktreePath,
+    copyFiles: options.worktreeConfig.copyFiles,
+    onNotice: options.onNotice,
+  });
+
+  if (!copyResult.ok) {
+    await teardown();
+
+    return {
+      ok: false,
+      kind: "failed",
+      message: copyResult.message,
+    };
+  }
+
+  const worktreeEnv: NodeJS.ProcessEnv = {
+    ...options.env,
+    [HOPPER_WORKSPACE_MODE_ENV]: "worktree",
+    [HOPPER_BASE_BRANCH_ENV]: baseBranch,
+  };
+
+  const setupStep = await runWorktreeSetupCommand({
+    worktreeConfig: options.worktreeConfig,
+    worktreePath,
+    worktreeEnv,
+    auth: options.auth,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    runCommandProcess: options.runCommandProcess,
+  });
+
+  if (!setupStep.ok) {
+    await teardown();
+
+    return setupStep;
+  }
+
+  return {
+    ok: true,
+    worktree: {
+      worktreePath,
+      baseBranch,
+      gitCommonDir,
+      env: worktreeEnv,
+      teardown,
+    },
+  };
+};

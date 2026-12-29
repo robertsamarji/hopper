@@ -4366,4 +4366,95 @@ describe("createFakeAgyTurnTransport", () => {
 
     expect(promptError).toContain("promptTurn was called without a stub");
   });
+
+  it("passes --add-dir to both agy acp and agy summarize invocations only when addDirs is provided", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-add-dir-1",
+          finalChunks: ["Done."],
+        },
+        {
+          sessionId: "sess-no-add-dir-1",
+          finalChunks: ["Done."],
+        },
+      ],
+      printTurns: [
+        {
+          conversationId: "sess-add-dir-1",
+          response: "Summary with add-dir.",
+        },
+        {
+          conversationId: "sess-no-add-dir-1",
+          response: "Summary without add-dir.",
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const withAddDirPrompt = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Work in worktree",
+      cwd: harness.rootDir,
+      addDirs: ["/tmp/repo/.git"],
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(withAddDirPrompt.ok).toBe(true);
+
+    const withAddDirSummary = await transport.summarizeTurn({
+      conversationId: "sess-add-dir-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 30,
+      cwd: harness.rootDir,
+      addDirs: ["/tmp/repo/.git"],
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(withAddDirSummary.ok).toBe(true);
+
+    const withoutAddDirPrompt = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Work in place",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(withoutAddDirPrompt.ok).toBe(true);
+
+    const withoutAddDirSummary = await transport.summarizeTurn({
+      conversationId: "sess-no-add-dir-1",
+      model: "gemini-4-hydrogen-low",
+      timeoutSeconds: 30,
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(withoutAddDirSummary.ok).toBe(true);
+
+    const calls = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "invocation");
+
+    expect(calls).toHaveLength(4);
+
+    const [acpWith, sumWith, acpWithout, sumWithout] = calls;
+
+    expect(acpWith?.args).toContain("--add-dir");
+    expect(acpWith?.args).toContain("/tmp/repo/.git");
+    expect(sumWith?.args).toContain("--add-dir");
+    expect(sumWith?.args).toContain("/tmp/repo/.git");
+
+    expect(acpWithout?.args).not.toContain("--add-dir");
+    expect(sumWithout?.args).not.toContain("--add-dir");
+  });
 });

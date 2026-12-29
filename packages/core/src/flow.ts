@@ -22,7 +22,6 @@ import type {
 } from "./flow-progress.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import { isSystemicGitHubFetchFailure } from "./github-issues.ts";
-import type { WorkspaceConfig } from "./hopper-config-schema.ts";
 import { createRunHost } from "./run-host.ts";
 import type { RunHost } from "./run-host.ts";
 import {
@@ -38,6 +37,7 @@ import {
 import type {
   ExecuteIssueRunResult,
   ProjectPreflightSuccess,
+  ResolvedWorkspaceExecution,
   RunExecutionSession,
   RunSignalScope,
   WorkspaceFlagInput,
@@ -598,7 +598,7 @@ const resolveFinalStatus = (state: FlowLoopState): FlowFinalStatus => {
 
 const executeAuthenticatedFlow = async (params: {
   preflight: ProjectPreflightSuccess;
-  workspaceMode: WorkspaceConfig["mode"];
+  workspace: ResolvedWorkspaceExecution;
   inputs: ValidatedFlowInputs;
   auth: ResolvedGitHubAuth;
   initialQueue: FlowQueueSnapshot;
@@ -608,7 +608,7 @@ const executeAuthenticatedFlow = async (params: {
 }): Promise<FlowCommandResult> => {
   const {
     preflight,
-    workspaceMode,
+    workspace,
     inputs,
     auth,
     initialQueue,
@@ -642,7 +642,7 @@ const executeAuthenticatedFlow = async (params: {
     selectedPipeline: preflight.selectedPipeline,
     promptSnapshot: preflight.promptSnapshot,
     auth,
-    workspaceMode,
+    workspace,
     trigger: "flow",
     flowId,
     agentQuestionPolicy: { mode: "unattended", context: "flow" },
@@ -822,7 +822,7 @@ export const executeFlow = async (
   // 9-11. Allocate flowId, open session, run sequential loop, print summary
   return await executeAuthenticatedFlow({
     preflight,
-    workspaceMode: resolvedWorkspace.mode,
+    workspace: resolvedWorkspace.workspace,
     inputs,
     auth: discovery.auth,
     initialQueue: discovery.queue,
