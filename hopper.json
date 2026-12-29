@@ -3,7 +3,18 @@
   "version": 1,
   "defaultPipeline": "implement-and-ship-shared",
   "workspace": {
-    "mode": "in-place"
+    "mode": "worktree",
+    "baseBranch": {
+      "mode": "auto"
+    },
+    "copyFiles": [],
+    "setup": {
+      "mode": "command",
+      "command": "bun install --frozen-lockfile",
+      "timeoutSeconds": 300
+    },
+    "cleanup": "on-success",
+    "requireCleanExit": true
   },
   "flow": {
     "includeLabels": {

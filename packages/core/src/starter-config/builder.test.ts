@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -142,6 +142,14 @@ describe("buildStarterConfig", () => {
     expect(built.config.$schema).toBe(STARTER_CONFIG_SCHEMA_URL);
     expect(built.config.version).toBe(1);
     expect(built.config.defaultPipeline).toBe(STARTER_CONFIG_ISOLATED_PIPELINE);
+    expect(built.config.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: { mode: "none" },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
     expect(Object.keys(built.config.pipelines)).toEqual([
       "implement-and-ship-isolated",
       "implement-and-ship-shared",
@@ -451,6 +459,39 @@ describe("buildStarterConfig", () => {
     expect(manifestPromptPaths).toEqual(configPromptPaths);
   });
 
+  it("emits worktree workspace with explicit detected setup command", () => {
+    const built = buildStarterConfig({
+      primaryModel: "gemini-4-neon-high",
+      summarizerModel: "gemini-helium-low",
+      scripts: {
+        check: "bun run check",
+        typecheck: "bun run typecheck",
+        test: "bun test",
+      },
+      workspaceSetup: {
+        mode: "command",
+        command: "bun install --frozen-lockfile",
+        timeoutSeconds: 300,
+      },
+    });
+
+    expect(built.config.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: {
+        mode: "command",
+        command: "bun install --frozen-lockfile",
+        timeoutSeconds: 300,
+      },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
+
+    const parsedConfig = HopperConfigSchema.parse(JSON.parse(built.configJson));
+    expect(parsedConfig.workspace).toEqual(built.config.workspace);
+  });
+
   it("allows overriding defaultPipeline to implement-and-ship-shared while still declaring both Pipelines", () => {
     const built = buildStarterConfig({
       primaryModel: "gemini-4-neon-high",
@@ -485,6 +526,11 @@ describe("buildStarterConfig", () => {
           check: "bun run check",
           typecheck: "bun run typecheck",
           test: "bun test",
+        },
+        workspaceSetup: {
+          mode: "command",
+          command: "bun install --frozen-lockfile",
+          timeoutSeconds: 300,
         },
       });
 
@@ -583,5 +629,91 @@ describe("buildStarterConfig", () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("updates Starter Config and repository review and ship prompts for worktree mode", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "../../../..");
+
+    const assetsByPath = new Map(
+      getStarterConfigPromptAssets().map((asset) => [
+        asset.relativePath,
+        asset.content,
+      ])
+    );
+
+    const reviewPromptPaths = [
+      ".hopper/prompts/review-standards.md",
+      ".hopper/prompts/review-spec.md",
+      ".hopper/prompts/code-review-shared.md",
+    ];
+
+    await Promise.all(
+      reviewPromptPaths.map(async (relativePath) => {
+        const starterContent = assetsByPath.get(relativePath);
+
+        const repoContent = await readFile(
+          path.join(repoRoot, relativePath),
+          "utf-8"
+        );
+
+        for (const content of [starterContent, repoContent]) {
+          expect(content).toBeDefined();
+          expect(content).toContain("HOPPER_BASE_BRANCH");
+          expect(content).toContain("refs/remotes/origin/<base>");
+          expect(content).toContain("origin/<base>");
+          expect(content).toContain("<base-ref>");
+        }
+      })
+    );
+
+    const starterShip = assetsByPath.get(".hopper/prompts/ship.md");
+
+    const repoShip = await readFile(
+      path.join(repoRoot, ".hopper/prompts/ship.md"),
+      "utf-8"
+    );
+
+    for (const content of [starterShip, repoShip]) {
+      expect(content).toBeDefined();
+      expect(content).toContain("HOPPER_BASE_BRANCH");
+      expect(content).toContain("detached `HEAD`");
+      expect(content).toContain("HOPPER_WORKSPACE_MODE=worktree");
+      expect(content).toContain("HOPPER_WORKSPACE_MODE=in-place");
+      expect(content).toContain("git push origin --delete <branch>");
+      expect(content).toContain(
+        "git fetch origin <base> && git checkout <base> && git pull --ff-only"
+      );
+    }
+  });
+
+  it("validates the repository hopper.json in worktree mode with bun install --frozen-lockfile", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "../../../..");
+    const loadResult = await loadHopperConfig({ cwd: repoRoot });
+
+    expect(loadResult.ok).toBe(true);
+
+    if (!loadResult.ok) {
+      throw new Error("Expected repository hopper.json to load cleanly");
+    }
+
+    expect(loadResult.config.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: {
+        mode: "command",
+        command: "bun install --frozen-lockfile",
+        timeoutSeconds: 300,
+      },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
+
+    const fsPreflight = await runPromptFilesystemPreflight(loadResult.config, {
+      projectRoot: loadResult.projectRoot,
+      configPath: loadResult.configPath,
+    });
+
+    expect(fsPreflight.ok).toBe(true);
   });
 });

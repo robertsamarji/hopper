@@ -1307,12 +1307,25 @@ describe("hopper setup (interactive)", () => {
     );
 
     expect(parsed.defaultPipeline).toBe("implement-and-ship-shared");
+    expect(parsed.workspace).toEqual({
+      mode: "worktree",
+      baseBranch: { mode: "auto" },
+      copyFiles: [],
+      setup: { mode: "none" },
+      cleanup: "on-success",
+      requireCleanExit: true,
+    });
 
     const stdout = out.stdoutLines.join("\n");
     expect(stdout).toContain("Choose your default Pipeline");
     expect(stdout).toContain(
       "    implement-and-ship-isolated (isolated)\n    implement-and-ship-shared (shared) [default]"
     );
+    expect(stdout).toContain("  Workspace:\n");
+    expect(stdout).toContain(
+      "    mode: worktree (baseBranch: auto, cleanup: on-success, requireCleanExit: true)"
+    );
+    expect(stdout).toContain("    setup: none");
     expect(stdout).toContain(`  Starter Config: created (${configPath})`);
   });
 

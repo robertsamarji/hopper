@@ -15,6 +15,7 @@ import {
   STARTER_CONFIG_DEFAULT_PIPELINE,
   STARTER_CONFIG_ISOLATED_PIPELINE,
   STARTER_CONFIG_SHARED_PIPELINE,
+  STARTER_CONFIG_WORKSPACE_DEFAULTS,
 } from "./builder.ts";
 import type {
   BuiltStarterConfig,
@@ -22,6 +23,8 @@ import type {
 } from "./builder.ts";
 import { detectStarterConfigScripts } from "./scripts.ts";
 import type { StarterConfigScriptDetectionResult } from "./scripts.ts";
+import { detectStarterWorkspaceSetup } from "./workspace-setup.ts";
+import type { StarterConfigWorkspaceSetupDetectionResult } from "./workspace-setup.ts";
 import {
   inspectStarterConfigWriteTargets,
   STARTER_CONFIG_FORCE_HINT,
@@ -121,6 +124,7 @@ export interface ScaffoldStarterConfigSuccess {
   summarizerModel: string;
   plan: readonly StarterConfigWritePlanEntry[];
   scriptDetection: StarterConfigScriptDetectionResult;
+  workspaceSetup: StarterConfigWorkspaceSetupDetectionResult;
 }
 
 export interface ScaffoldStarterConfigCancelled {
@@ -151,6 +155,7 @@ export interface FormatStarterConfigSummaryInput {
   summarizerModel: string;
   plan: readonly StarterConfigWritePlanEntry[];
   scriptDetection: StarterConfigScriptDetectionResult;
+  workspaceSetup: StarterConfigWorkspaceSetupDetectionResult;
 }
 
 interface LiveAgyCatalog {
@@ -610,6 +615,16 @@ const resolveStarterConfigModels = async (
   );
 };
 
+const formatWorkspaceSetupSummary = (
+  workspaceSetup: StarterConfigWorkspaceSetupDetectionResult
+): string => {
+  if (workspaceSetup.setup.mode === "none") {
+    return "none";
+  }
+
+  return `${workspaceSetup.setup.command} (from ${workspaceSetup.detectedFile})`;
+};
+
 export const formatStarterConfigSummary = (
   input: FormatStarterConfigSummaryInput
 ): string => {
@@ -644,7 +659,10 @@ export const formatStarterConfigSummary = (
     "  Commands:",
     `    check: ${input.scriptDetection.scripts.check.command} (${input.scriptDetection.scripts.check.source})`,
     `    typecheck: ${input.scriptDetection.scripts.typecheck.command} (${input.scriptDetection.scripts.typecheck.source})`,
-    `    test: ${input.scriptDetection.scripts.test.command} (${input.scriptDetection.scripts.test.source})`
+    `    test: ${input.scriptDetection.scripts.test.command} (${input.scriptDetection.scripts.test.source})`,
+    "  Workspace:",
+    `    mode: ${STARTER_CONFIG_WORKSPACE_DEFAULTS.mode} (baseBranch: ${STARTER_CONFIG_WORKSPACE_DEFAULTS.baseBranch.mode}, cleanup: ${STARTER_CONFIG_WORKSPACE_DEFAULTS.cleanup}, requireCleanExit: ${STARTER_CONFIG_WORKSPACE_DEFAULTS.requireCleanExit})`,
+    `    setup: ${formatWorkspaceSetupSummary(input.workspaceSetup)}`
   );
 
   if (input.scriptDetection.warnings.length > 0) {
@@ -669,6 +687,7 @@ interface ScaffoldExecutionInput {
   primaryModel: string;
   summarizerModel: string;
   scriptDetection: StarterConfigScriptDetectionResult;
+  workspaceSetup: StarterConfigWorkspaceSetupDetectionResult;
   force: boolean;
   fs?: Partial<StarterConfigFilesystemAdapter>;
   stdout: (line: string) => void;
@@ -692,6 +711,7 @@ const finalizeScaffoldSuccess = (
       summarizerModel: input.summarizerModel,
       plan: resolved.plan,
       scriptDetection: input.scriptDetection,
+      workspaceSetup: input.workspaceSetup,
     })
   );
 
@@ -706,6 +726,7 @@ const finalizeScaffoldSuccess = (
     summarizerModel: input.summarizerModel,
     plan: resolved.plan,
     scriptDetection: input.scriptDetection,
+    workspaceSetup: input.workspaceSetup,
   };
 };
 
@@ -901,12 +922,12 @@ export const scaffoldStarterConfig = async (
 
   const { location } = preflightLocation;
 
-  const scriptDetection = await detectStarterConfigScripts(
-    location.projectRoot,
-    {
+  const [scriptDetection, workspaceSetup] = await Promise.all([
+    detectStarterConfigScripts(location.projectRoot, {
       readFile: options.readPackageJsonFile,
-    }
-  );
+    }),
+    detectStarterWorkspaceSetup(location.projectRoot),
+  ]);
 
   const built = buildStarterConfig({
     defaultPipeline,
@@ -917,6 +938,7 @@ export const scaffoldStarterConfig = async (
       typecheck: scriptDetection.scripts.typecheck.command,
       test: scriptDetection.scripts.test.command,
     },
+    workspaceSetup: workspaceSetup.setup,
   });
 
   const sharedInput = {
@@ -926,6 +948,7 @@ export const scaffoldStarterConfig = async (
     primaryModel: models.primaryModel,
     summarizerModel: models.summarizerModel,
     scriptDetection,
+    workspaceSetup,
     force,
     fs: options.fs,
     stdout,

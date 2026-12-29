@@ -12,13 +12,15 @@ Coordinate parallel, read-only standards and specification compliance reviews fo
 
 ## 1. Resolve Base Branch and Check for Changes
 
-1. Resolve the repository's default branch `<base>`:
-   - Try `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix.
+1. Resolve the base branch `<base>` and diff ref `<base-ref>`:
+   - If `HOPPER_BASE_BRANCH` is set and non-empty, use it as `<base>`.
+   - Otherwise, try `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix.
    - If that fails, try `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`.
-   - If both fail, fall back to `main`.
-2. Check whether there are any changes relative to `<base>`:
+   - If all fail, fall back to `main`.
+   - Resolve `<base-ref>`: if `git rev-parse --verify --quiet "refs/remotes/origin/<base>"` succeeds, use `origin/<base>`; otherwise fall back to `<base>` (preferring `origin/<base>` avoids false diffs against a stale local `<base>` branch).
+2. Check whether there are any changes relative to `<base-ref>`:
    - Run `git status --porcelain`.
-   - If the working tree has staged or unstaged tracked changes, check `git diff <base>`; otherwise check `git diff <base>...HEAD`.
+   - If the working tree has staged or unstaged tracked changes, check `git diff <base-ref>`; otherwise check `git diff <base-ref>...HEAD`.
    - List untracked files with `git ls-files --others --exclude-standard`.
    - If both the diff and the untracked file list are empty, output `NO CHANGES` and stop immediately without spawning sub-agents.
 
@@ -32,16 +34,16 @@ Coordinate parallel, read-only standards and specification compliance reviews fo
 Launch **two parallel `research` sub-agents** (`Model: "inherit"`) in a single turn. Output no filler text while waiting for them to complete:
 
 1. **Standards reviewer** (`research`, `Model: "inherit"`):
-   - Instruct it to read `.hopper/prompts/review-standards.md` and apply its full rubric, rules, and output format for issue `#{{issue.number}}` using the resolved `<base>`.
+   - Instruct it to read `.hopper/prompts/review-standards.md` and apply its full rubric, rules, and output format for issue `#{{issue.number}}` using the resolved `<base-ref>` (preferring `origin/<base>` over `<base>`).
 2. **Spec compliance reviewer** (`research`, `Model: "inherit"`):
-   - Instruct it to read `.hopper/prompts/review-spec.md` and apply its full rubric, rules, and output format for issue `#{{issue.number}}` using the resolved `<base>`.
+   - Instruct it to read `.hopper/prompts/review-spec.md` and apply its full rubric, rules, and output format for issue `#{{issue.number}}` using the resolved `<base-ref>` (preferring `origin/<base>` over `<base>`).
    - Inline the verbatim `<hopper-issue>` and `<hopper-parent-issue>` (if applicable) blocks directly in the sub-agent prompt, because `research` sub-agents run without network access and cannot call `gh`.
 
 ### Git Worktree Sandbox Fallback
 
 If either `research` sub-agent reports that `git` failed due to worktree sandbox restrictions (for example, when `.git` points outside the workspace):
 
-1. Capture the diff against `<base>` (`git diff <base>` if tracked working-tree changes exist, otherwise `git diff <base>...HEAD`) and the untracked file list (`git ls-files --others --exclude-standard`) yourself in the parent turn.
+1. Capture the diff against `<base-ref>` (`git diff <base-ref>` if tracked working-tree changes exist, otherwise `git diff <base-ref>...HEAD`) and the untracked file list (`git ls-files --others --exclude-standard`) yourself in the parent turn.
 2. Re-invoke only the affected `research` sub-agent (`Model: "inherit"`) with the captured diff and untracked file list provided directly in its prompt.
 
 ## 4. Output Format
