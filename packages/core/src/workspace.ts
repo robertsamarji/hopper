@@ -57,6 +57,21 @@ export interface ProvisionWorktreeOptions {
   onNotice: (line: string) => void;
 }
 
+export interface AttachWorktreeOptions {
+  projectRoot: string;
+  worktreePath: string;
+  baseBranch: string | null;
+  worktreeConfig: WorkspaceWorktree;
+  keepWorktree: boolean;
+  auth: ResolvedGitHubAuth;
+  env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  forceKillSignal?: AbortSignal;
+  redactor: SecretRedactor;
+  fetchDefaultBranch: () => Promise<string | null>;
+  onNotice: (line: string) => void;
+}
+
 export type WorktreeRunOutcome = "succeeded" | "failed" | "interrupted";
 
 export type WorktreeFinalizationResult =
@@ -108,6 +123,35 @@ const quoteShellArg = (value: string): string => {
 
 export const resolveWorktreesRootDir = (options: XdgPathOptions = {}): string =>
   path.join(resolveStateDir(options), WORKTREES_DIR_NAME);
+
+export const resolveLegacyWorktreePath = (options: {
+  owner: string;
+  repo: string;
+  issueNumber: number;
+  runId: string;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}): string => {
+  const worktreesRoot = resolveWorktreesRootDir({
+    env: options.env,
+    homeDir: options.homeDir,
+  });
+
+  const repoDir = path.join(
+    worktreesRoot,
+    sanitizePathSegment(`${options.owner}-${options.repo}`)
+  );
+
+  return path.join(
+    repoDir,
+    sanitizePathSegment(
+      generateWorktreeRunSlug({
+        issueNumber: options.issueNumber,
+        runId: options.runId,
+      })
+    )
+  );
+};
 
 export const generateWorktreeRunSlug = (input: {
   issueNumber: number;
@@ -940,7 +984,14 @@ const createWorktreeFinalizer = (
 };
 
 const resolveConfiguredBaseBranch = async (
-  options: ProvisionWorktreeOptions,
+  options: Pick<
+    ProvisionWorktreeOptions,
+    | "projectRoot"
+    | "worktreeConfig"
+    | "signal"
+    | "forceKillSignal"
+    | "fetchDefaultBranch"
+  >,
   gitEnv: NodeJS.ProcessEnv
 ): Promise<
   { ok: true; baseBranch: string } | { ok: false; kind: "interrupted" }
@@ -1266,6 +1317,196 @@ export const provisionWorktree = async (
     ok: true,
     worktree: {
       worktreePath,
+      baseBranch,
+      gitCommonDir,
+      env: worktreeEnv,
+      finalize,
+    },
+  };
+};
+
+export const attachWorktree = async (
+  options: AttachWorktreeOptions
+): Promise<ProvisionWorktreeResult> => {
+  if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+    return {
+      ok: false,
+      kind: "interrupted",
+      message: "Worktree attachment was interrupted.",
+    };
+  }
+
+  let realWorktreePath: string;
+
+  try {
+    realWorktreePath = await realpath(options.worktreePath);
+    const stats = await lstat(realWorktreePath);
+
+    if (!stats.isDirectory()) {
+      return {
+        ok: false,
+        kind: "failed",
+        message: `Preserved worktree path ${options.worktreePath} is not a directory. Start a fresh Run without --resume.`,
+      };
+    }
+  } catch (error) {
+    const code = error instanceof Error ? getErrnoCodeFromError(error) : null;
+
+    if (code === "ENOENT") {
+      return {
+        ok: false,
+        kind: "failed",
+        message: `Preserved worktree at ${options.worktreePath} no longer exists. Start a fresh Run without --resume.`,
+      };
+    }
+
+    const detail = error instanceof Error ? error.message : String(error);
+
+    return {
+      ok: false,
+      kind: "failed",
+      message: `Failed to inspect preserved worktree at ${options.worktreePath}: ${detail}`,
+    };
+  }
+
+  const realProjectRoot = await realpath(options.projectRoot);
+
+  if (realWorktreePath === realProjectRoot) {
+    return {
+      ok: false,
+      kind: "failed",
+      message: `Preserved worktree path ${options.worktreePath} points to the main repository checkout rather than a linked worktree.`,
+    };
+  }
+
+  const gitEnv = buildGitHubChildEnv(options.auth, options.env);
+
+  const insideCheck = await runCheckedGitStep({
+    args: ["rev-parse", "--is-inside-work-tree"],
+    cwd: realWorktreePath,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage:
+      "Worktree attachment was interrupted while validating worktree.",
+    failedMessage: `Preserved worktree at ${options.worktreePath} is not a valid git worktree. Start a fresh Run without --resume.`,
+  });
+
+  if (!insideCheck.ok) {
+    return insideCheck;
+  }
+
+  if (insideCheck.stdout.trim() !== "true") {
+    return {
+      ok: false,
+      kind: "failed",
+      message: `Preserved worktree at ${options.worktreePath} is not a valid git worktree. Start a fresh Run without --resume.`,
+    };
+  }
+
+  const worktreeCommonDirStep = await runCheckedGitStep({
+    args: ["rev-parse", "--git-common-dir"],
+    cwd: realWorktreePath,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage:
+      "Worktree attachment was interrupted while resolving git common directory.",
+    failedMessage: `Failed to resolve git common directory for preserved worktree at ${options.worktreePath}.`,
+  });
+
+  if (!worktreeCommonDirStep.ok) {
+    return worktreeCommonDirStep;
+  }
+
+  const projectCommonDirStep = await runCheckedGitStep({
+    args: ["rev-parse", "--git-common-dir"],
+    cwd: realProjectRoot,
+    gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+    redactor: options.redactor,
+    interruptedMessage:
+      "Worktree attachment was interrupted while resolving repository git common directory.",
+    failedMessage:
+      "Failed to resolve git common directory for the main repository.",
+  });
+
+  if (!projectCommonDirStep.ok) {
+    return projectCommonDirStep;
+  }
+
+  const rawWorktreeCommonDir = worktreeCommonDirStep.stdout.trim();
+  const rawProjectCommonDir = projectCommonDirStep.stdout.trim();
+
+  if (rawWorktreeCommonDir.length === 0 || rawProjectCommonDir.length === 0) {
+    return {
+      ok: false,
+      kind: "failed",
+      message: `Failed to validate repository ownership for preserved worktree at ${options.worktreePath}.`,
+    };
+  }
+
+  const gitCommonDir = await realpath(
+    path.resolve(realWorktreePath, rawWorktreeCommonDir)
+  );
+
+  const projectGitCommonDir = await realpath(
+    path.resolve(realProjectRoot, rawProjectCommonDir)
+  );
+
+  if (gitCommonDir !== projectGitCommonDir) {
+    return {
+      ok: false,
+      kind: "failed",
+      message: `Preserved worktree at ${options.worktreePath} does not belong to this repository (${options.projectRoot}).`,
+    };
+  }
+
+  let baseBranch: string;
+
+  if (options.baseBranch !== null && options.baseBranch.trim().length > 0) {
+    baseBranch = options.baseBranch.trim();
+  } else {
+    const resolvedBase = await resolveConfiguredBaseBranch(options, gitEnv);
+
+    if (!resolvedBase.ok) {
+      return {
+        ok: false,
+        kind: "interrupted",
+        message: "Worktree attachment was interrupted.",
+      };
+    }
+
+    ({ baseBranch } = resolvedBase);
+  }
+
+  const worktreeEnv: NodeJS.ProcessEnv = {
+    ...options.env,
+    [HOPPER_WORKSPACE_MODE_ENV]: "worktree",
+    [HOPPER_BASE_BRANCH_ENV]: baseBranch,
+  };
+
+  const lifecycleCtx: WorktreeLifecycleContext = {
+    projectRoot: options.projectRoot,
+    worktreePath: realWorktreePath,
+    baseBranch,
+    gitEnv,
+    redactor: options.redactor,
+    onNotice: options.onNotice,
+  };
+
+  const finalize = createWorktreeFinalizer(lifecycleCtx, {
+    keepWorktree: options.keepWorktree,
+    cleanup: options.worktreeConfig.cleanup,
+  });
+
+  return {
+    ok: true,
+    worktree: {
+      worktreePath: realWorktreePath,
       baseBranch,
       gitCommonDir,
       env: worktreeEnv,

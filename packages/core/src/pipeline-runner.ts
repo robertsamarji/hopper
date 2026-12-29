@@ -163,6 +163,14 @@ export type CompletedStepResult =
   | CompletedPromptStepResult
   | CompletedCommandStepResult;
 
+export interface PipelineInitialState {
+  startStepName: string;
+  runContext: readonly RunContextEntry[];
+  sharedConversationId: string | null;
+  sharedDeliveredCursor: number;
+  stepVisitCounts: ReadonlyMap<string, number>;
+}
+
 export interface RunPipelineOptions {
   pipeline: Pipeline;
   issueNumber: number;
@@ -173,6 +181,7 @@ export interface RunPipelineOptions {
   agyAddDirs?: readonly string[];
   promptSnapshot: ReadonlyMap<string, string>;
   issueContext?: GitHubIssueContext;
+  initialState?: PipelineInitialState;
   redactor?: SecretRedactor;
   signal?: AbortSignal;
   forceKillSignal?: AbortSignal;
@@ -1489,6 +1498,49 @@ const executeCommandStepVisit = async (
   }
 };
 
+interface ResolvedInitialPipelineExecution {
+  startIndex: number;
+  sharedConversationId: string | null;
+  sharedDeliveredCursor: number;
+  stepVisitCounts: Map<string, number>;
+  runContext: RunContextEntry[];
+}
+
+const resolveInitialPipelineExecution = (
+  options: RunPipelineOptions,
+  stepIndexByName: ReadonlyMap<string, number>
+): ResolvedInitialPipelineExecution => {
+  const { initialState } = options;
+
+  if (initialState === undefined) {
+    return {
+      startIndex: 0,
+      sharedConversationId: null,
+      sharedDeliveredCursor: 0,
+      stepVisitCounts: new Map<string, number>(),
+      runContext: [],
+    };
+  }
+
+  const startIndex = stepIndexByName.get(initialState.startStepName);
+
+  if (startIndex === undefined) {
+    throw new Error(
+      `Resume start step ${JSON.stringify(initialState.startStepName)} does not exist in pipeline.`
+    );
+  }
+
+  const isShared = options.pipeline.conversation === "shared";
+
+  return {
+    startIndex,
+    sharedConversationId: isShared ? initialState.sharedConversationId : null,
+    sharedDeliveredCursor: isShared ? initialState.sharedDeliveredCursor : 0,
+    stepVisitCounts: new Map<string, number>(initialState.stepVisitCounts),
+    runContext: [...initialState.runContext],
+  };
+};
+
 export const runPipeline = async (
   options: RunPipelineOptions
 ): Promise<RunPipelineResult> => {
@@ -1535,6 +1587,7 @@ export const runPipeline = async (
   }
 
   const agyTransport = options.agyTransport ?? createAgyTurnTransport();
+  const initial = resolveInitialPipelineExecution(options, stepIndexByName);
 
   const ctx: PipelineExecutionContext = {
     options,
@@ -1543,15 +1596,19 @@ export const runPipeline = async (
     lifecycle,
     issueContext,
     issuePreamble: formatGitHubIssuePreamble(issueContext),
-    sharedConversationId: null,
+    sharedConversationId: initial.sharedConversationId,
     jumpCounts: new Map<string, number>(),
-    stepVisitCounts: new Map<string, number>(),
-    runContext: [],
-    sharedDeliveredCursor: 0,
+    stepVisitCounts: initial.stepVisitCounts,
+    runContext: initial.runContext,
+    sharedDeliveredCursor: initial.sharedDeliveredCursor,
     completedSteps: [],
   };
 
-  let currentIndex = 0;
+  if (ctx.sharedConversationId !== null) {
+    ctx.lifecycle.recordSharedConversation(ctx.sharedConversationId);
+  }
+
+  let currentIndex = initial.startIndex;
 
   while (currentIndex < options.pipeline.steps.length) {
     if (isCancelled(ctx)) {

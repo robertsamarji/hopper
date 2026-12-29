@@ -39,6 +39,11 @@ const makeRun = (
   pipelineName: "implement",
   conversation: "shared",
   sharedConversationId: "conv-shared-1",
+  resumedFromRunId: null,
+  resumedFromStep: null,
+  workspaceMode: null,
+  worktreePath: null,
+  baseBranch: null,
   trigger: "issue",
   flowId: null,
   issue: {
