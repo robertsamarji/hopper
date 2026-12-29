@@ -17,6 +17,8 @@ This is a monorepo managed with Bun workspaces and Turborepo.
 
 ```text
 .
+├── apps/
+│   └── marketing/      # Next.js marketing site
 ├── docs/
 │   ├── adr/            # Architecture Decision Records
 │   ├── agents/         # Agent workflow guides
@@ -135,7 +137,7 @@ macOS signing and notarization require 6 GitHub Actions repository secrets:
 
 ## Creating a New Package
 
-1. Create a new directory under `packages/`.
+1. Create a new directory under `packages/` or `apps/`.
 2. Add a `package.json` with the package name and dependencies.
 3. Add the package to the workspace in root `package.json` if needed.
 4. Run `bun install` to link the workspace.

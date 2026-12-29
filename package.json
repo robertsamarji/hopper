@@ -5,6 +5,7 @@
   "description": "Run configurable sequences of shell commands and AI agent prompts against GitHub issues",
   "author": "",
   "workspaces": [
+    "apps/*",
     "packages/*"
   ],
   "type": "module",
