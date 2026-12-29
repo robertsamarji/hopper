@@ -1,0 +1,97 @@
+---
+title: Run overnight Flows safely
+description: Protect your default branch, switch the Starter Config ship prompt to PR-only mode, run bounded overnight Flows, and triage results in the morning.
+---
+
+Run unattended overnight [Flows](/docs/learn/flows-and-filtering#flow) that leave reviewed pull requests open for human approval instead of auto-merging to `main`.
+
+## What this assumes
+
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Flows and filtering](/docs/learn/flows-and-filtering)
+- [Run Store](/docs/learn/run-store)
+
+## 1. Protect your default branch on GitHub
+
+Before running unattended [Pipelines](/docs/learn/why-hopper#pipeline) where the `ship` [Step](/docs/learn/why-hopper#step) uses `"dangerously-skip"` [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), configure GitHub branch protection or rulesets on `main`:
+
+1. Require a pull request before merging.
+2. Require at least one approving review (or restrict who can merge).
+3. Require your CI status checks to pass before merging.
+4. Block force-pushes and branch deletion on `main`.
+
+## 2. Remove Section 6 auto-merge from `.hopper/prompts/ship.md`
+
+The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) `ship` prompt merges the PR automatically in Section 6 when zero acceptance criteria are `BLOCKED`. To wake up to open PRs instead, replace Section 6 in `.hopper/prompts/ship.md` with a PR-only return step:
+
+```markdown not-checked
+## 6. Leave the Pull Request Open and Return to `main`
+
+1. Leave the pull request open for human review. Do not run `gh pr merge`.
+2. Report the pull request URL and any `BLOCKED` acceptance criteria.
+3. If `git status --porcelain` is empty, return to `main`: `git checkout main && git pull --ff-only`.
+```
+
+Update the opening summary line of `.hopper/prompts/ship.md` to match so the prompt does not instruct the agent to merge.
+
+## 3. Verify your Flow Filter and queue
+
+Confirm your [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) enables [`skipParentIssues`](/docs/reference/config/flow-filter#skipparentissues) and [`skipBlockedIssues`](/docs/reference/config/flow-filter#skipblockedissues) in its [Flow Filter](/docs/learn/flows-and-filtering#flow-filter):
+
+```json schema="FlowFilterSchema"
+{
+  "includeLabels": {
+    "mode": "match-any",
+    "labels": ["ready-for-agent"]
+  },
+  "excludeLabels": {
+    "mode": "any",
+    "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+  },
+  "skipParentIssues": true,
+  "skipBlockedIssues": true,
+  "excludeIssueTypes": {
+    "mode": "none"
+  }
+}
+```
+
+Preview the exact queue before starting:
+
+```bash cli
+hopper flow --dry-run
+```
+
+## 4. Start a bounded overnight Flow
+
+Start with a small [`--limit`](/docs/reference/cli/flow#--limit) and pass [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) so a single failed issue does not stop the rest of the queue:
+
+```bash cli
+hopper flow --limit 3 --continue-on-error --yes
+```
+
+- [`--limit`](/docs/reference/cli/flow#--limit) caps the total number of [Runs](/docs/learn/why-hopper#run) executed in the **Flow**.
+- [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) advances past non-systemic issue failures while still stopping on GitHub auth or rate-limit errors.
+- [`--yes`](/docs/reference/cli/flow#--yes) skips the start confirmation prompt. Mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) still fail cleanly with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds).
+
+## 5. Triage results in the morning
+
+List failed **Runs** from the [Run Store](/docs/learn/run-store#run-store) first:
+
+```bash cli
+hopper runs --status failed
+```
+
+Open the interactive viewer to inspect step outputs, retries, and unanswered **Agent Questions**:
+
+```bash cli
+hopper runs
+```
+
+Re-run any issue that failed on `unattended-agent-question` interactively with [`hopper issue`](/docs/reference/cli/issue) so you can answer the question in your terminal:
+
+```bash cli
+hopper issue 42
+```
+
+For detailed failure triage steps, see [Debug failed Runs](/docs/guides/debug-failed-runs).

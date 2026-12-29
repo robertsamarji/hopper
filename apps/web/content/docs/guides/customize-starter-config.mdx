@@ -1,0 +1,154 @@
+---
+title: Customize the Starter Config
+description: Switch between isolated and shared Conversation Modes, edit .hopper/prompts/*.md files, and update model slugs and timeouts in hopper.json.
+---
+
+Adapt the [Starter Config](/docs/learn/environment-and-starter-config#starter-config) (`hopper.json` and `.hopper/prompts/*.md`) to match your preferred [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), team prompt rules, model slugs, and timeouts.
+
+## What this assumes
+
+- [Context and conversations](/docs/learn/context-and-conversations)
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+
+## 1. Switch between `isolated` and `shared` Conversation Modes
+
+The **Starter Config** declares both `implement-and-ship-isolated` and `implement-and-ship-shared` [Pipelines](/docs/learn/why-hopper#pipeline) in your [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config).
+
+To try the other **Pipeline** for a single [Run](/docs/learn/why-hopper#run) or [Flow](/docs/learn/flows-and-filtering#flow), pass [`--pipeline`](/docs/reference/cli/issue#--pipeline):
+
+```bash cli
+hopper issue 42 --pipeline implement-and-ship-shared
+```
+
+To change the default permanently, update [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline) in `hopper.json`:
+
+```json not-checked
+"defaultPipeline": "implement-and-ship-shared"
+```
+
+When you edit [`conversation`](/docs/reference/config/pipelines-and-steps#conversation) on a custom **Pipeline** directly, match the [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) rules for prompt [Steps](/docs/learn/why-hopper#step):
+
+- `"isolated"` requires [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) (`"none"` or `"summarize"`) on every prompt **Step**.
+- `"shared"` forbids [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) on prompt **Steps** (command **Steps** still declare [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext)).
+
+<Tabs items={["isolated prompt Step", "shared prompt Step"]}>
+  <Tab value="isolated prompt Step">
+    ```json schema="IsolatedPromptStepSchema"
+    {
+      "name": "implement",
+      "type": "prompt",
+      "model": "<primary-model-slug>",
+      "permissions": "auto",
+      "timeoutSeconds": 1200,
+      "prompt": {
+        "source": "file",
+        "path": ".hopper/prompts/implement.md"
+      },
+      "addToContext": {
+        "mode": "summarize",
+        "model": "<summarizer-model-slug>",
+        "timeoutSeconds": 120
+      }
+    }
+    ```
+  </Tab>
+  <Tab value="shared prompt Step">
+    ```json schema="SharedPromptStepSchema"
+    {
+      "name": "implement",
+      "type": "prompt",
+      "model": "<primary-model-slug>",
+      "permissions": "auto",
+      "timeoutSeconds": 1200,
+      "prompt": {
+        "source": "file",
+        "path": ".hopper/prompts/implement.md"
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## 2. Edit `.hopper/prompts/*.md`
+
+All **Starter Config** prompt files live under `.hopper/prompts/` and are referenced by workspace-relative [`prompt`](/docs/reference/config/pipelines-and-steps#prompt) paths:
+
+- `.hopper/prompts/implement.md`
+- `.hopper/prompts/fix-checks.md`
+- `.hopper/prompts/review-standards.md` and `.hopper/prompts/review-spec.md` (`isolated`)
+- `.hopper/prompts/code-review-shared.md` (`shared`)
+- `.hopper/prompts/address-review.md`
+- `.hopper/prompts/verify.md` (`isolated`) and `.hopper/prompts/verify-shared.md` (`shared`)
+- `.hopper/prompts/ship.md`
+
+When editing prompt files:
+
+1. Use [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) anywhere you need the numeric GitHub issue ID.
+2. Rely on the injected [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) ([`<hopper-issue>`](/docs/reference/templates-and-xml#hopper-issue) and [`<hopper-parent-issue>`](/docs/reference/templates-and-xml#hopper-parent-issue)) and [Run Context](/docs/learn/context-and-conversations#run-context) ([`<hopper-run-context>`](/docs/reference/templates-and-xml#hopper-run-context)) instead of instructing the agent to fetch the ticket again.
+3. Keep every prompt file inside the repository root and non-empty UTF-8 so [Preflight](/docs/learn/hopper-config-and-preflight#preflight) passes.
+
+## 3. Update model slugs
+
+Query your installed `agy` catalog for exact case-sensitive slugs:
+
+```bash not-checked
+agy models
+```
+
+Update every [`model`](/docs/reference/config/pipelines-and-steps#model) field in `hopper.json` that you want to change:
+
+1. Prompt **Step** [`model`](/docs/reference/config/pipelines-and-steps#model) fields.
+2. `isolated` prompt **Step** [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) summarizer [`model`](/docs/reference/config/pipelines-and-steps#model) fields.
+3. Command **Step** [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) [`model`](/docs/reference/config/pipelines-and-steps#model) fields.
+
+To regenerate a fresh **Starter Config** with different slugs instead of editing manually, run [`hopper init`](/docs/reference/cli/init) with [`--force`](/docs/reference/cli/init#--force), [`--model`](/docs/reference/cli/init#--model), and [`--summarizer-model`](/docs/reference/cli/init#--summarizer-model):
+
+```bash cli
+hopper init --force --model <primary-model-slug> --summarizer-model <summarizer-model-slug>
+```
+
+## 4. Tune timeouts
+
+Adjust [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) per **Step** and per **Outcome Handler** based on your repository size:
+
+```json schema="CommandStepSchema"
+{
+  "name": "test",
+  "type": "command",
+  "command": "bun run test",
+  "timeoutSeconds": 600,
+  "addToContext": {
+    "mode": "basic"
+  },
+  "onSuccess": {
+    "action": "continue"
+  },
+  "onFail": {
+    "action": "prompt",
+    "model": "<primary-model-slug>",
+    "permissions": "auto",
+    "timeoutSeconds": 420,
+    "prompt": {
+      "source": "file",
+      "path": ".hopper/prompts/fix-checks.md"
+    },
+    "maxOutputChars": 12000,
+    "then": {
+      "action": "retry",
+      "maxRetries": 2
+    }
+  }
+}
+```
+
+- Command **Step** [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) is a wall-clock timeout.
+- Prompt **Step** and prompt **Outcome Handler** [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) tracks active execution time and pauses while waiting for a human to answer an [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
+
+## 5. Verify your changes
+
+Run [`hopper flow`](/docs/reference/cli/flow) with [`--dry-run`](/docs/reference/cli/flow#--dry-run) to validate the updated `hopper.json` and prompt file paths:
+
+```bash cli
+hopper flow --dry-run
+```

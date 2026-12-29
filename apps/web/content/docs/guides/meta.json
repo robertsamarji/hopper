@@ -1,0 +1,10 @@
+{
+  "title": "Guides",
+  "pages": [
+    "configure-non-js-stacks",
+    "run-overnight-flows-safely",
+    "customize-starter-config",
+    "headless-and-ci-setup",
+    "debug-failed-runs"
+  ]
+}

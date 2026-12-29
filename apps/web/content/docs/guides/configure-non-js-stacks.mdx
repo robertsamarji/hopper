@@ -1,0 +1,170 @@
+---
+title: Configure Hopper for Python, Go, or Rust
+description: Replace the Starter Config shell commands with Python, Go, or Rust lint, typecheck, and test gates using validated hopper.json fixtures.
+---
+
+Configure a [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) for a Python, Go, or Rust repository by swapping the command [Steps](/docs/learn/why-hopper#step) in your [Starter Config](/docs/learn/environment-and-starter-config#starter-config) while keeping the prompt files and [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) intact.
+
+## What this assumes
+
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+
+## 1. Scaffold the Starter Config
+
+Run [`hopper init`](/docs/reference/cli/init) at your repository root to generate `hopper.json` and the `.hopper/prompts/` files:
+
+```bash cli
+hopper init
+```
+
+Only script auto-detection reads `package.json`. Command **Steps** execute any `/bin/sh` command on your `PATH`.
+
+## 2. Check available model slugs
+
+List the exact case-sensitive model slugs available to your local `agy` installation before editing `hopper.json`:
+
+```bash not-checked
+agy models
+```
+
+Replace `<primary-model-slug>` and `<summarizer-model-slug>` in the fixtures below with exact slugs from that output.
+
+## 3. Replace the command Steps for your stack
+
+Select your stack below to inspect the command [Steps](/docs/learn/why-hopper#step) and expand the full `hopper.json` fixture.
+
+<Tabs items={["Python", "Go", "Rust"]}>
+  <Tab value="Python">
+    Update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `ruff`, `mypy`, and `pytest`.
+
+    ```json schema="CommandStepSchema"
+    {
+      "name": "check",
+      "type": "command",
+      "command": "ruff check --fix . && ruff format --check .",
+      "timeoutSeconds": 120,
+      "addToContext": {
+        "mode": "basic"
+      },
+      "onSuccess": {
+        "action": "continue"
+      },
+      "onFail": {
+        "action": "prompt",
+        "model": "<primary-model-slug>",
+        "permissions": "auto",
+        "timeoutSeconds": 300,
+        "prompt": {
+          "source": "file",
+          "path": ".hopper/prompts/fix-checks.md"
+        },
+        "maxOutputChars": 12000,
+        "then": {
+          "action": "retry",
+          "maxRetries": 2
+        }
+      }
+    }
+    ```
+
+    <Accordions>
+      <Accordion title="Full hopper.json">
+        <include lang="json" meta='hopper-config title="hopper.json"'>../../examples/guide-python.json</include>
+      </Accordion>
+    </Accordions>
+  </Tab>
+  <Tab value="Go">
+    Update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `golangci-lint`, `go vet`, and `go test -race`.
+
+    ```json schema="CommandStepSchema"
+    {
+      "name": "test",
+      "type": "command",
+      "command": "go test -race ./...",
+      "timeoutSeconds": 300,
+      "addToContext": {
+        "mode": "basic"
+      },
+      "onSuccess": {
+        "action": "continue"
+      },
+      "onFail": {
+        "action": "prompt",
+        "model": "<primary-model-slug>",
+        "permissions": "auto",
+        "timeoutSeconds": 300,
+        "prompt": {
+          "source": "file",
+          "path": ".hopper/prompts/fix-checks.md"
+        },
+        "maxOutputChars": 12000,
+        "then": {
+          "action": "retry",
+          "maxRetries": 2
+        }
+      }
+    }
+    ```
+
+    <Accordions>
+      <Accordion title="Full hopper.json">
+        <include lang="json" meta='hopper-config title="hopper.json"'>../../examples/guide-go.json</include>
+      </Accordion>
+    </Accordions>
+  </Tab>
+  <Tab value="Rust">
+    Update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `cargo fmt`, `cargo clippy`, `cargo check`, and `cargo test`.
+
+    ```json schema="CommandStepSchema"
+    {
+      "name": "check",
+      "type": "command",
+      "command": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+      "timeoutSeconds": 180,
+      "addToContext": {
+        "mode": "basic"
+      },
+      "onSuccess": {
+        "action": "continue"
+      },
+      "onFail": {
+        "action": "prompt",
+        "model": "<primary-model-slug>",
+        "permissions": "auto",
+        "timeoutSeconds": 300,
+        "prompt": {
+          "source": "file",
+          "path": ".hopper/prompts/fix-checks.md"
+        },
+        "maxOutputChars": 12000,
+        "then": {
+          "action": "retry",
+          "maxRetries": 2
+        }
+      }
+    }
+    ```
+
+    <Accordions>
+      <Accordion title="Full hopper.json">
+        <include lang="json" meta='hopper-config title="hopper.json"'>../../examples/guide-rust.json</include>
+      </Accordion>
+    </Accordions>
+  </Tab>
+</Tabs>
+
+## 4. Validate the updated config
+
+Run [`hopper flow`](/docs/reference/cli/flow) with [`--dry-run`](/docs/reference/cli/flow#--dry-run) to verify schema structure, prompt file paths, and [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) rules:
+
+```bash cli
+hopper flow --dry-run
+```
+
+Then run a single issue with [`hopper issue`](/docs/reference/cli/issue) to verify live `agy` [Preflight](/docs/learn/hopper-config-and-preflight#preflight) and your stack commands end to end:
+
+```bash cli
+hopper issue 42
+```
