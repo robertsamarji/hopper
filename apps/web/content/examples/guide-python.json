@@ -3,7 +3,18 @@
   "version": 1,
   "defaultPipeline": "implement-and-ship-isolated",
   "workspace": {
-    "mode": "in-place"
+    "mode": "worktree",
+    "baseBranch": {
+      "mode": "auto"
+    },
+    "copyFiles": [],
+    "setup": {
+      "mode": "command",
+      "command": "uv sync --frozen",
+      "timeoutSeconds": 300
+    },
+    "cleanup": "on-success",
+    "requireCleanExit": true
   },
   "flow": {
     "includeLabels": {

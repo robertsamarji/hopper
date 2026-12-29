@@ -19,7 +19,7 @@ Run [`hopper init`](/docs/reference/cli/init) at your repository root to generat
 hopper init
 ```
 
-Only script auto-detection reads `package.json`. Command **Steps** execute any `/bin/sh` command on your `PATH`.
+Only script and lockfile auto-detection inspects `package.json` and JS lockfiles (setting `workspace.setup` to `{ "mode": "none" }` when none are found). Command **Steps** and `workspace.setup` execute any `/bin/sh` command on your `PATH`.
 
 ## 2. Check available model slugs
 
@@ -37,7 +37,7 @@ Select your stack below to inspect the command [Steps](/docs/learn/why-hopper#st
 
 <Tabs items={["Python", "Go", "Rust"]}>
   <Tab value="Python">
-    Update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `ruff`, `mypy`, and `pytest`.
+    Update [`workspace.setup`](/docs/reference/config/workspace#setup) to bootstrap your Python environment in each isolated worktree (for example, `uv sync --frozen`), and update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `ruff`, `mypy`, and `pytest`.
 
     ```json schema="CommandStepSchema"
     {
@@ -76,7 +76,7 @@ Select your stack below to inspect the command [Steps](/docs/learn/why-hopper#st
     </Accordions>
   </Tab>
   <Tab value="Go">
-    Update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `golangci-lint`, `go vet`, and `go test -race`.
+    Update [`workspace.setup`](/docs/reference/config/workspace#setup) to warm module dependencies in each isolated worktree (`go mod download`), and update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `golangci-lint`, `go vet`, and `go test -race`.
 
     ```json schema="CommandStepSchema"
     {
@@ -115,7 +115,7 @@ Select your stack below to inspect the command [Steps](/docs/learn/why-hopper#st
     </Accordions>
   </Tab>
   <Tab value="Rust">
-    Update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `cargo fmt`, `cargo clippy`, `cargo check`, and `cargo test`.
+    Keep [`workspace.setup`](/docs/reference/config/workspace#setup) at `{ "mode": "none" }` (since `cargo` resolves and builds crates on demand), and update the `check`, `typecheck`, `test`, and `final-checks` [`command`](/docs/reference/config/pipelines-and-steps#command) fields to call `cargo fmt`, `cargo clippy`, `cargo check`, and `cargo test`.
 
     ```json schema="CommandStepSchema"
     {

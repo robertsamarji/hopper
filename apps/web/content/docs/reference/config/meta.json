@@ -2,6 +2,7 @@
   "title": "hopper.json Config",
   "pages": [
     "hopper-json",
+    "workspace",
     "flow-filter",
     "pipelines-and-steps",
     "outcome-handlers"

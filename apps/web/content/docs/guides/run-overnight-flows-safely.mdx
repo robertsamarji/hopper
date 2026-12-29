@@ -1,6 +1,6 @@
 ---
 title: Run overnight Flows safely
-description: Protect your default branch, switch the Starter Config ship prompt to PR-only mode, run bounded overnight Flows, and triage results in the morning.
+description: Protect your default branch, isolate Runs in git worktrees, switch the Starter Config ship prompt to PR-only mode, run bounded overnight Flows, and triage results and preserved worktrees in the morning.
 ---
 
 Run unattended overnight [Flows](/docs/learn/flows-and-filtering#flow) that leave reviewed pull requests open for human approval instead of auto-merging to `main`.
@@ -20,21 +20,47 @@ Before running unattended [Pipelines](/docs/learn/why-hopper#pipeline) where the
 3. Require your CI status checks to pass before merging.
 4. Block force-pushes and branch deletion on `main`.
 
-## 2. Remove Section 6 auto-merge from `.hopper/prompts/ship.md`
+## 2. Keep `worktree` Workspace isolation enabled
 
-The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) `ship` prompt merges the PR automatically in Section 6 when zero acceptance criteria are `BLOCKED`. To wake up to open PRs instead, replace Section 6 in `.hopper/prompts/ship.md` with a PR-only return step:
+The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) configures [`workspace`](/docs/reference/config/workspace) with [`mode: "worktree"`](/docs/reference/config/workspace#mode-worktree), [`cleanup: "on-success"`](/docs/reference/config/workspace#cleanup-on-success), and [`requireCleanExit: true`](/docs/reference/config/workspace#requirecleanexit):
+
+```json schema="WorkspaceWorktreeSchema"
+{
+  "mode": "worktree",
+  "baseBranch": {
+    "mode": "auto"
+  },
+  "copyFiles": [],
+  "setup": {
+    "mode": "command",
+    "command": "bun install --frozen-lockfile",
+    "timeoutSeconds": 300
+  },
+  "cleanup": "on-success",
+  "requireCleanExit": true
+}
+```
+
+- Each **Run** executes in an isolated detached `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` starting from freshly fetched `origin/<base>`, so local edits in your main checkout never collide with overnight **Flows**.
+- After each **Run**, Hopper verifies that the worktree has no uncommitted changes and no unpushed commits relative to `origin/<base>` or upstream. Under `requireCleanExit: true`, a dirty or unpushed exit fails the **Run** instead of silently succeeding, and Hopper never deletes a dirty or unpushed worktree (even under `cleanup: "always"`).
+- Avoid passing `--in-place` for unattended overnight **Flows**. Use `--keep-worktree` only when you intentionally want to keep clean worktrees for inspection.
+
+## 3. Remove Section 6 auto-merge from `.hopper/prompts/ship.md`
+
+The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) `ship` prompt merges the PR automatically in Section 6 when zero acceptance criteria are `BLOCKED`. To wake up to open PRs instead, replace Section 6 in `.hopper/prompts/ship.md` with a PR-only return step that respects `HOPPER_WORKSPACE_MODE` and `HOPPER_BASE_BRANCH`:
 
 ```markdown not-checked
-## 6. Leave the Pull Request Open and Return to `main`
+## 6. Leave the Pull Request Open and Workspace-Aware Teardown
 
 1. Leave the pull request open for human review. Do not run `gh pr merge`.
 2. Report the pull request URL and any `BLOCKED` acceptance criteria.
-3. If `git status --porcelain` is empty, return to `main`: `git checkout main && git pull --ff-only`.
+3. If `HOPPER_WORKSPACE_MODE=worktree`, stay on the pushed ticket branch and skip `git checkout <base> && git pull --ff-only` — Hopper core verifies workspace hygiene and cleans up the worktree automatically.
+4. If `HOPPER_WORKSPACE_MODE=in-place` (or unset) and `git status --porcelain` is empty, return to `<base>`: `git fetch origin <base> && git checkout <base> && git pull --ff-only`.
 ```
 
 Update the opening summary line of `.hopper/prompts/ship.md` to match so the prompt does not instruct the agent to merge.
 
-## 3. Verify your Flow Filter and queue
+## 4. Verify your Flow Filter and queue
 
 Confirm your [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) enables [`skipParentIssues`](/docs/reference/config/flow-filter#skipparentissues) and [`skipBlockedIssues`](/docs/reference/config/flow-filter#skipblockedissues) in its [Flow Filter](/docs/learn/flows-and-filtering#flow-filter):
 
@@ -62,7 +88,7 @@ Preview the exact queue before starting:
 hopper flow --dry-run
 ```
 
-## 4. Start a bounded overnight Flow
+## 5. Start a bounded overnight Flow
 
 Start with a small [`--limit`](/docs/reference/cli/flow#--limit) and pass [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) so a single failed issue does not stop the rest of the queue:
 
@@ -74,7 +100,7 @@ hopper flow --limit 3 --continue-on-error --yes
 - [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) advances past non-systemic issue failures while still stopping on GitHub auth or rate-limit errors.
 - [`--yes`](/docs/reference/cli/flow#--yes) skips the start confirmation prompt. Mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) still fail cleanly with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds).
 
-## 5. Triage results in the morning
+## 6. Triage results and preserved worktrees in the morning
 
 List failed **Runs** from the [Run Store](/docs/learn/run-store#run-store) first:
 
@@ -94,4 +120,6 @@ Re-run any issue that failed on `unattended-agent-question` interactively with [
 hopper issue 42
 ```
 
-For detailed failure triage steps, see [Debug failed Runs](/docs/guides/debug-failed-runs).
+If a **Run** failed, exited dirty, or left unpushed commits, Hopper preserves its worktree under `~/.local/state/hopper/worktrees/` and prints the exact path and cleanup command (`git worktree remove <path>`). Inspect or rescue any changes there, then remove the worktree once you are done.
+
+For detailed failure triage and preserved worktree recovery steps, see [Debug failed Runs](/docs/guides/debug-failed-runs).

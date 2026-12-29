@@ -45,7 +45,7 @@ Execute the default [Pipeline](/docs/learn/why-hopper#pipeline) against a single
 hopper issue 42
 ```
 
-Hopper runs [Preflight](/docs/learn/hopper-config-and-preflight#preflight) checks first, then executes each configured [Step](/docs/learn/why-hopper#step) in order.
+Hopper runs [Preflight](/docs/learn/hopper-config-and-preflight#preflight) checks first, provisions an isolated `git worktree` [Workspace](/docs/reference/config/workspace) (leaving your main checkout untouched), and executes each configured [Step](/docs/learn/why-hopper#step) in order. Pass `--in-place` to run directly in the main checkout or `--keep-worktree` to preserve the worktree for inspection.
 
 ## 4. Preview and run a bounded Flow
 
