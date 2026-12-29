@@ -20,7 +20,18 @@ import {
 
 export const metadata: Metadata = {
   description: MARKETING_METADATA.description,
+  openGraph: {
+    description: MARKETING_METADATA.description,
+    title: MARKETING_METADATA.title,
+    type: "website",
+    url: "/",
+  },
   title: MARKETING_METADATA.title,
+  twitter: {
+    card: "summary_large_image",
+    description: MARKETING_METADATA.description,
+    title: MARKETING_METADATA.title,
+  },
 };
 
 const MarketingPage = async () => {
