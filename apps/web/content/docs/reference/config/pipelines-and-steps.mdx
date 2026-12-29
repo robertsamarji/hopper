@@ -1,0 +1,408 @@
+---
+title: Pipelines and Steps
+description: Reference for Pipeline Conversation Modes, prompt and command Step fields, Permission Modes, prompt sources, and addToContext variants.
+---
+
+Each entry in [`pipelines`](/docs/reference/config/hopper-json#pipelines) declares a [Pipeline](/docs/learn/why-hopper#pipeline) with a [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) and an ordered array of [Steps](/docs/learn/why-hopper#step). Every object rejects unknown keys (`additionalProperties: false`).
+
+## Properties
+
+| Property | Applies to | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| [`conversation`](#conversation) | Pipeline | `"isolated" \| "shared"` | Required | Controls whether prompt **Steps** use fresh or shared `agy` conversations. |
+| [`steps`](#steps) | Pipeline | `Step[]` | Required | Non-empty ordered list of prompt and command **Steps**. |
+| [`name`](#name) | All **Steps** | `string` | Required | Unique case-sensitive **Step** identifier within the **Pipeline**. |
+| [`type`](#type) | All **Steps** | `"prompt" \| "command"` | Required | Discriminator selecting a prompt **Step** or shell command **Step**. |
+| [`model`](#model) | Prompt **Steps** | `string` | Required | Exact case-sensitive `agy models` slug for the prompt turn. |
+| [`permissions`](#permissions) | Prompt **Steps** | `"plan" \| "accept-edits" \| "auto" \| "dangerously-skip"` | Required | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) applied to the `agy acp` turn. |
+| [`timeoutSeconds`](#timeoutseconds) | All **Steps** | `integer >= 1` | Required | Active execution timeout for prompt **Steps**; wall-clock timeout for command **Steps**. |
+| [`prompt`](#prompt) | Prompt **Steps** | `PromptSource` | Required | Inline prompt text or project-relative prompt file reference. |
+| [`addToContext`](#addtocontext) | Isolated prompt **Steps**, all command **Steps** | `object` (`mode` union) | Conditional | Controls what the **Step** appends to [Run Context](/docs/learn/context-and-conversations#run-context). Forbidden on `shared` prompt **Steps**. |
+| [`command`](#command) | Command **Steps** | `string` | Required | Shell command executed via `/bin/sh -c`. |
+| [`onSuccess`](#onsuccess) | Command **Steps** | `OnSuccessHandler` | Required | [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) executed when the command exits `0`. |
+| [`onFail`](#onfail) | Command **Steps** | `OnFailHandler` | Required | **Outcome Handler** executed when the command exits non-zero or times out. |
+
+### `conversation` [#conversation]
+
+Required string on every [Pipeline](/docs/learn/why-hopper#pipeline) selecting its [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode). Supported variants: [`"isolated"`](#conversation-isolated) and [`"shared"`](#conversation-shared).
+
+| Rule | Value |
+| --- | --- |
+| Type | `"isolated" \| "shared"` |
+| Required | Yes |
+| Concept | [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) |
+
+### `steps` [#steps]
+
+Required non-empty array of [Steps](/docs/learn/why-hopper#step) executed sequentially during a [Run](/docs/learn/why-hopper#run). Each element is either a prompt **Step** (`type: "prompt"`) or a command **Step** (`type: "command"`). In `"isolated"` **Pipelines**, every prompt **Step** must declare [`addToContext`](#addtocontext); in `"shared"` **Pipelines**, prompt **Steps** must omit [`addToContext`](#addtocontext).
+
+| Rule | Value |
+| --- | --- |
+| Type | `(IsolatedPromptStep \| CommandStep)[]` or `(SharedPromptStep \| CommandStep)[]` |
+| Minimum items | `1` |
+| Required | Yes |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Step](/docs/learn/why-hopper#step) |
+
+### `name` [#name]
+
+Required trimmed non-empty string identifying a [Step](/docs/learn/why-hopper#step) within its [Pipeline](/docs/learn/why-hopper#pipeline). Must be unique (case-sensitive) across all **Steps** in the same **Pipeline** and is referenced by [`jump`](/docs/reference/config/outcome-handlers#handler-jump) targets and [Run Context](/docs/learn/context-and-conversations#run-context) entries.
+
+```json not-checked
+"name": "implement"
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `string` |
+| Pattern | `^\S(?:.*\S)?$` (trimmed, non-empty) |
+| Required | Yes (all **Steps**) |
+| Referential check | Unique case-sensitive name per **Pipeline** |
+| Concept | [Step](/docs/learn/why-hopper#step) |
+
+### `type` [#type]
+
+Required string discriminator identifying whether a [Step](/docs/learn/why-hopper#step) runs an AI agent prompt (`"prompt"`) or a shell command (`"command"`).
+
+| Value | Behavior |
+| --- | --- |
+| `"prompt"` | Executes an `agy acp` turn with injected [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) and [Run Context](/docs/learn/context-and-conversations#run-context). |
+| `"command"` | Executes a shell command via `/bin/sh -c` and routes control flow through [`onSuccess`](#onsuccess) and [`onFail`](#onfail). |
+
+Concept: [Step](/docs/learn/why-hopper#step).
+
+### `model` [#model]
+
+Required trimmed non-empty string specifying the exact case-sensitive `agy` model slug from `agy models`. Used on prompt **Steps**, `isolated` [`addToContext` (`mode: "summarize"`)](#addtocontext-summarize) blocks, and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler). Phase 5 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) verifies every `model` in the selected **Pipeline** against live `agy models`.
+
+```json not-checked
+"model": "<primary-model-slug>"
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `string` |
+| Pattern | `^\S(?:.*\S)?$` (trimmed, non-empty, case-sensitive) |
+| Required | Yes (prompt **Steps**, `summarize` context turns, prompt **Outcome Handlers**) |
+| Concept | [Step](/docs/learn/why-hopper#step), [Preflight](/docs/learn/hopper-config-and-preflight#preflight) |
+
+### `permissions` [#permissions]
+
+Required [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) enum controlling which workspace edits and shell tools `agy acp` may run during a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Supported values: [`"plan"`](#permissions-plan), [`"accept-edits"`](#permissions-accept-edits), [`"auto"`](#permissions-auto), and [`"dangerously-skip"`](#permissions-dangerously-skip). If `agy` requests a tool permission outside the configured mode, Hopper rejects the request and fails the turn with `permission-denied`.
+
+| Rule | Value |
+| --- | --- |
+| Type | `"plan" \| "accept-edits" \| "auto" \| "dangerously-skip"` (`PromptPermissionsSchema`) |
+| Required | Yes (prompt **Steps**, prompt **Outcome Handlers**) |
+| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
+
+### `timeoutSeconds` [#timeoutseconds]
+
+Required positive integer (`>= 1`) setting the maximum execution duration in seconds.
+
+| Context | Timer semantics |
+| --- | --- |
+| Prompt **Step** and prompt **Outcome Handler** | Active execution timer. Pauses while waiting for a human to answer an attended [Agent Question](/docs/learn/steps-and-control-flow#agent-question). |
+| Command **Step** and command **Outcome Handler** | Wall-clock timer covering the `/bin/sh -c` process group. |
+| `addToContext` (`mode: "summarize"`) | Active execution timer for the summarization follow-up turn. |
+
+Concept: [Step](/docs/learn/why-hopper#step), [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
+
+### `prompt` [#prompt]
+
+Required discriminated union on `source` providing the prompt text for a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Supports [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) substitution. Payloads whose trimmed text starts with `/` are automatically wrapped in [`<hopper-prompt>`](/docs/reference/templates-and-xml#hopper-prompt) so leading slashes do not invoke `agy` slash commands. Supported variants: [`"inline"`](#prompt-inline) and [`"file"`](#prompt-file).
+
+| Rule | Value |
+| --- | --- |
+| Type | `PromptSourceSchema` (`source`: `"inline"` \| `"file"`) |
+| Required | Yes (prompt **Steps**, prompt **Outcome Handlers**) |
+| Concept | [Step](/docs/learn/why-hopper#step), [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) |
+
+### `addToContext` [#addtocontext]
+
+Discriminated union on `mode` controlling what a **Step** appends to [Run Context](/docs/learn/context-and-conversations#run-context).
+
+| Step kind | Requirement | Allowed modes |
+| --- | --- | --- |
+| Prompt **Step** in `"isolated"` **Pipeline** | Required | [`"none"`](#addtocontext-none), [`"summarize"`](#addtocontext-summarize) |
+| Prompt **Step** in `"shared"` **Pipeline** | Forbidden (must be omitted) | None |
+| Command **Step** (either **Conversation Mode**) | Required | [`"none"`](#addtocontext-none), [`"basic"`](#addtocontext-basic), [`"full"`](#addtocontext-full) |
+
+Concept: [Run Context](/docs/learn/context-and-conversations#run-context), [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode).
+
+### `command` [#command]
+
+Required non-blank string executed via `/bin/sh -c` in the project root directory. Supports [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) template substitution.
+
+```json not-checked
+"command": "bun run test"
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `string` (`\S`, at least one non-whitespace character) |
+| Required | Yes (command **Steps**, command **Outcome Handlers**) |
+| Concept | [Step](/docs/learn/why-hopper#step) |
+
+### `onSuccess` [#onsuccess]
+
+Required [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) executed when a command **Step** exits with status `0`. Accepts `continue`, `stop`, `jump`, `prompt`, or `command` actions (never `retry`). See the [Outcome Handlers reference](/docs/reference/config/outcome-handlers) for every action schema and the allowed-actions matrix.
+
+| Rule | Value |
+| --- | --- |
+| Type | `OnSuccessHandlerSchema` |
+| Required | Yes (command **Steps**) |
+| Concept | [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) |
+
+### `onFail` [#onfail]
+
+Required [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) executed when a command **Step** exits non-zero or times out. Accepts `retry`, `stop`, `jump`, `prompt`, or `command` actions (never direct `continue`). See the [Outcome Handlers reference](/docs/reference/config/outcome-handlers) for every action schema and the allowed-actions matrix.
+
+| Rule | Value |
+| --- | --- |
+| Type | `OnFailHandlerSchema` |
+| Required | Yes (command **Steps**) |
+| Concept | [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) |
+
+## Variants
+
+### `conversation: "isolated"` [#conversation-isolated]
+
+Starts a fresh `agy acp` conversation for every prompt **Step** and every prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Each prompt turn receives the [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) and the full accumulated [Run Context](/docs/learn/context-and-conversations#run-context). Every prompt **Step** in an `"isolated"` **Pipeline** must declare [`addToContext`](#addtocontext) (`"none"` or `"summarize"`).
+
+```json schema="IsolatedPipelineSchema"
+{
+  "conversation": "isolated",
+  "steps": [
+    {
+      "name": "implement",
+      "type": "prompt",
+      "model": "<primary-model-slug>",
+      "permissions": "auto",
+      "timeoutSeconds": 1200,
+      "prompt": {
+        "source": "file",
+        "path": ".hopper/prompts/implement.md"
+      },
+      "addToContext": {
+        "mode": "summarize",
+        "model": "<summarizer-model-slug>",
+        "timeoutSeconds": 120
+      }
+    }
+  ]
+}
+```
+
+Concept: [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), [Run Context](/docs/learn/context-and-conversations#run-context).
+
+### `conversation: "shared"` [#conversation-shared]
+
+Reuses a single `agy acp` conversation across all prompt **Steps** and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) in the [Run](/docs/learn/why-hopper#run). The [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) is injected on the first prompt turn, and subsequent prompt turns receive incremental command **Step** [Run Context](/docs/learn/context-and-conversations#run-context) entries since the prior prompt turn. Prompt **Steps** in a `"shared"` **Pipeline** must omit [`addToContext`](#addtocontext).
+
+```json schema="SharedPipelineSchema"
+{
+  "conversation": "shared",
+  "steps": [
+    {
+      "name": "implement",
+      "type": "prompt",
+      "model": "<primary-model-slug>",
+      "permissions": "auto",
+      "timeoutSeconds": 1200,
+      "prompt": {
+        "source": "file",
+        "path": ".hopper/prompts/implement.md"
+      }
+    }
+  ]
+}
+```
+
+Concept: [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), [Run Context](/docs/learn/context-and-conversations#run-context).
+
+### `permissions: "plan"` [#permissions-plan]
+
+Applies ACP `plan` mode via `session/set_mode`. Read-only analysis and planning mode; stock `agy` settings deny shell commands (including `git` and `gh`).
+
+| Rule | Value |
+| --- | --- |
+| ACP transport | `session/set_mode` (`"plan"`) |
+| Typical use | Read-only file analysis or planning **Steps** |
+| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
+
+### `permissions: "accept-edits"` [#permissions-accept-edits]
+
+Applies ACP `accept-edits` mode via `session/set_mode`. Auto-accepts file edits inside the workspace without auto-approving shell commands.
+
+| Rule | Value |
+| --- | --- |
+| ACP transport | `session/set_mode` (`"accept-edits"`) |
+| Typical use | Focused code-editing **Steps** that do not run shell tools |
+| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
+
+### `permissions: "auto"` [#permissions-auto]
+
+Applies ACP `auto` mode via `session/set_mode`. Permits file edits and shell commands (`git`, `gh`, linters, test runners) inside `agy`'s OS sandbox.
+
+| Rule | Value |
+| --- | --- |
+| ACP transport | `session/set_mode` (`"auto"`) |
+| Typical use | Default for `implement`, review, verify, and fix-handler turns |
+| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
+
+### `permissions: "dangerously-skip"` [#permissions-dangerously-skip]
+
+Spawns `agy acp --dangerously-skip-permissions`, bypassing `agy`'s OS sandbox so commands requiring outbound network access (such as `git push` and `gh pr create`) can run unattended.
+
+| Rule | Value |
+| --- | --- |
+| ACP transport | Spawns `agy acp --dangerously-skip-permissions` |
+| Typical use | `ship` **Steps** that push branches or open pull requests |
+| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
+
+### `prompt` (`source: "inline"`) [#prompt-inline]
+
+Embeds prompt text directly inside `hopper.json`.
+
+```json schema="PromptSourceSchema"
+{
+  "source": "inline",
+  "text": "Fix the failing checks for issue #{{issue.number}}."
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `source` | `"inline"` | Required | Selects inline prompt text. |
+| `text` | `string` | Required | Non-blank prompt string (`\S`). Supports `{{issue.number}}`. |
+
+Concept: [Step](/docs/learn/why-hopper#step).
+
+### `prompt` (`source: "file"`) [#prompt-file]
+
+Loads prompt text from a project-relative UTF-8 file verified during Phase 3 (lexical path containment) and Phase 4 (symlink resolution, regular file, non-empty UTF-8) of [Preflight](/docs/learn/hopper-config-and-preflight#preflight). Hopper snapshots all prompt files during **Preflight** so mid-**Run** workspace edits do not alter subsequent prompts.
+
+```json schema="PromptSourceSchema"
+{
+  "source": "file",
+  "path": ".hopper/prompts/implement.md"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `source` | `"file"` | Required | Selects a workspace-relative prompt file. |
+| `path` | `string` | Required | Trimmed non-empty relative POSIX path strictly inside the project root. |
+
+Concept: [Step](/docs/learn/why-hopper#step), [Preflight](/docs/learn/hopper-config-and-preflight#preflight).
+
+### `addToContext` (`mode: "none"`) [#addtocontext-none]
+
+Records nothing in [Run Context](/docs/learn/context-and-conversations#run-context) after the **Step** finishes. Valid on `isolated` prompt **Steps** and on all command **Steps**.
+
+```json schema="PromptAddToContextSchema"
+{
+  "mode": "none"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"none"` | Required | Discard **Step** output from **Run Context**. |
+
+Concept: [Run Context](/docs/learn/context-and-conversations#run-context).
+
+### `addToContext` (`mode: "summarize"`) [#addtocontext-summarize]
+
+Valid on `isolated` prompt **Steps** only. Runs a built-in summarization follow-up turn in the same `agy` conversation using the configured `model` and `timeoutSeconds`, then appends the redacted summary (and any resolved [Agent Question](/docs/learn/steps-and-control-flow#agent-question) exchanges) to [Run Context](/docs/learn/context-and-conversations#run-context).
+
+```json schema="PromptAddToContextSchema"
+{
+  "mode": "summarize",
+  "model": "<summarizer-model-slug>",
+  "timeoutSeconds": 120
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"summarize"` | Required | Run a handoff summarization turn after the prompt **Step**. |
+| `model` | `string` | Required | Exact case-sensitive `agy models` slug for summarization. |
+| `timeoutSeconds` | `integer >= 1` | Required | Active execution timeout in seconds for the summarization turn. |
+
+Concept: [Run Context](/docs/learn/context-and-conversations#run-context), [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode).
+
+### `addToContext` (`mode: "basic"`) [#addtocontext-basic]
+
+Valid on command **Steps** only. Appends the redacted command string, attempt count, and exit outcome to [Run Context](/docs/learn/context-and-conversations#run-context) without capturing `stdout` or `stderr`.
+
+```json schema="CommandAddToContextSchema"
+{
+  "mode": "basic"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"basic"` | Required | Append command metadata and outcome only. |
+
+Concept: [Run Context](/docs/learn/context-and-conversations#run-context).
+
+### `addToContext` (`mode: "full"`) [#addtocontext-full]
+
+Valid on command **Steps** only. Appends command metadata plus redacted `stdout` and `stderr` tail-truncated to `maxOutputChars` to [Run Context](/docs/learn/context-and-conversations#run-context).
+
+```json schema="CommandAddToContextSchema"
+{
+  "mode": "full",
+  "maxOutputChars": 12000
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"full"` | Required | Append command metadata plus tail-truncated `stdout` and `stderr`. |
+| `maxOutputChars` | `integer >= 1` | Required | Maximum number of tail characters retained from command output. |
+
+Concept: [Run Context](/docs/learn/context-and-conversations#run-context).
+
+## Examples
+
+Command **Step** with `addToContext` (`mode: "basic"`) and a prompt `onFail` handler:
+
+```json schema="CommandStepSchema"
+{
+  "name": "test",
+  "type": "command",
+  "command": "bun test",
+  "timeoutSeconds": 300,
+  "addToContext": {
+    "mode": "basic"
+  },
+  "onSuccess": {
+    "action": "continue"
+  },
+  "onFail": {
+    "action": "prompt",
+    "model": "<primary-model-slug>",
+    "permissions": "auto",
+    "timeoutSeconds": 300,
+    "prompt": {
+      "source": "file",
+      "path": ".hopper/prompts/fix-checks.md"
+    },
+    "maxOutputChars": 12000,
+    "then": {
+      "action": "retry",
+      "maxRetries": 2
+    }
+  }
+}
+```
+
+## Related
+
+- [Why Hopper](/docs/learn/why-hopper)
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Context and conversations](/docs/learn/context-and-conversations)
+- [Outcome Handlers reference](/docs/reference/config/outcome-handlers)

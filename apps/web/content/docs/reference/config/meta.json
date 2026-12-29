@@ -1,0 +1,9 @@
+{
+  "title": "hopper.json Config",
+  "pages": [
+    "hopper-json",
+    "flow-filter",
+    "pipelines-and-steps",
+    "outcome-handlers"
+  ]
+}

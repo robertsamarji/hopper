@@ -1,0 +1,213 @@
+---
+title: Outcome Handlers
+description: Reference for command Step Outcome Handler actions (continue, stop, retry, jump, prompt, command), then continuations, and the allowed-actions matrix.
+---
+
+Every command [Step](/docs/learn/why-hopper#step) declares two [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler): [`onSuccess`](/docs/reference/config/pipelines-and-steps#onsuccess) (when the command exits `0`) and [`onFail`](/docs/reference/config/pipelines-and-control-flow#onfail) (when the command exits non-zero or times out). Every handler object rejects unknown keys (`additionalProperties: false`).
+
+## Allowed actions
+
+The schema restricts which `action` values are valid in each handler slot:
+
+| Action | `onSuccess` | `onFail` | `onSuccess.*.then` | `onFail.*.then` |
+| --- | --- | --- | --- | --- |
+| [`continue`](#handler-continue) | Allowed | Not allowed | Allowed | Allowed |
+| [`stop`](#handler-stop) | Allowed | Allowed | Allowed | Allowed |
+| [`retry`](#handler-retry) | Not allowed | Allowed | Not allowed | Allowed |
+| [`jump`](#handler-jump) | Allowed | Allowed | Allowed | Allowed |
+| [`prompt`](#handler-prompt) | Allowed | Allowed | Not allowed | Not allowed |
+| [`command`](#handler-command) | Allowed | Allowed | Not allowed | Not allowed |
+
+Direct `onFail` disallows `continue` so failures cannot be silently ignored without running a follow-up `prompt` or `command` handler first. Nested `prompt` and `command` handlers cannot chain another `prompt` or `command` inside [`then`](#handler-then).
+
+## Variants
+
+### `continue` [#handler-continue]
+
+Advances execution to the next [Step](/docs/learn/why-hopper#step) in the [Pipeline](/docs/learn/why-hopper#pipeline) (or completes the [Run](/docs/learn/why-hopper#run) with status `succeeded` when placed on the final **Step**). Valid in `onSuccess`, `onSuccess.*.then`, and `onFail.*.then`.
+
+```json schema="ContinueActionSchema"
+{
+  "action": "continue"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `"continue"` | Required | Proceed to the next **Step**. |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler).
+
+### `stop` [#handler-stop]
+
+Ends the [Run](/docs/learn/why-hopper#run) immediately with the configured terminal `outcome`. Valid in `onSuccess`, `onFail`, `onSuccess.*.then`, and `onFail.*.then`. When `outcome` is `"fail"`, the **Run** fails with `command-step-stopped`.
+
+```json schema="StopActionSchema"
+{
+  "action": "stop",
+  "outcome": "fail"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `"stop"` | Required | Stop the **Run** immediately. |
+| `outcome` | `"success" \| "fail"` | Required | Terminal **Run** outcome (`"success"` exits cleanly; `"fail"` fails the **Run**). |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler), [Run](/docs/learn/why-hopper#run).
+
+### `retry` [#handler-retry]
+
+Re-executes the current command [Step](/docs/learn/why-hopper#step) up to `maxRetries` additional times (total attempts per visit = `maxRetries + 1`). Valid in `onFail` and `onFail.*.then`. When the final attempt fails after exhausting `maxRetries`, Hopper fails the [Run](/docs/learn/why-hopper#run) immediately with `retry-exhausted` without executing the `onFail` handler again.
+
+```json schema="RetryActionSchema"
+{
+  "action": "retry",
+  "maxRetries": 2
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `"retry"` | Required | Retry the triggering command **Step**. |
+| `maxRetries` | `integer >= 1` | Required | Maximum number of retries after the initial attempt. |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler).
+
+### `jump` [#handler-jump]
+
+Transfers control flow forward or backward to another [Step](/docs/learn/why-hopper#step) in the same [Pipeline](/docs/learn/why-hopper#pipeline). Valid in `onSuccess`, `onFail`, `onSuccess.*.then`, and `onFail.*.then`. Phase 3 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) verifies that `target` matches a declared **Step** `name` (case-sensitive) and rejects self-jumps. Hopper tracks jump counts per `(sourceStep, branch, target)` edge across the **Run**; exceeding `maxJumps` fails the **Run** with `jump-limit-exceeded`.
+
+```json schema="JumpActionSchema"
+{
+  "action": "jump",
+  "target": "implement",
+  "maxJumps": 2
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `"jump"` | Required | Jump to another **Step** in the same **Pipeline**. |
+| `target` | `string` | Required | Exact case-sensitive `name` of another **Step** in the same **Pipeline** (cannot name the current **Step**). |
+| `maxJumps` | `integer >= 1` | Required | Maximum times this `(sourceStep, branch, target)` jump edge may execute in one **Run**. |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler), [Preflight](/docs/learn/hopper-config-and-preflight#preflight).
+
+### `prompt` [#handler-prompt]
+
+Runs an `agy acp` agent turn with the triggering command's redacted, tail-truncated output injected via [`<hopper-trigger-command>`](/docs/reference/templates-and-xml#hopper-trigger-command), then executes [`then`](#handler-then). Valid in `onSuccess` and `onFail`. If the prompt turn fails, the **Run** fails immediately with `outcome-handler-failed` without executing `then`.
+
+```json schema="OnFailPromptHandlerSchema"
+{
+  "action": "prompt",
+  "model": "<primary-model-slug>",
+  "permissions": "auto",
+  "timeoutSeconds": 300,
+  "prompt": {
+    "source": "file",
+    "path": ".hopper/prompts/fix-checks.md"
+  },
+  "maxOutputChars": 12000,
+  "then": {
+    "action": "retry",
+    "maxRetries": 2
+  }
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `"prompt"` | Required | Run a prompt **Outcome Handler** turn. |
+| `model` | `string` | Required | Exact case-sensitive `agy models` slug. |
+| `permissions` | `PromptPermissions` | Required | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) (`"plan"`, `"accept-edits"`, `"auto"`, or `"dangerously-skip"`). |
+| `timeoutSeconds` | `integer >= 1` | Required | Active execution timeout in seconds (pauses while waiting for an attended [Agent Question](/docs/learn/steps-and-control-flow#agent-question)). |
+| `prompt` | `PromptSource` | Required | Inline prompt or workspace-relative file ([`prompt`](/docs/reference/config/pipelines-and-steps#prompt)). |
+| `maxOutputChars` | `integer >= 1` | Required | Maximum tail characters of triggering command output injected into `<hopper-trigger-command>`. |
+| `then` | `OnSuccessThen \| OnFailThen` | Required | Continuation action executed after the prompt turn succeeds. |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler), [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
+
+### `command` [#handler-command]
+
+Runs a follow-up shell command via `/bin/sh -c` in the project root, then executes [`then`](#handler-then). Valid in `onSuccess` and `onFail`. Supports [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) template substitution. If the handler command exits non-zero or times out, the **Run** fails immediately with `outcome-handler-failed` without executing `then`.
+
+```json schema="OnFailCommandHandlerSchema"
+{
+  "action": "command",
+  "command": "bun run fix",
+  "timeoutSeconds": 120,
+  "then": {
+    "action": "retry",
+    "maxRetries": 1
+  }
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `"command"` | Required | Run a follow-up shell command **Outcome Handler**. |
+| `command` | `string` | Required | Non-blank shell command (`\S`). Supports `{{issue.number}}`. |
+| `timeoutSeconds` | `integer >= 1` | Required | Wall-clock timeout in seconds for the handler command. |
+| `then` | `OnSuccessThen \| OnFailThen` | Required | Continuation action executed when the handler command exits `0`. |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler).
+
+### `then` [#handler-then]
+
+Required continuation object on [`prompt`](#handler-prompt) and [`command`](#handler-command) **Outcome Handlers** defining control flow after the handler succeeds. Cannot nest another `prompt` or `command` action.
+
+```json schema="OnFailThenSchema"
+{
+  "action": "retry",
+  "maxRetries": 2
+}
+```
+
+| Parent branch | Schema | Allowed `action` values |
+| --- | --- | --- |
+| `onSuccess` (`prompt` or `command`) | `OnSuccessThenSchema` | [`"continue"`](#handler-continue), [`"stop"`](#handler-stop), [`"jump"`](#handler-jump) |
+| `onFail` (`prompt` or `command`) | `OnFailThenSchema` | [`"continue"`](#handler-continue), [`"stop"`](#handler-stop), [`"jump"`](#handler-jump), [`"retry"`](#handler-retry) |
+
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler).
+
+## Examples
+
+`onSuccess` handler that runs a follow-up command and continues:
+
+```json schema="OnSuccessHandlerSchema"
+{
+  "action": "command",
+  "command": "git status --short",
+  "timeoutSeconds": 30,
+  "then": {
+    "action": "continue"
+  }
+}
+```
+
+`onFail` handler that invokes a fix prompt and retries up to two times:
+
+```json schema="OnFailHandlerSchema"
+{
+  "action": "prompt",
+  "model": "<primary-model-slug>",
+  "permissions": "auto",
+  "timeoutSeconds": 300,
+  "prompt": {
+    "source": "inline",
+    "text": "Fix the failing checks for issue #{{issue.number}}."
+  },
+  "maxOutputChars": 12000,
+  "then": {
+    "action": "retry",
+    "maxRetries": 2
+  }
+}
+```
+
+## Related
+
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Pipelines and Steps reference](/docs/reference/config/pipelines-and-steps)
+- [Templates and Prompt XML reference](/docs/reference/templates-and-xml)

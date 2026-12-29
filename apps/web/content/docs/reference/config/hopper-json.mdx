@@ -1,0 +1,237 @@
+---
+title: hopper.json
+description: Reference for the top-level Hopper Config schema, JSON Schema URLs, ordered Preflight phases, and static referential rules.
+---
+
+`hopper.json` is the single project-scoped [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) file located at `<git-root>/hopper.json` (or `<cwd>/hopper.json` outside a Git repository). Hopper applies no global config merges and no hidden defaults. Every object in `hopper.json` rejects unknown keys (`additionalProperties: false`).
+
+## Properties
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| [`$schema`](#schema) | `string` | Optional | JSON Schema URL or path for editor autocomplete and validation. |
+| [`version`](#version) | `1` | Required | Schema version number. Must be `1`. |
+| [`defaultPipeline`](#defaultpipeline) | `string` | Required | Name of the default [Pipeline](/docs/learn/why-hopper#pipeline) executed when `--pipeline` is omitted. |
+| [`flow`](#flow) | `object` | Required | Project-wide [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) rules. |
+| [`pipelines`](#pipelines) | `Record<string, Pipeline>` | Required | Map of named **Pipelines** declared for the project. |
+
+### `$schema` [#schema]
+
+Optional trimmed non-empty string pointing to the `hopper.json` Draft 2020-12 JSON Schema for editor autocomplete and inline validation. Hopper validates the string format during [Preflight](/docs/learn/hopper-config-and-preflight#preflight) and does not fetch the URL at runtime.
+
+```json not-checked
+"$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json"
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `string` (optional) |
+| Pattern | `^\S(?:.*\S)?$` (trimmed, non-empty) |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `version` [#version]
+
+Required integer literal `1`. Hopper checks `version` during Phase 2 of [Preflight](/docs/learn/hopper-config-and-preflight#preflight) before running full schema validation. Any missing or non-`1` value fails immediately with an unsupported version error.
+
+```json not-checked
+"version": 1
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `number` (`const: 1`) |
+| Required | Yes |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `defaultPipeline` [#defaultpipeline]
+
+Required trimmed non-empty string naming the [Pipeline](/docs/learn/why-hopper#pipeline) executed by [`hopper issue`](/docs/reference/cli/issue) and [`hopper flow`](/docs/reference/cli/flow) when `--pipeline` is omitted. The value must match an exact case-sensitive key in [`pipelines`](#pipelines).
+
+```json not-checked
+"defaultPipeline": "implement-and-ship-isolated"
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `string` |
+| Pattern | `^\S(?:.*\S)?$` (trimmed, non-empty) |
+| Required | Yes |
+| Referential check | Must exist as a key in [`pipelines`](#pipelines) (case-sensitive) |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `flow` [#flow]
+
+Required [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) object that controls which open GitHub issues are eligible for [`hopper flow`](/docs/reference/cli/flow) and triggers exclusion warnings on [`hopper issue`](/docs/reference/cli/issue). See the [Flow Filter reference](/docs/reference/config/flow-filter) for all 12 keys and mode variants.
+
+```json schema="FlowFilterSchema"
+{
+  "includeLabels": {
+    "mode": "match-any",
+    "labels": ["ready-for-agent"]
+  },
+  "excludeLabels": {
+    "mode": "any",
+    "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+  },
+  "skipParentIssues": true,
+  "skipBlockedIssues": true,
+  "excludeIssueTypes": {
+    "mode": "none"
+  }
+}
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `object` (`FlowFilterSchema`) |
+| Required | Yes |
+| Required keys | `includeLabels`, `excludeLabels`, `skipParentIssues`, `skipBlockedIssues`, `excludeIssueTypes` |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) |
+
+### `pipelines` [#pipelines]
+
+Required object mapping trimmed non-empty [Pipeline](/docs/learn/why-hopper#pipeline) names to **Pipeline** definitions. Must declare at least one **Pipeline**. See the [Pipelines and Steps reference](/docs/reference/config/pipelines-and-steps) for all **Pipeline** and [Step](/docs/learn/why-hopper#step) fields.
+
+```json schema="PipelinesRecordSchema"
+{
+  "check-only": {
+    "conversation": "isolated",
+    "steps": [
+      {
+        "name": "test",
+        "type": "command",
+        "command": "bun test",
+        "timeoutSeconds": 300,
+        "addToContext": {
+          "mode": "basic"
+        },
+        "onSuccess": {
+          "action": "continue"
+        },
+        "onFail": {
+          "action": "stop",
+          "outcome": "fail"
+        }
+      }
+    ]
+  }
+}
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `Record<string, Pipeline>` (`PipelinesRecordSchema`) |
+| Key pattern | `^\S(?:.*\S)?$` (trimmed, non-empty, case-sensitive) |
+| Minimum entries | `1` |
+| Required | Yes |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+## JSON Schema
+
+Hopper publishes a Draft 2020-12 JSON Schema generated from `@hopper/core`'s Zod schema at `schemas/hopper.v1.schema.json`.
+
+| Channel | URL |
+| --- | --- |
+| Tracks `main` (recommended) | `https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json` |
+| Release-pinned immutable URL | `https://github.com/robertsamarji/hopper/releases/download/v<x.y.z>/hopper.v1.schema.json` |
+
+## Preflight phases
+
+Every [`hopper issue`](/docs/reference/cli/issue) and [`hopper flow`](/docs/reference/cli/flow) command runs [Preflight](/docs/learn/hopper-config-and-preflight#preflight) in strict order before executing any **Step**:
+
+| Phase | Name | Checks |
+| --- | --- | --- |
+| Phase 1 | Discovery & Read | Resolves `<git-root>/hopper.json` (fallback `<cwd>/hopper.json`), verifies the file exists and is readable valid UTF-8. |
+| Phase 2 | JSON Parse & Version Gate | Parses strict JSON (no comments or trailing commas), verifies the root is a plain object, and requires `"version": 1`. |
+| Phase 3 | Static Schema & Referential Integrity | Validates the full Zod schema (`additionalProperties: false`) and checks all cross-field [Referential rules](#referential-rules). |
+| Phase 4 | Local Filesystem Preflight | Resolves symlinks for every `prompt` file path across all **Pipelines**, verifies each target stays strictly inside the project root, is a regular file, and is non-empty valid UTF-8. |
+| Phase 5 | Live `agy` Preflight | Runs for the selected **Pipeline** only. Skipped for command-only **Pipelines** and `hopper flow --dry-run`. Verifies `agy >= 1.6.4`, active `agy login`, and exact case-sensitive `agy models` slug matches. |
+
+Between Phase 3 and Phase 4, Hopper enforces the **Pipeline Selection Gate**, confirming that `--pipeline <name>` (when provided) matches a declared case-sensitive key in [`pipelines`](#pipelines).
+
+## Referential rules
+
+Phase 3 enforces these cross-field rules in addition to structural JSON Schema checks:
+
+| Rule | Scope | Behavior |
+| --- | --- | --- |
+| Default **Pipeline** exists | `defaultPipeline` → `pipelines` | `defaultPipeline` must match a declared key in `pipelines` (case-sensitive). |
+| Unique **Step** names | `pipelines.<name>.steps[].name` | Every **Step** within a **Pipeline** must have a unique case-sensitive `name`. |
+| Valid non-self jump target | `onSuccess` / `onFail` / `then` `jump.target` | `target` must match another **Step**'s exact `name` in the same **Pipeline**. Self-jumps are rejected; use `retry` on `onFail` instead. |
+| Lexical prompt path containment | `prompt.path` (`source: "file"`) | Must be a project-relative POSIX path with no NUL bytes, no leading `/`, no trailing `/`, and no `..` escape above the project root. |
+| No duplicate **Labels** | `flow.includeLabels.labels`, `flow.excludeLabels.labels` | Rejects case-insensitive duplicates within either list. |
+| No overlapping **Labels** | `flow.includeLabels.labels` vs `flow.excludeLabels.labels` | Rejects any **Label** appearing in both lists (case-insensitive). |
+| No duplicate **Issue Types** | `flow.excludeIssueTypes.types` | Rejects case-insensitive duplicates in `types`. |
+
+## Examples
+
+Complete minimal `hopper.json` with one `isolated` **Pipeline**:
+
+```json hopper-config
+{
+  "$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
+  "version": 1,
+  "defaultPipeline": "implement-and-test",
+  "flow": {
+    "includeLabels": {
+      "mode": "match-any",
+      "labels": ["ready-for-agent"]
+    },
+    "excludeLabels": {
+      "mode": "any",
+      "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+    },
+    "skipParentIssues": true,
+    "skipBlockedIssues": true,
+    "excludeIssueTypes": {
+      "mode": "none"
+    }
+  },
+  "pipelines": {
+    "implement-and-test": {
+      "conversation": "isolated",
+      "steps": [
+        {
+          "name": "implement",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 1200,
+          "prompt": {
+            "source": "inline",
+            "text": "Implement issue #{{issue.number}}."
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "test",
+          "type": "command",
+          "command": "bun test",
+          "timeoutSeconds": 300,
+          "addToContext": {
+            "mode": "basic"
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "stop",
+            "outcome": "fail"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+## Related
+
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+- [Flow Filter reference](/docs/reference/config/flow-filter)
+- [Pipelines and Steps reference](/docs/reference/config/pipelines-and-steps)
+- [Outcome Handlers reference](/docs/reference/config/outcome-handlers)
