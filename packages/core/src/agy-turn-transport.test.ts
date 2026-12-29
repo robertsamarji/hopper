@@ -1346,6 +1346,245 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
   });
 });
 
+describe("createAgyTurnTransport.promptTurn (soft-error quota detection and turn hardening)", () => {
+  it("fails with agy-error when stderr contains a parseable AGY_ERROR payload despite exitCode 0 and end_turn", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-agy-err-exit0",
+          exitCode: 0,
+          stopReason: "end_turn",
+          finalChunks: ["Done."],
+          stderr: `AGY_ERROR: ${JSON.stringify({
+            status: "RESOURCE_EXHAUSTED",
+            reason: "QUOTA_EXCEEDED",
+            short_error: `Quota exhausted for ${TOKEN_AUTH.token}`,
+          })}\n`,
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Ship the change.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(0);
+      expect(result.finishedReason).toBe("end_turn");
+      expect(result.agyError?.short_error).toBe(
+        "Quota exhausted for [REDACTED]"
+      );
+      expect(result.excerpt).toBe("Quota exhausted for [REDACTED]");
+      expect(result.message).toContain("AGY_ERROR");
+      expect(result.message).not.toContain(TOKEN_AUTH.token);
+    }
+  });
+
+  it("fails with agy-error when session/prompt omits stopReason despite exitCode 0", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-missing-stop-reason",
+          exitCode: 0,
+          omitStopReason: true,
+          finalChunks: ["Partial response."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Complete the task.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("agy-error");
+      expect(result.exitCode).toBe(0);
+      expect(result.finishedReason).toBeNull();
+      expect(result.message).toContain("missing stopReason");
+    }
+  });
+
+  it("fails with agy-error on zero-tool-call quota/usage-limit warning banners and surfaces redacted banner in message and excerpt", async () => {
+    const banners = [
+      "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h26m57s.",
+      "  ⚠ Model quota reached. Resets in 30m.  ",
+      "⚠ Organization quota reached. Contact your administrator.",
+      "⚠ Quota reached. Try again later.",
+      "⚠ Quota exceeded for current billing period.",
+      "⚠ Usage limit reached. Resets in 2h.",
+      "⚠ Rate limit exceeded. Please wait before retrying.",
+      `⚠️ Individual quota reached for ${TOKEN_AUTH.token}. Resets in 15m.`,
+    ];
+
+    const transport = createAgyTurnTransport();
+
+    await Promise.all(
+      banners.map(async (rawBanner, index) => {
+        const harness = useHarness({
+          acpTurns: [
+            {
+              sessionId: `sess-quota-${index + 1}`,
+              exitCode: 0,
+              stopReason: "end_turn",
+              finalChunks: [rawBanner],
+              stderr:
+                index === 0
+                  ? "non-fatal telemetry warning on stderr\n"
+                  : undefined,
+            },
+          ],
+        });
+
+        const expectedBanner = rawBanner
+          .trim()
+          .replaceAll(TOKEN_AUTH.token, "[REDACTED]");
+
+        const result = await transport.promptTurn({
+          model: "gemini-4-hydrogen-low",
+          permissions: "auto",
+          timeoutSeconds: 30,
+          promptText: "Ship the change.",
+          cwd: harness.rootDir,
+          auth: TOKEN_AUTH,
+          env: harness.env(),
+        });
+
+        expect(result.ok).toBe(false);
+
+        if (!result.ok) {
+          expect(result.kind).toBe("agy-error");
+          expect(result.exitCode).toBe(0);
+          expect(result.finishedReason).toBe("end_turn");
+          expect(result.message).toContain(expectedBanner);
+          expect(result.message).not.toContain(TOKEN_AUTH.token);
+          expect(result.excerpt).toBe(expectedBanner);
+        }
+
+        const invocations = harness
+          .readTranscript()
+          .filter((entry) => entry.kind === "invocation");
+
+        expect(invocations).toHaveLength(1);
+        expect(invocations[0]?.mode).toBe("acp");
+      })
+    );
+  });
+
+  it("does not misclassify turns as quota failures when at least one tool_call update occurred (even without toolCallId or name)", async () => {
+    const banner =
+      "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h26m57s.";
+
+    const cases = [
+      {
+        sessionId: "sess-tool-named",
+        toolCalls: [{ toolCallId: "tc-1", name: "run_command" }],
+      },
+      {
+        sessionId: "sess-tool-anonymous",
+        toolCalls: [{}],
+      },
+    ];
+
+    const transport = createAgyTurnTransport();
+
+    await Promise.all(
+      cases.map(async (testCase) => {
+        const harness = useHarness({
+          acpTurns: [
+            {
+              sessionId: testCase.sessionId,
+              exitCode: 0,
+              stopReason: "end_turn",
+              toolCalls: testCase.toolCalls,
+              finalChunks: [banner],
+            },
+          ],
+        });
+
+        const result = await transport.promptTurn({
+          model: "gemini-4-hydrogen-low",
+          permissions: "auto",
+          timeoutSeconds: 30,
+          promptText: "Inspect quota handling.",
+          cwd: harness.rootDir,
+          auth: TOKEN_AUTH,
+          env: harness.env(),
+        });
+
+        expect(result.ok).toBe(true);
+
+        if (result.ok) {
+          expect(result.conversationId).toBe(testCase.sessionId);
+          expect(result.response).toBe(banner);
+        }
+      })
+    );
+  });
+
+  it("does not misclassify zero-tool-call prose or code blocks quoting quota warning banners", async () => {
+    const responses = [
+      'When `agy acp` hits a limit, it prints "⚠ Individual quota reached. Resets in 1h." and exits 0.',
+      "⚠ Individual quota reached. Please upgrade your subscription.\n\nHere is how we should document and test this failure mode in the transport.",
+      "⚠ Quota exceeded.\n```ts\nexpect(result.kind).toBe('agy-error');\n```",
+      "⚠ Warning: please make sure to check for quota exceeded errors in retry logic.",
+    ];
+
+    const transport = createAgyTurnTransport();
+
+    await Promise.all(
+      responses.map(async (expectedResponse, index) => {
+        const harness = useHarness({
+          acpTurns: [
+            {
+              sessionId: `sess-prose-${index + 1}`,
+              exitCode: 0,
+              stopReason: "end_turn",
+              finalChunks: [expectedResponse],
+            },
+          ],
+        });
+
+        const result = await transport.promptTurn({
+          model: "gemini-4-hydrogen-low",
+          permissions: "auto",
+          timeoutSeconds: 30,
+          promptText: "Explain quota error handling.",
+          cwd: harness.rootDir,
+          auth: TOKEN_AUTH,
+          env: harness.env(),
+        });
+
+        expect(result.ok).toBe(true);
+
+        if (result.ok) {
+          expect(result.response).toBe(expectedResponse);
+        }
+      })
+    );
+  });
+});
+
 const createFakeClock = () => {
   let currentTime = 0;
   let nextTimerId = 1;

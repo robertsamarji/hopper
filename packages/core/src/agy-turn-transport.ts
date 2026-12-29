@@ -19,6 +19,13 @@ import { HOPPER_STEP_SUMMARIZATION_PROMPT } from "./run-context.ts";
 const LINE_SPLIT_PATTERN = /\r?\n/u;
 const AGY_ERROR_PREFIX = "AGY_ERROR:";
 const QUESTION_KEY_PATTERN = /^q(?<index>[1-9]\d*)$/u;
+const SOFT_QUOTA_BANNER_MAX_LENGTH = 400;
+const SOFT_QUOTA_BANNER_MAX_LINES = 4;
+const PARAGRAPH_BREAK_PATTERN = /\r?\n\s*\r?\n/u;
+const CODE_FENCE_PATTERN = /```/u;
+
+const SOFT_QUOTA_BANNER_PATTERN =
+  /^⚠\uFE0F?\s+(?:(?:individual|model|organization|account|workspace|team|user|daily|monthly|api)\s+)?(?:quota\s+(?:reached|exceeded)|usage\s+limit\s+(?:reached|exceeded)|rate\s+limit\s+(?:reached|exceeded))\b/iu;
 
 const ACP_PROTOCOL_VERSION = 1;
 
@@ -191,8 +198,8 @@ const ElicitationCreateParamsSchema = z.looseObject({
 
 const ToolCallUpdateSchema = z.looseObject({
   sessionUpdate: z.literal("tool_call"),
-  toolCallId: z.string().optional(),
-  name: z.string().optional(),
+  toolCallId: z.unknown().optional(),
+  name: z.unknown().optional(),
 });
 
 const AgentMessageChunkUpdateSchema = z.looseObject({
@@ -1078,7 +1085,8 @@ interface FailurePayloadBase {
 const buildTurnFailure = (
   base: FailurePayloadBase,
   kind: AgyTurnFailureKind,
-  message: string
+  message: string,
+  excerptOverride?: string
 ): AgyTurnFailure => ({
   ok: false,
   kind,
@@ -1090,13 +1098,15 @@ const buildTurnFailure = (
   deniedActions: base.deniedActions,
   stdout: base.stdout,
   stderr: base.stderr,
-  excerpt: computeFailureExcerpt({
-    kind,
-    agyError: base.agyError,
-    stdout: base.stdout,
-    stderr: base.stderr,
-    extractedResponse: base.extractedResponse,
-  }),
+  excerpt:
+    excerptOverride ??
+    computeFailureExcerpt({
+      kind,
+      agyError: base.agyError,
+      stdout: base.stdout,
+      stderr: base.stderr,
+      extractedResponse: base.extractedResponse,
+    }),
   activeExecutionMs: base.activeExecutionMs,
   humanWaitMs: base.humanWaitMs,
 });
@@ -1329,20 +1339,52 @@ const handleAcpPermissionRequest = (
   });
 };
 
+const isAgySoftQuotaWarningBanner = (trimmedResponse: string): boolean => {
+  if (
+    trimmedResponse.length === 0 ||
+    trimmedResponse.length > SOFT_QUOTA_BANNER_MAX_LENGTH
+  ) {
+    return false;
+  }
+
+  if (
+    PARAGRAPH_BREAK_PATTERN.test(trimmedResponse) ||
+    CODE_FENCE_PATTERN.test(trimmedResponse)
+  ) {
+    return false;
+  }
+
+  if (
+    trimmedResponse.split(LINE_SPLIT_PATTERN).length >
+    SOFT_QUOTA_BANNER_MAX_LINES
+  ) {
+    return false;
+  }
+
+  return SOFT_QUOTA_BANNER_PATTERN.test(trimmedResponse);
+};
+
 const handleAcpSessionUpdate = (
   params: JsonObject,
-  toolCallNames: Map<string, string>,
-  allTextChunks: string[],
-  contextSinceLastQuestion: string[]
+  state: Pick<
+    AcpSessionState,
+    | "toolCallCount"
+    | "toolCallNames"
+    | "allTextChunks"
+    | "contextSinceLastQuestion"
+  >
 ): void => {
   const rawUpdate = params.update;
   const toolCallUpdate = ToolCallUpdateSchema.safeParse(rawUpdate);
 
   if (toolCallUpdate.success) {
+    state.toolCallCount += 1;
     const { toolCallId, name } = toolCallUpdate.data;
+    const parsedToolCallId = JsonStringSchema.safeParse(toolCallId);
+    const parsedName = JsonStringSchema.safeParse(name);
 
-    if (toolCallId !== undefined && name !== undefined) {
-      toolCallNames.set(toolCallId, name);
+    if (parsedToolCallId.success && parsedName.success) {
+      state.toolCallNames.set(parsedToolCallId.data, parsedName.data);
     }
 
     return;
@@ -1355,9 +1397,93 @@ const handleAcpSessionUpdate = (
     chunkUpdate.data.content?.type === "text" &&
     chunkUpdate.data.content.text !== undefined
   ) {
-    allTextChunks.push(chunkUpdate.data.content.text);
-    contextSinceLastQuestion.push(chunkUpdate.data.content.text);
+    state.allTextChunks.push(chunkUpdate.data.content.text);
+    state.contextSinceLastQuestion.push(chunkUpdate.data.content.text);
   }
+};
+
+const resolveAcpSessionOrError = (input: {
+  failureBase: FailurePayloadBase;
+  sessionId: string | null;
+  protocolErrorMessage: string | null;
+  toolCallCount: number;
+  redactor: SecretRedactor;
+}):
+  | { ok: true; sessionId: string }
+  | { ok: false; failure: AgyTurnFailure } => {
+  const {
+    exitCode,
+    finishedReason: stopReason,
+    agyError,
+    deniedActions,
+    stdout: redactedResponse,
+    stderr: redactedStderr,
+  } = input.failureBase;
+
+  const hasMissingStopReason = stopReason === null;
+
+  const hasNonEndTurnStop = stopReason !== null && stopReason !== "end_turn";
+
+  const hasNonZeroExit = exitCode !== null && exitCode !== 0;
+
+  if (
+    input.protocolErrorMessage !== null ||
+    hasNonZeroExit ||
+    hasNonEndTurnStop ||
+    hasMissingStopReason ||
+    input.sessionId === null ||
+    agyError !== null
+  ) {
+    let reasonDetail: string | null = null;
+
+    if (hasNonEndTurnStop) {
+      reasonDetail = `stopReason=${stopReason}`;
+    } else if (
+      hasMissingStopReason &&
+      input.protocolErrorMessage === null &&
+      !hasNonZeroExit &&
+      input.sessionId !== null &&
+      agyError === null
+    ) {
+      reasonDetail = "missing stopReason";
+    }
+
+    return {
+      ok: false,
+      failure: buildTurnFailure(
+        input.failureBase,
+        "agy-error",
+        buildTurnErrorMessage({
+          label: "`agy acp` prompt turn",
+          exitCode,
+          statusDetail: null,
+          reasonDetail,
+          fallbackDetail: input.protocolErrorMessage,
+          agyError,
+          deniedActions,
+          redactedStderr,
+          redactor: input.redactor,
+        })
+      ),
+    };
+  }
+
+  if (
+    input.toolCallCount === 0 &&
+    isAgySoftQuotaWarningBanner(redactedResponse)
+  ) {
+    return {
+      ok: false,
+      failure: buildTurnFailure(
+        input.failureBase,
+        "agy-error",
+        `\`agy acp\` prompt turn failed: ${redactedResponse}`,
+        redactedResponse
+      ),
+    };
+  }
+
+  return { ok: true, sessionId: input.sessionId };
 };
 
 const classifyAcpTurnResult = (input: {
@@ -1371,6 +1497,7 @@ const classifyAcpTurnResult = (input: {
   timedOut: boolean;
   spawnErrorMessage: string | null;
   protocolErrorMessage: string | null;
+  toolCallCount: number;
   deniedActions: AgyDeniedAction[];
   allTextChunks: readonly string[];
   stderrChunks: readonly string[];
@@ -1432,35 +1559,16 @@ const classifyAcpTurnResult = (input: {
     );
   }
 
-  const hasNonEndTurnStop =
-    input.stopReason !== null && input.stopReason !== "end_turn";
+  const sessionOrError = resolveAcpSessionOrError({
+    failureBase,
+    sessionId: input.sessionId,
+    protocolErrorMessage: input.protocolErrorMessage,
+    toolCallCount: input.toolCallCount,
+    redactor: input.redactor,
+  });
 
-  const hasNonZeroExit = input.exitCode !== null && input.exitCode !== 0;
-
-  if (
-    input.protocolErrorMessage !== null ||
-    hasNonZeroExit ||
-    hasNonEndTurnStop ||
-    input.sessionId === null
-  ) {
-    return buildTurnFailure(
-      failureBase,
-      "agy-error",
-      buildTurnErrorMessage({
-        label: "`agy acp` prompt turn",
-        exitCode: input.exitCode,
-        statusDetail: null,
-        reasonDetail:
-          input.stopReason !== null && input.stopReason !== "end_turn"
-            ? `stopReason=${input.stopReason}`
-            : null,
-        fallbackDetail: input.protocolErrorMessage,
-        agyError,
-        deniedActions: input.deniedActions,
-        redactedStderr,
-        redactor: input.redactor,
-      })
-    );
+  if (!sessionOrError.ok) {
+    return sessionOrError.failure;
   }
 
   if (input.deniedActions.length > 0) {
@@ -1481,7 +1589,7 @@ const classifyAcpTurnResult = (input: {
 
   return {
     ok: true,
-    conversationId: input.sessionId,
+    conversationId: sessionOrError.sessionId,
     response: redactedResponse,
     stderr: redactedStderr,
     activeExecutionMs: input.activeExecutionMs,
@@ -1499,6 +1607,7 @@ interface AcpSessionState {
   spawnErrorMessage: string | null;
   protocolErrorMessage: string | null;
   roundCount: number;
+  toolCallCount: number;
   closed: boolean;
   promptRequestId: number | null;
   promptSettled: boolean;
@@ -1521,6 +1630,7 @@ const createInitialAcpSessionState = (): AcpSessionState => ({
   spawnErrorMessage: null,
   protocolErrorMessage: null,
   roundCount: 0,
+  toolCallCount: 0,
   closed: false,
   promptRequestId: null,
   promptSettled: false,
@@ -1766,12 +1876,7 @@ const createAcpLineDispatcher =
 
     if (msg.method === "session/update") {
       if (msg.params !== undefined) {
-        handleAcpSessionUpdate(
-          msg.params,
-          ctx.state.toolCallNames,
-          ctx.state.allTextChunks,
-          ctx.state.contextSinceLastQuestion
-        );
+        handleAcpSessionUpdate(msg.params, ctx.state);
       }
 
       return;
@@ -2169,6 +2274,7 @@ const runAcpPromptTurn = async (
     timedOut: state.timedOut,
     spawnErrorMessage: state.spawnErrorMessage,
     protocolErrorMessage: state.protocolErrorMessage,
+    toolCallCount: state.toolCallCount,
     deniedActions: state.deniedActions,
     allTextChunks: state.allTextChunks,
     stderrChunks: state.stderrChunks,

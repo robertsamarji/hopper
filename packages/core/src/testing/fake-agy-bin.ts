@@ -71,12 +71,19 @@ const FakeAcpStartupMethodSchema = z.enum([
   "session/set_mode",
 ]);
 
+const FakeToolCallScriptSchema = z.looseObject({
+  toolCallId: z.string().optional(),
+  name: z.string().optional(),
+  status: z.string().optional(),
+});
+
 const FakeAcpTurnScriptSchema = z.looseObject({
   sessionId: z.string().optional(),
   stallOnMethod: FakeAcpStartupMethodSchema.optional(),
   resumeResetsModeToDefault: z.boolean().optional(),
   unsupportedSetModel: z.boolean().optional(),
   prePromptChunks: z.array(z.string()).optional(),
+  toolCalls: z.array(FakeToolCallScriptSchema).optional(),
   permissionRequests: z.array(FakePermissionRequestScriptSchema).optional(),
   elicitations: z.array(FakeElicitationScriptSchema).optional(),
   unknownServerRequests: z
@@ -88,6 +95,7 @@ const FakeAcpTurnScriptSchema = z.looseObject({
   finalChunks: z.array(z.string()).optional(),
   stderr: z.string().optional(),
   stopReason: z.string().optional(),
+  omitStopReason: z.boolean().optional(),
   delayBeforeFinalMs: z.number().optional(),
   hangOnPrompt: z.boolean().optional(),
   hangOnExit: z.boolean().optional(),
@@ -311,7 +319,7 @@ interface AcpServerState {
   cancelResolvers: (() => void)[];
   pendingClientResponses: Map<string, (result: JsonObject) => void>;
   sendMessage: (payload: JsonObject) => void;
-  finishPrompt: (stopReason: string) => void;
+  finishPrompt: (stopReason: string | null) => void;
   emitChunk: (text: string) => void;
   sendServerRequest: (
     id: string | number,
@@ -358,6 +366,38 @@ const runUnknownServerRequests = async (
     }
   });
 };
+
+const emitScriptedToolCalls = (state: AcpServerState): void => {
+  for (const toolCall of state.script.toolCalls ?? []) {
+    if (state.cancelled) {
+      return;
+    }
+
+    const update: JsonObject = {
+      sessionUpdate: "tool_call",
+      status: toolCall.status ?? "completed",
+    };
+
+    if (toolCall.toolCallId !== undefined) {
+      update.toolCallId = toolCall.toolCallId;
+    }
+
+    if (toolCall.name !== undefined) {
+      update.name = toolCall.name;
+    }
+
+    state.sendMessage({
+      method: "session/update",
+      params: {
+        sessionId: state.activeSessionId,
+        update,
+      },
+    });
+  }
+};
+
+const resolveScriptedStopReason = (script: FakeAcpTurnScript): string | null =>
+  script.omitStopReason === true ? null : (script.stopReason ?? "end_turn");
 
 const executePromptScript = async (
   state: AcpServerState,
@@ -535,11 +575,13 @@ const executePromptScript = async (
     return;
   }
 
+  emitScriptedToolCalls(state);
+
   for (const chunk of state.script.finalChunks ?? []) {
     state.emitChunk(chunk);
   }
 
-  state.finishPrompt(state.script.stopReason ?? "end_turn");
+  state.finishPrompt(resolveScriptedStopReason(state.script));
 
   for (const late of state.script.lateElicitationsAfterPromptEnd ?? []) {
     void sendElicitationRequest(late);
@@ -720,14 +762,17 @@ const runAcpMode = (): void => {
     cancelResolvers: [],
     pendingClientResponses: new Map(),
     sendMessage,
-    finishPrompt: (stopReason: string): void => {
+    finishPrompt: (stopReason: string | null): void => {
       if (state.activePromptId === null) {
         return;
       }
 
       const promptId = state.activePromptId;
       state.activePromptId = null;
-      sendMessage({ id: promptId, result: { stopReason } });
+      sendMessage({
+        id: promptId,
+        result: stopReason === null ? {} : { stopReason },
+      });
     },
     emitChunk: (text: string): void => {
       sendMessage({
