@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
 import "./globals.css";
 import { ThemeProvider } from "@/components/theme-provider";
 import { cn } from "@/lib/utils";
+
+export const metadata: Metadata = {
+  title: "Hopper — Compose your own software factory",
+  description:
+    "Run configurable Pipelines of shell commands and AI agent prompts against GitHub issues — even while you sleep.",
+};
 
 const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
 
