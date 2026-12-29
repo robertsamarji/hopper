@@ -3,6 +3,8 @@ import { loader } from "fumadocs-core/source";
 import { applyMdxPreset } from "fumadocs-mdx/config";
 import { defineDocs } from "fumadocs-mdx/macro";
 
+import { filterLlmsElement } from "./remark-clean-llms";
+
 export const docs = defineDocs({
   dir: "content/docs",
   docs: {
@@ -10,7 +12,9 @@ export const docs = defineDocs({
       remarkPlugins: [remarkMdxMermaid],
     }),
     postprocess: {
-      includeProcessedMarkdown: true,
+      includeProcessedMarkdown: {
+        filterElement: filterLlmsElement,
+      },
     },
   },
 });

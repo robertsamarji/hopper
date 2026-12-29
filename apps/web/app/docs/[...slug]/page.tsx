@@ -7,8 +7,14 @@ import {
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
+import {
+  MarkdownCopyButton,
+  ViewOptionsPopover,
+} from "@/components/docs/page-actions";
+import { getDocsGitHubUrl, getDocsMarkdownUrl } from "@/lib/llms";
 import { OG_IMAGE_CONTENT_TYPE, OG_IMAGE_SIZE } from "@/lib/og-card";
 import { getDocsOgImagePath } from "@/lib/seo";
+import { getSiteUrl } from "@/lib/site-url";
 import { source } from "@/lib/source";
 import { getMDXComponents } from "@/mdx-components";
 
@@ -68,11 +74,22 @@ const DocsSlugPage = async ({ params }: DocsSlugPageProps) => {
   }
 
   const { body: MdxContent, toc } = await page.data.load();
+  const markdownUrl = getDocsMarkdownUrl(page.url);
+  const githubUrl = getDocsGitHubUrl(page.path);
+  const siteUrl = getSiteUrl();
 
   return (
     <DocsPage full={page.data.full} toc={toc}>
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
+      <div className="flex flex-row items-center gap-2 border-b pb-6">
+        <MarkdownCopyButton markdownUrl={markdownUrl} />
+        <ViewOptionsPopover
+          githubUrl={githubUrl}
+          markdownUrl={markdownUrl}
+          siteUrl={siteUrl}
+        />
+      </div>
       <DocsBody>
         <MdxContent components={getMDXComponents()} />
       </DocsBody>
