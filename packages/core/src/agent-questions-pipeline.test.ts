@@ -181,6 +181,7 @@ const makeAnswerDriver =
 const makePromptPipelineConfig = (): HopperConfig => ({
   version: 1,
   defaultPipeline: "work",
+  workspace: { mode: "in-place" },
   flow: DEFAULT_FLOW_FILTER,
   pipelines: {
     work: {
@@ -1889,6 +1890,7 @@ describe("Mid-turn Agent Question crash, premature end_turn, and overlap handlin
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: makeRetryPipeline(),

@@ -44,6 +44,7 @@ afterEach(() => {
 const COMMAND_ONLY_CONFIG: HopperConfig = {
   version: 1,
   defaultPipeline: "ci",
+  workspace: { mode: "in-place" },
   flow: {
     includeLabels: { mode: "match-all", labels: ["ready"] },
     excludeLabels: { mode: "any", labels: ["blocked"] },
@@ -1175,6 +1176,178 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       );
     } finally {
       h2.runStore.close();
+    }
+  });
+
+  it("fails fast before remote calls when --in-place and --keep-worktree are combined or --keep-worktree is used with in-place workspace", async () => {
+    let remoteCalled = false;
+
+    const h1 = createBaseHarness(COMMAND_ONLY_CONFIG, {
+      github: {
+        resolveAuth: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({ kind: "gh-cli" as const });
+        },
+        fetchOpenIssues: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({
+            ok: true as const,
+            issues: [makeOpenIssue(1)],
+          });
+        },
+      },
+    });
+
+    try {
+      const res = await executeFlow(
+        [],
+        { yes: true, inPlace: true, keepWorktree: true },
+        h1.host
+      );
+
+      expect(res.exitCode).toBe(1);
+      expect(remoteCalled).toBe(false);
+      expect(h1.stderrLines.join("\n")).toContain(
+        "Cannot combine --in-place and --keep-worktree"
+      );
+    } finally {
+      h1.runStore.close();
+    }
+
+    const h2 = createBaseHarness(COMMAND_ONLY_CONFIG, {
+      github: {
+        resolveAuth: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({ kind: "gh-cli" as const });
+        },
+        fetchOpenIssues: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({
+            ok: true as const,
+            issues: [makeOpenIssue(1)],
+          });
+        },
+      },
+    });
+
+    try {
+      const res = await executeFlow(
+        [],
+        { yes: true, keepWorktree: true },
+        h2.host
+      );
+
+      expect(res.exitCode).toBe(1);
+      expect(remoteCalled).toBe(false);
+      expect(h2.stderrLines.join("\n")).toContain("--keep-worktree");
+      expect(h2.stderrLines.join("\n")).toContain("in-place");
+    } finally {
+      h2.runStore.close();
+    }
+  });
+
+  it("exports HOPPER_WORKSPACE_MODE=in-place to command Steps and agy prompt turns during Flow Runs", async () => {
+    const mixedConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "mixed",
+      pipelines: {
+        mixed: {
+          conversation: "shared",
+          steps: [
+            {
+              name: "plan",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+            },
+            {
+              name: "check",
+              type: "command",
+              command: "echo ok",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    };
+
+    const commandCalls: { cwd: string; workspaceMode: string | undefined }[] =
+      [];
+
+    const agyTransport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-flow-ws-1",
+          response: "Planned.",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 5,
+        }),
+    });
+
+    const h = createBaseHarness(mixedConfig, {
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true as const,
+            issues: [makeOpenIssue(1)],
+          }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true as const,
+            context: makeIssueContext(1),
+          }),
+      },
+      agy: {
+        readiness: createFakeAgyReadiness({
+          discoverModels: {
+            ok: true,
+            models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+            slugs: new Set(["claude-sonnet-4"]),
+          },
+        }).readiness,
+        transport: agyTransport.transport,
+      },
+      shell: {
+        runCommandProcess: async (_command, options) => {
+          commandCalls.push({
+            cwd: options.cwd,
+            workspaceMode: options.env.HOPPER_WORKSPACE_MODE,
+          });
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "ok",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    try {
+      const res = await executeFlow([], { yes: true, inPlace: true }, h.host);
+
+      expect(res.exitCode).toBe(0);
+      expect(commandCalls).toEqual([{ cwd: h.cwd, workspaceMode: "in-place" }]);
+
+      expect(agyTransport.promptCalls).toHaveLength(1);
+      expect(agyTransport.promptCalls[0]?.cwd).toBe(h.cwd);
+      expect(agyTransport.promptCalls[0]?.env?.HOPPER_WORKSPACE_MODE).toBe(
+        "in-place"
+      );
+    } finally {
+      h.runStore.close();
     }
   });
 });

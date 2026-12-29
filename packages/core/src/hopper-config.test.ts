@@ -41,6 +41,7 @@ const DEFAULT_LOCATION = {
 const makeBaseConfig = () => ({
   version: HOPPER_CONFIG_VERSION,
   defaultPipeline: "implement",
+  workspace: { mode: "in-place" as const },
   flow: {
     includeLabels: {
       mode: "match-all" as const,

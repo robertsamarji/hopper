@@ -4,6 +4,7 @@ import {
 } from "./flow-filter.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import type { GitHubIssueContext } from "./github-issue-preamble.ts";
+import type { WorkspaceConfig } from "./hopper-config-schema.ts";
 import {
   parseIssueCommandArgs,
   verifyIssueTargetRepo,
@@ -15,18 +16,21 @@ import type { RunHost } from "./run-host.ts";
 import {
   createRunExecutionSession,
   createRunSignalScope,
+  resolveWorkspaceExecutionMode,
   runAgyReadinessCheck,
   runInteractiveConfirmationGate,
   runProjectPreflight,
+  validateWorkspaceFlagCombination,
   withTtySpinner,
 } from "./run-orchestration.ts";
 import type {
   ProjectPreflightSuccess,
   RunSignalScope,
+  WorkspaceFlagInput,
 } from "./run-orchestration.ts";
 import { EXIT_FAILURE, EXIT_OK } from "./runtime.ts";
 
-export interface IssueFlagInput {
+export interface IssueFlagInput extends WorkspaceFlagInput {
   pipeline?: string;
   yes?: boolean;
 }
@@ -37,6 +41,7 @@ export interface IssueCommandResult {
 
 interface LocalPreflightSuccess extends ProjectPreflightSuccess {
   target: ParsedIssueTarget;
+  workspaceMode: WorkspaceConfig["mode"];
 }
 
 type LocalPreflightResult = LocalPreflightSuccess | { ok: false };
@@ -46,11 +51,19 @@ const runLocalAndRepoPreflight = async (
   flags: IssueFlagInput,
   host: RunHost
 ): Promise<LocalPreflightResult> => {
-  // 1. Parse <target>
+  // 1. Parse <target> and validate workspace flag combinations
   const parsedArgs = parseIssueCommandArgs(positional);
 
   if (!parsedArgs.ok) {
     host.tty.stderr(parsedArgs.error);
+
+    return { ok: false };
+  }
+
+  const workspaceFlagCheck = validateWorkspaceFlagCombination(flags);
+
+  if (!workspaceFlagCheck.ok) {
+    host.tty.stderr(workspaceFlagCheck.error);
 
     return { ok: false };
   }
@@ -63,6 +76,17 @@ const runLocalAndRepoPreflight = async (
   });
 
   if (!projectPreflight.ok) {
+    return { ok: false };
+  }
+
+  const resolvedWorkspace = resolveWorkspaceExecutionMode(
+    projectPreflight.config.workspace,
+    flags
+  );
+
+  if (!resolvedWorkspace.ok) {
+    host.tty.stderr(resolvedWorkspace.error);
+
     return { ok: false };
   }
 
@@ -81,6 +105,7 @@ const runLocalAndRepoPreflight = async (
   return {
     ...projectPreflight,
     target: parsedArgs.target,
+    workspaceMode: resolvedWorkspace.mode,
   };
 };
 
@@ -104,6 +129,7 @@ const runRecordedPipeline = async (params: {
     selectedPipeline: preflight.selectedPipeline,
     promptSnapshot: preflight.promptSnapshot,
     auth,
+    workspaceMode: preflight.workspaceMode,
     trigger: "issue",
     agentQuestionPolicy,
   });

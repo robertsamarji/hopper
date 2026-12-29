@@ -22,6 +22,7 @@ const SHOW_CURSOR = "\u001B[?25h";
 const makeDryRunConfig = (): HopperConfig => ({
   version: 1,
   defaultPipeline: "work",
+  workspace: { mode: "in-place" },
   flow: DEFAULT_E2E_FLOW_FILTER,
   pipelines: {
     work: {

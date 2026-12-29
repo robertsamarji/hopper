@@ -6,7 +6,11 @@ import {
   runAgyPreflight,
   runLocalStartupPreflight,
 } from "./hopper-config-preflight.ts";
-import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
+import type {
+  HopperConfig,
+  Pipeline,
+  WorkspaceConfig,
+} from "./hopper-config-schema.ts";
 import { formatHopperConfigValidationReport } from "./hopper-config.ts";
 import type { HopperConfigLocation } from "./hopper-config.ts";
 import { runPipeline } from "./pipeline-runner.ts";
@@ -36,6 +40,58 @@ import {
 import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 
 export type HopperRunCommandLabel = "hopper issue" | "hopper flow";
+
+export const HOPPER_WORKSPACE_MODE_ENV = "HOPPER_WORKSPACE_MODE";
+
+export interface WorkspaceFlagInput {
+  inPlace?: boolean;
+  keepWorktree?: boolean;
+}
+
+export type WorkspaceFlagValidationResult =
+  | { ok: true }
+  | { ok: false; error: string };
+
+export const validateWorkspaceFlagCombination = (
+  flags: WorkspaceFlagInput
+): WorkspaceFlagValidationResult => {
+  if (flags.inPlace === true && flags.keepWorktree === true) {
+    return {
+      ok: false,
+      error: "Cannot combine --in-place and --keep-worktree.",
+    };
+  }
+
+  return { ok: true };
+};
+
+export type ResolvedWorkspaceExecutionResult =
+  | { ok: true; mode: WorkspaceConfig["mode"] }
+  | { ok: false; error: string };
+
+export const resolveWorkspaceExecutionMode = (
+  workspace: WorkspaceConfig,
+  flags: WorkspaceFlagInput
+): ResolvedWorkspaceExecutionResult => {
+  const combinationCheck = validateWorkspaceFlagCombination(flags);
+
+  if (!combinationCheck.ok) {
+    return combinationCheck;
+  }
+
+  const resolvedMode: WorkspaceConfig["mode"] =
+    flags.inPlace === true ? "in-place" : workspace.mode;
+
+  if (flags.keepWorktree === true && resolvedMode === "in-place") {
+    return {
+      ok: false,
+      error:
+        'Cannot use --keep-worktree when the resolved workspace mode is "in-place".',
+    };
+  }
+
+  return { ok: true, mode: resolvedMode };
+};
 
 export interface RunProjectPreflightOptions {
   host: RunHost;
@@ -76,6 +132,7 @@ interface CreateRunExecutionSessionBaseOptions {
   selectedPipeline: Pipeline;
   promptSnapshot: ReadonlyMap<string, string>;
   auth: ResolvedGitHubAuth;
+  workspaceMode: WorkspaceConfig["mode"];
   agentQuestionPolicy?: AgentQuestionPolicy;
 }
 
@@ -521,6 +578,11 @@ export const createRunExecutionSession = async (
     ...storeOptions,
   });
 
+  const executionEnv: NodeJS.ProcessEnv = {
+    ...host.env,
+    [HOPPER_WORKSPACE_MODE_ENV]: options.workspaceMode,
+  };
+
   const runIssue = async (
     input: ExecuteIssueRunInput
   ): Promise<ExecuteIssueRunResult> => {
@@ -544,7 +606,7 @@ export const createRunExecutionSession = async (
         redactor,
         signal: signals.signal,
         forceKillSignal: signals.forceKillSignal,
-        env: host.env,
+        env: executionEnv,
         agyTransport: host.agy.transport,
         agentQuestionPolicy: options.agentQuestionPolicy,
         runCommandProcess: host.shell.runCommandProcess,

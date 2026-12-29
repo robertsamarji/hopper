@@ -362,6 +362,9 @@ export const buildStarterConfig = (
     $schema: STARTER_CONFIG_SCHEMA_URL,
     version: HOPPER_CONFIG_VERSION,
     defaultPipeline,
+    workspace: {
+      mode: "in-place",
+    },
     flow: structuredClone(STARTER_CONFIG_FLOW_FILTER),
     pipelines: {
       [STARTER_CONFIG_ISOLATED_PIPELINE]: {

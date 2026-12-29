@@ -2,6 +2,9 @@
   "$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
   "version": 1,
   "defaultPipeline": "implement-and-ship-shared",
+  "workspace": {
+    "mode": "in-place"
+  },
   "flow": {
     "includeLabels": {
       "mode": "match-any",
