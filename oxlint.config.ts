@@ -12,4 +12,17 @@ export default defineConfig({
   ignorePatterns: core.ignorePatterns,
   jsPlugins: jsPlugins.jsPlugins,
   options: { typeAware: true },
+  overrides: [
+    {
+      // `ultracite/oxlint/js-plugins`'s declaration file imports `OxlintConfig`
+      // from `"oxlint"`, which is not installed under the `ultracite/bun`
+      // provider; on clean installs `selectJsPlugins(...)` resolves to an error
+      // type.
+      files: ["oxlint.config.ts"],
+      rules: {
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-member-access": "off",
+      },
+    },
+  ],
 });
