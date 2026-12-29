@@ -11,6 +11,7 @@
   "type": "module",
   "scripts": {
     "dev": "turbo run dev",
+    "dev:web": "bun --filter @hopper/web dev",
     "build": "turbo run build",
     "build:binary": "bun packages/cli/scripts/compile.ts",
     "link": "bun link --cwd=packages/cli",

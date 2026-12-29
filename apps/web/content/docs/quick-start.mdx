@@ -1,0 +1,76 @@
+---
+title: Quick Start
+description: Install Hopper, run Setup, execute your first Pipeline Run and bounded Flow, and inspect recorded Runs in five steps.
+---
+
+Go from a fresh machine to your first verified [Run](/docs/learn/why-hopper#run) and [Flow](/docs/learn/flows-and-filtering#flow) in five steps.
+
+## Prerequisites
+
+- macOS or glibc Linux
+- GitHub repository with an open issue (replace `42` below with a real issue number)
+- GitHub CLI (`gh`) and Antigravity CLI (`agy >= 1.6.4`) installed and available on `PATH`
+
+## 1. Install Hopper
+
+Run the [Installation](/docs/learn/environment-and-starter-config#installation) script to place `hopper` on your `PATH`:
+
+```bash cli
+curl -fsSL https://raw.githubusercontent.com/robertsamarji/hopper/main/install.sh | sh
+```
+
+Confirm the binary responds:
+
+```bash cli
+hopper --version
+```
+
+See the [CLI overview](/docs/reference/cli/overview) and [Environment and Paths reference](/docs/reference/environment-and-paths) for install overrides such as [`HOPPER_VERSION`](/docs/reference/environment-and-paths#hopper-version) and [`HOPPER_INSTALL_DIR`](/docs/reference/environment-and-paths#hopper-install-dir).
+
+## 2. Run Setup
+
+From the root of your Git repository, run [`hopper setup`](/docs/reference/cli/setup) to complete [Setup](/docs/learn/environment-and-starter-config#setup), verify `gh` and `agy`, store credentials in the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), and scaffold a [Starter Config](/docs/learn/environment-and-starter-config#starter-config) (`hopper.json` and `.hopper/prompts/`):
+
+```bash cli
+hopper setup
+```
+
+To scaffold a [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) separately later, use [`hopper init`](/docs/reference/cli/init).
+
+## 3. Run your first issue
+
+Execute the default [Pipeline](/docs/learn/why-hopper#pipeline) against a single GitHub issue with [`hopper issue`](/docs/reference/cli/issue):
+
+```bash cli
+hopper issue 42
+```
+
+Hopper runs [Preflight](/docs/learn/hopper-config-and-preflight#preflight) checks first, then executes each configured [Step](/docs/learn/why-hopper#step) in order.
+
+## 4. Preview and run a bounded Flow
+
+Preview which open issues match your [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) without executing any **Steps** by passing [`--dry-run`](/docs/reference/cli/flow#--dry-run) to [`hopper flow`](/docs/reference/cli/flow):
+
+```bash cli
+hopper flow --dry-run
+```
+
+When the preview matches what you expect, run a single eligible issue with [`--limit`](/docs/reference/cli/flow#--limit):
+
+```bash cli
+hopper flow --limit 1
+```
+
+## 5. Inspect recorded Runs
+
+Open the interactive [Run Store](/docs/learn/run-store#run-store) viewer with [`hopper runs`](/docs/reference/cli/runs) to inspect **Step** outcomes, retries, and failure traces:
+
+```bash cli
+hopper runs
+```
+
+## Next steps
+
+- Understand how **Pipelines**, **Steps**, and **Runs** work in [Why Hopper](/docs/learn/why-hopper).
+- Configure your own `hopper.json` with the [Hopper Config reference](/docs/reference/config/hopper-json).
+- Set up branch protection and PR-only automation in [Run overnight Flows safely](/docs/guides/run-overnight-flows-safely).

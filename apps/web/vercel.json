@@ -1,0 +1,6 @@
+{
+  "buildCommand": "bun run build",
+  "framework": "nextjs",
+  "ignoreCommand": "npx turbo-ignore @hopper/web --fallback=HEAD^1",
+  "installCommand": "bun install --frozen-lockfile"
+}
