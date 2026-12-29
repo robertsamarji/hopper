@@ -17,6 +17,7 @@ const SCREEN_CLEAR_SEQUENCE = "\u001B[H\u001B[J";
 const makeFlowConfig = (): HopperConfig => ({
   version: 1,
   defaultPipeline: "work",
+  workspace: { mode: "in-place" },
   flow: DEFAULT_E2E_FLOW_FILTER,
   pipelines: {
     work: {

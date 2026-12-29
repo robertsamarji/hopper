@@ -74,6 +74,7 @@ const findOptionStepsToBeta = (renderedOutput: string): number => {
 const makeLiveTwoStepConfig = (model: string): HopperConfig => ({
   version: 1,
   defaultPipeline: "live-e2e",
+  workspace: { mode: "in-place" },
   flow: DEFAULT_E2E_FLOW_FILTER,
   pipelines: {
     "live-e2e": {

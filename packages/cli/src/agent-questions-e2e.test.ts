@@ -217,6 +217,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {
@@ -499,6 +500,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {
@@ -635,6 +637,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {
@@ -777,6 +780,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {
@@ -969,6 +973,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const isolatedConfig: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {
@@ -1121,6 +1126,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const sharedConfig: HopperConfig = {
       version: 1,
       defaultPipeline: "shared-work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         "shared-work": {
@@ -1253,6 +1259,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "retry-and-jump",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         "retry-and-jump": {
@@ -1484,6 +1491,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {
@@ -1595,6 +1603,7 @@ describe("Agent Questions cross-layer in-process E2E", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "work",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         work: {

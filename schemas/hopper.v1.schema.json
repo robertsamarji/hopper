@@ -14,6 +14,23 @@
       "type": "string",
       "pattern": "^\\S(?:.*\\S)?$"
     },
+    "workspace": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "in-place"
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "flow": {
       "type": "object",
       "properties": {
@@ -1867,6 +1884,7 @@
   "required": [
     "version",
     "defaultPipeline",
+    "workspace",
     "flow",
     "pipelines"
   ],

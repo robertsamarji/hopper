@@ -73,6 +73,7 @@ const makePromptPipelineConfig = (
 ): HopperConfig => ({
   version: 1,
   defaultPipeline: "work",
+  workspace: { mode: "in-place" },
   flow: DEFAULT_FLOW_FILTER,
   pipelines: {
     work: {
@@ -382,6 +383,7 @@ describe("denied_actions end-to-end surfacing", () => {
     const config: HopperConfig = {
       version: 1,
       defaultPipeline: "repair",
+      workspace: { mode: "in-place" },
       flow: DEFAULT_FLOW_FILTER,
       pipelines: {
         repair: {

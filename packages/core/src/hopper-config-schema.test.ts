@@ -18,6 +18,9 @@ const makeValidConfig = () => ({
     "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
   version: HOPPER_CONFIG_VERSION,
   defaultPipeline: "implement",
+  workspace: {
+    mode: "in-place" as const,
+  },
   flow: {
     includeLabels: {
       mode: "match-all" as const,
@@ -178,6 +181,7 @@ describe("HopperConfigSchema", () => {
     if (result.success) {
       expect(result.data.version).toBe(1);
       expect(result.data.defaultPipeline).toBe("implement");
+      expect(result.data.workspace).toEqual({ mode: "in-place" });
       expect(result.data.pipelines.implement?.conversation).toBe("isolated");
       expect(result.data.pipelines.review?.conversation).toBe("shared");
     }
@@ -461,6 +465,43 @@ describe("HopperConfigSchema", () => {
             }
           )
         ).success
+      ).toBe(false);
+    }
+  });
+
+  it("requires top-level workspace with strict in-place mode validation", () => {
+    const base = makeValidConfig();
+    const { workspace: _, ...withoutWorkspace } = base;
+
+    expect(HopperConfigSchema.safeParse(withoutWorkspace).success).toBe(false);
+
+    expect(
+      HopperConfigSchema.safeParse({
+        ...base,
+        workspace: { mode: "in-place" },
+      }).success
+    ).toBe(true);
+
+    expect(
+      HopperConfigSchema.safeParse({
+        ...base,
+        workspace: { mode: "in-place", extra: true },
+      }).success
+    ).toBe(false);
+
+    for (const invalidWorkspace of [
+      {},
+      null,
+      "in-place",
+      { mode: "worktree" },
+      { mode: "local" },
+      { mode: "" },
+    ]) {
+      expect(
+        HopperConfigSchema.safeParse({
+          ...base,
+          workspace: invalidWorkspace,
+        }).success
       ).toBe(false);
     }
   });

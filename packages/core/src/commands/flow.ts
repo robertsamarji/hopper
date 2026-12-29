@@ -5,6 +5,7 @@ import { executeFlow } from "../flow.ts";
 import { createRunHost } from "../run-host.ts";
 import { createRunExitCodeHandoff } from "../run-orchestration.ts";
 import type { RunExitCodeHandoff } from "../run-orchestration.ts";
+import { workspaceCommandOptions } from "./workspace-options.ts";
 
 export const createFlowCommand = (
   exitCodeHandoff: RunExitCodeHandoff = createRunExitCodeHandoff()
@@ -38,6 +39,7 @@ export const createFlowCommand = (
           "Continue processing remaining issues after a non-systemic issue or Run failure",
         argumentKind: "flag",
       }),
+      ...workspaceCommandOptions,
     },
     handler: async ({ positional, flags, cwd, env, signal }) => {
       const host = createRunHost({
@@ -56,6 +58,8 @@ export const createFlowCommand = (
           limit: flags.limit,
           yes: flags.yes,
           continueOnError: flags["continue-on-error"],
+          inPlace: flags["in-place"],
+          keepWorktree: flags["keep-worktree"],
         },
         host
       );

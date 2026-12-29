@@ -22,14 +22,17 @@ import type {
 } from "./flow-progress.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
 import { isSystemicGitHubFetchFailure } from "./github-issues.ts";
+import type { WorkspaceConfig } from "./hopper-config-schema.ts";
 import { createRunHost } from "./run-host.ts";
 import type { RunHost } from "./run-host.ts";
 import {
   createRunExecutionSession,
   createRunSignalScope,
+  resolveWorkspaceExecutionMode,
   runAgyReadinessCheck,
   runInteractiveConfirmationGate,
   runProjectPreflight,
+  validateWorkspaceFlagCombination,
   withTtySpinner,
 } from "./run-orchestration.ts";
 import type {
@@ -37,13 +40,14 @@ import type {
   ProjectPreflightSuccess,
   RunExecutionSession,
   RunSignalScope,
+  WorkspaceFlagInput,
 } from "./run-orchestration.ts";
 import type { RunProgressMode } from "./run-progress-view.ts";
 import { EXIT_FAILURE, EXIT_OK } from "./runtime.ts";
 
 const POSITIVE_INT_STRING_PATTERN = /^[1-9]\d*$/u;
 
-export interface FlowFlagInput {
+export interface FlowFlagInput extends WorkspaceFlagInput {
   pipeline?: string;
   dryRun?: boolean;
   limit?: string;
@@ -64,6 +68,8 @@ interface ValidatedFlowInputs {
   dryRun: boolean;
   yes: boolean;
   continueOnError: boolean;
+  inPlace: boolean;
+  keepWorktree: boolean;
 }
 
 type InitialDiscoveryResult =
@@ -155,11 +161,21 @@ const validateFlowInputs = (
     return null;
   }
 
+  const workspaceFlagCheck = validateWorkspaceFlagCombination(flags);
+
+  if (!workspaceFlagCheck.ok) {
+    stderr(workspaceFlagCheck.error);
+
+    return null;
+  }
+
   return {
     limit: limitResult.limit,
     dryRun: flags.dryRun === true,
     yes: flags.yes === true,
     continueOnError: flags.continueOnError === true,
+    inPlace: flags.inPlace === true,
+    keepWorktree: flags.keepWorktree === true,
   };
 };
 
@@ -582,6 +598,7 @@ const resolveFinalStatus = (state: FlowLoopState): FlowFinalStatus => {
 
 const executeAuthenticatedFlow = async (params: {
   preflight: ProjectPreflightSuccess;
+  workspaceMode: WorkspaceConfig["mode"];
   inputs: ValidatedFlowInputs;
   auth: ResolvedGitHubAuth;
   initialQueue: FlowQueueSnapshot;
@@ -591,6 +608,7 @@ const executeAuthenticatedFlow = async (params: {
 }): Promise<FlowCommandResult> => {
   const {
     preflight,
+    workspaceMode,
     inputs,
     auth,
     initialQueue,
@@ -624,6 +642,7 @@ const executeAuthenticatedFlow = async (params: {
     selectedPipeline: preflight.selectedPipeline,
     promptSnapshot: preflight.promptSnapshot,
     auth,
+    workspaceMode,
     trigger: "flow",
     flowId,
     agentQuestionPolicy: { mode: "unattended", context: "flow" },
@@ -695,6 +714,17 @@ export const executeFlow = async (
   });
 
   if (!preflight.ok) {
+    return { exitCode: EXIT_FAILURE };
+  }
+
+  const resolvedWorkspace = resolveWorkspaceExecutionMode(
+    preflight.config.workspace,
+    inputs
+  );
+
+  if (!resolvedWorkspace.ok) {
+    host.tty.stderr(resolvedWorkspace.error);
+
     return { exitCode: EXIT_FAILURE };
   }
 
@@ -792,6 +822,7 @@ export const executeFlow = async (
   // 9-11. Allocate flowId, open session, run sequential loop, print summary
   return await executeAuthenticatedFlow({
     preflight,
+    workspaceMode: resolvedWorkspace.mode,
     inputs,
     auth: discovery.auth,
     initialQueue: discovery.queue,

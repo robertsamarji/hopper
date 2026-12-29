@@ -5,6 +5,7 @@ import { executeIssue } from "../issue.ts";
 import { createRunHost } from "../run-host.ts";
 import { createRunExitCodeHandoff } from "../run-orchestration.ts";
 import type { RunExitCodeHandoff } from "../run-orchestration.ts";
+import { workspaceCommandOptions } from "./workspace-options.ts";
 
 export const createIssueCommand = (
   exitCodeHandoff: RunExitCodeHandoff = createRunExitCodeHandoff()
@@ -24,6 +25,7 @@ export const createIssueCommand = (
           "Proceed without prompting when an issue is closed or excluded by the Flow Filter (does not suppress mid-step Agent Questions)",
         argumentKind: "flag",
       }),
+      ...workspaceCommandOptions,
     },
     handler: async ({ positional, flags, cwd, env, signal }) => {
       const host = createRunHost({
@@ -39,6 +41,8 @@ export const createIssueCommand = (
         {
           pipeline: flags.pipeline,
           yes: flags.yes,
+          inPlace: flags["in-place"],
+          keepWorktree: flags["keep-worktree"],
         },
         host
       );

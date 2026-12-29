@@ -45,6 +45,8 @@ describe("CLI --help prose updates", () => {
     );
     expect(normalized).toContain("--pipeline");
     expect(normalized).toContain("--yes");
+    expect(normalized).toContain("--in-place");
+    expect(normalized).toContain("--keep-worktree");
     expect(normalized).not.toContain("--interactive");
     expect(normalized).not.toContain("--unattended");
   });
@@ -60,6 +62,8 @@ describe("CLI --help prose updates", () => {
     expect(normalized).toContain(
       "Skip the interactive confirmation prompt (required in non-interactive mode)"
     );
+    expect(normalized).toContain("--in-place");
+    expect(normalized).toContain("--keep-worktree");
     expect(normalized).not.toContain("--interactive");
     expect(normalized).not.toContain("--unattended");
   });

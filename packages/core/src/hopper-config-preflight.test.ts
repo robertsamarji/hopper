@@ -57,6 +57,7 @@ const DEFAULT_LOCATION = {
 const makeValidConfig = (): HopperConfig => ({
   version: HOPPER_CONFIG_VERSION,
   defaultPipeline: "implement",
+  workspace: { mode: "in-place" },
   flow: {
     includeLabels: { mode: "all" },
     excludeLabels: { mode: "none" },
@@ -174,6 +175,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
     const config: HopperConfig = {
       version: HOPPER_CONFIG_VERSION,
       defaultPipeline: "implement",
+      workspace: { mode: "in-place" },
       flow: {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
@@ -298,6 +300,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
     const config: HopperConfig = {
       version: HOPPER_CONFIG_VERSION,
       defaultPipeline: "p1",
+      workspace: { mode: "in-place" },
       flow: {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
@@ -373,6 +376,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
     const config: HopperConfig = {
       version: HOPPER_CONFIG_VERSION,
       defaultPipeline: "p1",
+      workspace: { mode: "in-place" },
       flow: {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },
@@ -432,6 +436,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
     const config: HopperConfig = {
       version: HOPPER_CONFIG_VERSION,
       defaultPipeline: "main",
+      workspace: { mode: "in-place" },
       flow: {
         includeLabels: { mode: "all" },
         excludeLabels: { mode: "none" },

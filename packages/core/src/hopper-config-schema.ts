@@ -316,10 +316,23 @@ export const PipelinesRecordSchema = z
     message: "At least one pipeline must be declared in `pipelines`.",
   });
 
+export const WorkspaceInPlaceSchema = z.strictObject({
+  mode: z.literal("in-place"),
+});
+
+export type WorkspaceInPlace = z.infer<typeof WorkspaceInPlaceSchema>;
+
+export const WorkspaceConfigSchema = z.discriminatedUnion("mode", [
+  WorkspaceInPlaceSchema,
+]);
+
+export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
+
 export const HopperConfigSchema = z.strictObject({
   $schema: TrimmedNonEmptyStringSchema.optional(),
   version: z.literal(HOPPER_CONFIG_VERSION),
   defaultPipeline: TrimmedNonEmptyStringSchema,
+  workspace: WorkspaceConfigSchema,
   flow: FlowFilterSchema,
   pipelines: PipelinesRecordSchema,
 });

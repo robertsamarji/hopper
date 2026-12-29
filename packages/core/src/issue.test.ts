@@ -45,6 +45,7 @@ afterEach(() => {
 const COMMAND_ONLY_CONFIG: HopperConfig = {
   version: 1,
   defaultPipeline: "ci",
+  workspace: { mode: "in-place" },
   flow: {
     includeLabels: { mode: "match-all", labels: ["ready"] },
     excludeLabels: { mode: "any", labels: ["blocked"] },
@@ -1181,6 +1182,197 @@ describe("executeIssue", () => {
           ).toEqual([{ action: "read_file", display_name: "ReadFile" }]);
         }
       }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("fails fast before remote calls when --in-place and --keep-worktree are combined or --keep-worktree is used with in-place workspace", async () => {
+    const projectRoot = createTempProject(COMMAND_ONLY_CONFIG);
+    let remoteCalled = false;
+
+    const combinedFake = createFakeRunHost({
+      cwd: projectRoot,
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({ kind: "gh-cli" as const });
+        },
+        fetchIssueContext: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({
+            ok: true as const,
+            context: makeIssueContext(),
+          });
+        },
+      },
+    });
+
+    const combinedResult = await executeIssue(
+      ["42"],
+      { inPlace: true, keepWorktree: true },
+      combinedFake.host
+    );
+
+    expect(combinedResult.exitCode).toBe(1);
+    expect(remoteCalled).toBe(false);
+    expect(combinedFake.stderrLines.join("\n")).toContain(
+      "Cannot combine --in-place and --keep-worktree"
+    );
+
+    const keepOnlyFake = createFakeRunHost({
+      cwd: projectRoot,
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({ kind: "gh-cli" as const });
+        },
+        fetchIssueContext: async () => {
+          remoteCalled = true;
+
+          return await Promise.resolve({
+            ok: true as const,
+            context: makeIssueContext(),
+          });
+        },
+      },
+    });
+
+    const keepOnlyResult = await executeIssue(
+      ["42"],
+      { keepWorktree: true },
+      keepOnlyFake.host
+    );
+
+    expect(keepOnlyResult.exitCode).toBe(1);
+    expect(remoteCalled).toBe(false);
+    expect(keepOnlyFake.stderrLines.join("\n")).toContain("--keep-worktree");
+    expect(keepOnlyFake.stderrLines.join("\n")).toContain("in-place");
+  });
+
+  it("exports HOPPER_WORKSPACE_MODE=in-place to command Steps and agy prompt turns running in the main checkout", async () => {
+    const mixedConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "mixed",
+      pipelines: {
+        mixed: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "plan",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 60,
+              },
+            },
+            {
+              name: "check",
+              type: "command",
+              command: "echo ok",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectRoot = createTempProject(mixedConfig);
+    const store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
+
+    const commandCalls: { cwd: string; workspaceMode: string | undefined }[] =
+      [];
+
+    const agyTransport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-ws-1",
+          response: "Planned.",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 5,
+        }),
+      summarizeTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-ws-1",
+          summary: "Summary.",
+          stderr: "",
+          durationSeconds: 1,
+          numTurns: 1,
+        }),
+    });
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () =>
+          await Promise.resolve({ kind: "gh-cli" as const }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true as const,
+            context: makeIssueContext(),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: agyTransport.transport,
+      },
+      shell: {
+        runCommandProcess: async (_command, options) => {
+          commandCalls.push({
+            cwd: options.cwd,
+            workspaceMode: options.env.HOPPER_WORKSPACE_MODE,
+          });
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "ok",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], { inPlace: true }, fake.host);
+
+      expect(result.exitCode).toBe(0);
+      expect(commandCalls).toEqual([
+        { cwd: projectRoot, workspaceMode: "in-place" },
+      ]);
+
+      expect(agyTransport.promptCalls).toHaveLength(1);
+      expect(agyTransport.promptCalls[0]?.cwd).toBe(projectRoot);
+      expect(agyTransport.promptCalls[0]?.env?.HOPPER_WORKSPACE_MODE).toBe(
+        "in-place"
+      );
+
+      expect(agyTransport.summarizeCalls).toHaveLength(1);
+      expect(agyTransport.summarizeCalls[0]?.cwd).toBe(projectRoot);
+      expect(agyTransport.summarizeCalls[0]?.env?.HOPPER_WORKSPACE_MODE).toBe(
+        "in-place"
+      );
     } finally {
       store.close();
     }
