@@ -5,7 +5,7 @@ Perform a read-only specification compliance review of the changes for issue `#{
 ## Rules
 
 - **Read-only**: Do not modify any files, and do not run git write, commit, PR, or GitHub issue-editing commands.
-- Do not invoke slash commands or skill tools, and do not assume any repository-specific skills exist.
+- Do not invoke slash commands.
 
 ## 1. Resolve Base Branch and Capture Diff
 

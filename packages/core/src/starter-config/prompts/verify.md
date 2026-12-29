@@ -4,7 +4,7 @@ Verify every acceptance criterion for issue `#{{issue.number}}` against the fina
 
 ## Rules
 
-- Do not invoke slash commands or skill tools, and do not assume any repository-specific skills exist.
+- Do not invoke slash commands.
 - Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
 - Do not edit GitHub issues, and do not run git branch, commit, push, or PR commands — shipping is handled exclusively by the `ship` step.
 

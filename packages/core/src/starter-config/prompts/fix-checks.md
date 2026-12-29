@@ -4,7 +4,7 @@ A pipeline command step failed during the run for issue `#{{issue.number}}`. Dia
 
 ## Rules
 
-- Do not invoke slash commands or skill tools, and do not assume any repository-specific skills exist.
+- Do not invoke slash commands.
 - Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
 - Do not run git branch, commit, push, PR, or GitHub issue-editing commands — shipping is handled exclusively by the `ship` step.
 

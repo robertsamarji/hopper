@@ -4,7 +4,7 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
 
 ## Rules
 
-- Do not invoke slash commands or skill tools, and do not assume any repository-specific skills exist.
+- Do not invoke slash commands.
 - Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
 - Never use `--no-verify`, never force-push (`--force` or `--force-with-lease`), never reset `<base>`, and never use `gh pr merge --admin`.
 

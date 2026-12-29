@@ -18,7 +18,6 @@
     "test": "turbo run test",
     "test:e2e:live": "HOPPER_LIVE_E2E=1 bun test packages/cli/src/agent-questions-live-e2e.test.ts",
     "typecheck": "bun check --no-script .",
-    "lint": "bun lint",
     "rules:sync": "bun scripts/sync-rules.ts",
     "rules:check": "bun scripts/sync-rules.ts --check",
     "schema:generate": "bun scripts/generate-schema.ts",

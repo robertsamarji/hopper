@@ -7,7 +7,7 @@ Coordinate parallel, read-only standards and specification compliance reviews fo
 ## Rules
 
 - **Read-only**: Do not modify any source files during review, do not run formatters or fixers, and do not run git branch, commit, push, PR, or GitHub issue-editing commands — shipping is handled exclusively by the `ship` step.
-- Do not invoke slash commands or skill tools, and do not assume any repository-specific skills exist.
+- Do not invoke slash commands.
 - Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
 
 ## 1. Resolve Base Branch and Check for Changes
