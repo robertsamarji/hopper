@@ -383,7 +383,7 @@
         {
           "name": "ship",
           "type": "prompt",
-          "model": "gemini-4-helium-low",
+          "model": "gemini-helium-low",
           "permissions": "dangerously-skip",
           "timeoutSeconds": 600,
           "prompt": {

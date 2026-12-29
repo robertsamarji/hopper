@@ -19,7 +19,7 @@ const RUN_STORE_FILENAME = "runs.db";
 const RUN_STORE_DIR_MODE = 0o700;
 const RUN_STORE_FILE_MODE = 0o600;
 const RUN_STORE_BUSY_TIMEOUT_MS = 5000;
-const CURRENT_SCHEMA_VERSION = 1;
+const CURRENT_SCHEMA_VERSION = 2;
 const MAX_RUN_ID_COLLISION_RETRIES = 16;
 
 const SqliteErrorCodeSchema = z.object({
@@ -845,6 +845,222 @@ const applyMigrationV1 = (db: Database): void => {
   db.run("PRAGMA user_version = 1");
 };
 
+interface TableColumnInfoRow {
+  name: string;
+}
+
+interface LegacyRunStepMigrationRow {
+  run_id: string;
+  sequence: number;
+  step_type: string;
+  status: string;
+  duration_ms: number | null;
+  detail_json: string;
+}
+
+const LegacyV1PromptStepDetailSchema = z.strictObject({
+  stepType: z.literal("prompt"),
+  model: z.string(),
+  permissions: PromptPermissionsSchema,
+  promptSource: RunPromptSourceSchema,
+  includedPreamble: z.boolean().nullable(),
+  conversationId: z.string().nullable(),
+  response: CapturedTextSchema.nullable(),
+  stderr: CapturedTextSchema.nullable(),
+  durationSeconds: z.number().nullable(),
+  numTurns: z.number().int().nullable(),
+  failure: RunPromptFailureSchema.nullable(),
+  summarization: RunPromptSummarizationSchema.nullable(),
+});
+
+const LegacyV1PromptOutcomeHandlerSchema = z.strictObject({
+  handlerAction: z.literal("prompt"),
+  branch: OutcomeHandlerBranchSchema,
+  model: z.string(),
+  permissions: PromptPermissionsSchema,
+  promptSource: RunPromptSourceSchema,
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  status: RunStepStatusSchema,
+  includedPreamble: z.boolean().nullable(),
+  conversationId: z.string().nullable(),
+  response: CapturedTextSchema.nullable(),
+  stderr: CapturedTextSchema.nullable(),
+  durationSeconds: z.number().nullable(),
+  numTurns: z.number().int().nullable(),
+  failure: RunPromptFailureSchema.nullable(),
+  nextAction: RunOutcomeHandlerNextActionSchema.nullable(),
+});
+
+const LegacyV1CommandAttemptSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  maxAttempts: z.number().int().positive(),
+  command: z.string(),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  outcome: RunCommandOutcomeSchema,
+  outcomeHandler: z
+    .union([RunOutcomeHandlerSchema, LegacyV1PromptOutcomeHandlerSchema])
+    .nullable(),
+});
+
+const LegacyV1CommandStepDetailSchema = z.strictObject({
+  stepType: z.literal("command"),
+  maxRetries: z.number().int().nonnegative(),
+  attempts: z.array(LegacyV1CommandAttemptSchema),
+  transition: RunCommandTransitionSchema.nullable(),
+});
+
+const hasTableColumn = (
+  db: Database,
+  tableName: string,
+  columnName: string
+): boolean => {
+  const columns = db
+    .query<TableColumnInfoRow, []>(`PRAGMA table_info(${tableName})`)
+    .all();
+
+  return columns.some((column) => column.name === columnName);
+};
+
+const toNonNegativeInt = (value: number | null): number => {
+  if (value !== null && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+
+  return 0;
+};
+
+const upgradeLegacyStepDetailJson = (
+  row: LegacyRunStepMigrationRow
+): string | null => {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(row.detail_json);
+  } catch {
+    return null;
+  }
+
+  if (row.step_type === "prompt") {
+    const legacyPrompt = LegacyV1PromptStepDetailSchema.safeParse(parsed);
+
+    if (!legacyPrompt.success) {
+      return null;
+    }
+
+    const {
+      durationSeconds: _durationSeconds,
+      numTurns: _numTurns,
+      ...rest
+    } = legacyPrompt.data;
+
+    const upgraded: RunPromptStepDetail = {
+      ...rest,
+      humanWaitMs: 0,
+      activeExecutionMs:
+        row.status === "running" ? null : toNonNegativeInt(row.duration_ms),
+      agentQuestions: [],
+    };
+
+    return JSON.stringify(upgraded);
+  }
+
+  if (row.step_type === "command") {
+    const legacyCommand = LegacyV1CommandStepDetailSchema.safeParse(parsed);
+
+    if (!legacyCommand.success) {
+      return null;
+    }
+
+    let changed = false;
+    const upgradedAttempts: RunCommandAttempt[] = [];
+
+    for (const attempt of legacyCommand.data.attempts) {
+      const handler = attempt.outcomeHandler;
+
+      if (
+        handler !== null &&
+        handler.handlerAction === "prompt" &&
+        "durationSeconds" in handler
+      ) {
+        changed = true;
+
+        const {
+          durationSeconds: _durationSeconds,
+          numTurns: _numTurns,
+          ...handlerRest
+        } = handler;
+
+        const upgradedHandler: RunOutcomeHandler = {
+          ...handlerRest,
+          humanWaitMs: 0,
+          activeExecutionMs:
+            handler.status === "running"
+              ? null
+              : toNonNegativeInt(handler.durationMs),
+          agentQuestions: [],
+        };
+
+        upgradedAttempts.push({
+          ...attempt,
+          outcomeHandler: upgradedHandler,
+        });
+        continue;
+      }
+
+      upgradedAttempts.push({
+        ...attempt,
+        outcomeHandler: handler,
+      });
+    }
+
+    if (!changed) {
+      return null;
+    }
+
+    const upgraded: RunStepDetail = {
+      stepType: "command",
+      maxRetries: legacyCommand.data.maxRetries,
+      attempts: upgradedAttempts,
+      transition: legacyCommand.data.transition,
+    };
+
+    return JSON.stringify(upgraded);
+  }
+
+  return null;
+};
+
+const applyMigrationV2 = (db: Database): void => {
+  if (!hasTableColumn(db, "runs", "human_wait_ms")) {
+    db.run(
+      "ALTER TABLE runs ADD COLUMN human_wait_ms INTEGER NOT NULL DEFAULT 0 CHECK (human_wait_ms >= 0)"
+    );
+  }
+
+  const stepRows = db
+    .query<LegacyRunStepMigrationRow, []>(
+      "SELECT run_id, sequence, step_type, status, duration_ms, detail_json FROM run_steps"
+    )
+    .all();
+
+  for (const row of stepRows) {
+    const upgradedJson = upgradeLegacyStepDetailJson(row);
+
+    if (upgradedJson !== null) {
+      db.run(
+        "UPDATE run_steps SET detail_json = ? WHERE run_id = ? AND sequence = ?",
+        [upgradedJson, row.run_id, row.sequence]
+      );
+    }
+  }
+
+  db.run("PRAGMA user_version = 2");
+};
+
 const runMigrations = (db: Database, currentVersion: number): void => {
   if (currentVersion >= CURRENT_SCHEMA_VERSION) {
     return;
@@ -853,6 +1069,10 @@ const runMigrations = (db: Database, currentVersion: number): void => {
   const migrate = db.transaction(() => {
     if (currentVersion < 1) {
       applyMigrationV1(db);
+    }
+
+    if (currentVersion < 2) {
+      applyMigrationV2(db);
     }
   });
 
@@ -1138,32 +1358,7 @@ export const createRunStore = (
     const labelsJson = JSON.stringify(input.issue.labels);
     const flowId = input.trigger === "flow" ? input.flowId : null;
 
-    const insertStatement = db.query<
-      null,
-      [
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string | null,
-        string,
-        string | null,
-        number,
-        string,
-        string,
-        string,
-        string | null,
-        number | null,
-        string,
-        string,
-        string | null,
-        number | null,
-        number,
-        string | null,
-      ]
-    >(`
+    const insertSql = `
       INSERT INTO runs (
         id,
         repo_key,
@@ -1187,7 +1382,43 @@ export const createRunStore = (
         human_wait_ms,
         failure_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
+
+    type InsertRunParams = [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string | null,
+      string,
+      string | null,
+      number,
+      string,
+      string,
+      string,
+      string | null,
+      number | null,
+      string,
+      string,
+      string | null,
+      number | null,
+      number,
+      string | null,
+    ];
+
+    let insertStatement: ReturnType<typeof db.query<null, InsertRunParams>>;
+
+    try {
+      insertStatement = db.query<null, InsertRunParams>(insertSql);
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "createRun",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
 
     for (
       let attempt = 0;

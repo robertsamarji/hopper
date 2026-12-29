@@ -145,6 +145,217 @@ const makePromptStepInput = (
   ...overrides,
 });
 
+const seedLegacyV1Database = (dbPath: string): void => {
+  const legacyDb = new Database(dbPath, { create: true, readwrite: true });
+
+  try {
+    legacyDb.run(`
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        repo_key TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        project_root TEXT NOT NULL,
+        pipeline_name TEXT NOT NULL,
+        conversation TEXT NOT NULL CHECK (conversation IN ('isolated', 'shared')),
+        shared_conversation_id TEXT,
+        trigger TEXT NOT NULL CHECK (trigger IN ('issue', 'flow')),
+        flow_id TEXT,
+        issue_number INTEGER NOT NULL,
+        issue_title TEXT NOT NULL,
+        issue_url TEXT NOT NULL,
+        issue_labels_json TEXT NOT NULL,
+        issue_type TEXT,
+        issue_parent_number INTEGER,
+        status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms INTEGER,
+        failure_json TEXT
+      )
+    `);
+
+    legacyDb.run(`
+      CREATE TABLE run_steps (
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        sequence INTEGER NOT NULL,
+        step_name TEXT NOT NULL,
+        step_type TEXT NOT NULL CHECK (step_type IN ('prompt', 'command')),
+        visit_number INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms INTEGER,
+        detail_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, sequence)
+      )
+    `);
+
+    legacyDb.run(
+      `
+      INSERT INTO runs (
+        id, repo_key, repo, project_root, pipeline_name, conversation,
+        shared_conversation_id, trigger, flow_id, issue_number, issue_title,
+        issue_url, issue_labels_json, issue_type, issue_parent_number,
+        status, started_at, finished_at, duration_ms, failure_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      [
+        "20260401-100000-aaaaaa",
+        "acme/hopper",
+        "acme/hopper",
+        "/tmp/project",
+        "default",
+        "isolated",
+        null,
+        "issue",
+        null,
+        42,
+        "Legacy run",
+        "https://github.com/acme/hopper/issues/42",
+        "[]",
+        null,
+        null,
+        "succeeded",
+        "2026-04-01T10:00:00.000Z",
+        "2026-04-01T10:00:20.000Z",
+        20_000,
+        null,
+      ]
+    );
+
+    const legacySucceededPromptDetail = {
+      stepType: "prompt",
+      model: "claude-sonnet",
+      permissions: "accept-edits",
+      promptSource: { source: "inline" },
+      includedPreamble: true,
+      conversationId: "conv-legacy-1",
+      response: { text: "Implemented", truncated: false, omittedChars: 0 },
+      stderr: { text: "", truncated: false, omittedChars: 0 },
+      durationSeconds: 12,
+      numTurns: 2,
+      failure: null,
+      summarization: {
+        status: "succeeded",
+        model: "gemini-flash",
+        startedAt: "2026-04-01T10:00:12.000Z",
+        finishedAt: "2026-04-01T10:00:15.000Z",
+        summary: { text: "Summary", truncated: false, omittedChars: 0 },
+        stderr: { text: "", truncated: false, omittedChars: 0 },
+        durationSeconds: 3,
+        numTurns: 1,
+      },
+    };
+
+    const legacyRunningPromptDetail = {
+      stepType: "prompt",
+      model: "claude-sonnet",
+      permissions: "plan",
+      promptSource: { source: "inline" },
+      includedPreamble: null,
+      conversationId: null,
+      response: null,
+      stderr: null,
+      durationSeconds: null,
+      numTurns: null,
+      failure: null,
+      summarization: null,
+    };
+
+    const legacyCommandDetail = {
+      stepType: "command",
+      maxRetries: 1,
+      attempts: [
+        {
+          attempt: 1,
+          maxAttempts: 2,
+          command: "bun test",
+          startedAt: "2026-04-01T10:00:15.000Z",
+          finishedAt: "2026-04-01T10:00:16.000Z",
+          durationMs: 1000,
+          outcome: {
+            status: "failed",
+            exitCode: 1,
+            signal: null,
+            stdout: { text: "", truncated: false, omittedChars: 0 },
+            stderr: { text: "fail", truncated: false, omittedChars: 0 },
+          },
+          outcomeHandler: {
+            handlerAction: "prompt",
+            branch: "onFail",
+            model: "claude-sonnet",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            startedAt: "2026-04-01T10:00:16.000Z",
+            finishedAt: "2026-04-01T10:00:20.000Z",
+            durationMs: 4000,
+            status: "succeeded",
+            includedPreamble: false,
+            conversationId: "conv-legacy-fix",
+            response: { text: "Fixed", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+            durationSeconds: 4,
+            numTurns: 1,
+            failure: null,
+            nextAction: { action: "retry", maxRetries: 1 },
+          },
+        },
+      ],
+      transition: { action: "continue", branch: "onSuccess" },
+    };
+
+    const insertStepSql = `
+      INSERT INTO run_steps (
+        run_id, sequence, step_name, step_type, visit_number,
+        status, started_at, finished_at, duration_ms, detail_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+
+    legacyDb.run(insertStepSql, [
+      "20260401-100000-aaaaaa",
+      1,
+      "implement",
+      "prompt",
+      1,
+      "succeeded",
+      "2026-04-01T10:00:00.000Z",
+      "2026-04-01T10:00:12.000Z",
+      12_000,
+      JSON.stringify(legacySucceededPromptDetail),
+    ]);
+
+    legacyDb.run(insertStepSql, [
+      "20260401-100000-aaaaaa",
+      2,
+      "plan",
+      "prompt",
+      1,
+      "running",
+      "2026-04-01T10:00:12.000Z",
+      null,
+      null,
+      JSON.stringify(legacyRunningPromptDetail),
+    ]);
+
+    legacyDb.run(insertStepSql, [
+      "20260401-100000-aaaaaa",
+      3,
+      "test",
+      "command",
+      1,
+      "succeeded",
+      "2026-04-01T10:00:15.000Z",
+      "2026-04-01T10:00:20.000Z",
+      5000,
+      JSON.stringify(legacyCommandDetail),
+    ]);
+
+    legacyDb.run("PRAGMA user_version = 1");
+  } finally {
+    legacyDb.close();
+  }
+};
+
 describe("resolveRunStorePath", () => {
   it("resolves $XDG_STATE_HOME/hopper/runs.db and falls back to ~/.local/state/hopper/runs.db", () => {
     expect(
@@ -251,7 +462,7 @@ describe("createRunStore", () => {
 
         expect(journalMode?.journal_mode.toLowerCase()).toBe("wal");
         expect(autoVacuum?.auto_vacuum).toBe(2);
-        expect(userVersion?.user_version).toBe(1);
+        expect(userVersion?.user_version).toBe(2);
       } finally {
         inspectDb.close();
       }
@@ -782,7 +993,7 @@ describe("createRunStore", () => {
 
     rawDb.close();
 
-    expect(userVersion?.user_version).toBe(1);
+    expect(userVersion?.user_version).toBe(2);
 
     const loaded = store.getRun(run.id);
     expect(loaded).not.toBeNull();
@@ -1163,6 +1374,179 @@ describe("createRunStore", () => {
     } finally {
       await chmod(lockedDir, 0o755);
     }
+  });
+
+  it("migrates legacy v1 runs.db missing human_wait_ms and upgrades legacy prompt step details to v2", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    seedLegacyV1Database(dbPath);
+
+    using store = createRunStore({ dbPath });
+
+    const created = store.createRun(
+      makeFlowCreateRunInput("flow-20260501-120000-abcdef")
+    );
+
+    expect(created.humanWaitMs).toBe(0);
+
+    store.setHumanWaitMs(created.id, 2500);
+    store.completeRun(created.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T12:00:10.000Z",
+      durationMs: 10_000,
+      humanWaitMs: 2500,
+    });
+
+    const runs = store.listRuns({ repo: "acme/hopper" });
+    expect(runs).toHaveLength(2);
+    expect(
+      runs.find((run) => run.id === "20260401-100000-aaaaaa")?.humanWaitMs
+    ).toBe(0);
+    expect(runs.find((run) => run.id === created.id)?.humanWaitMs).toBe(2500);
+
+    const legacyLoaded = store.getRun("20260401-100000-aaaaaa");
+    expect(legacyLoaded).not.toBeNull();
+    expect(legacyLoaded?.humanWaitMs).toBe(0);
+    expect(legacyLoaded?.steps).toHaveLength(3);
+
+    expect(legacyLoaded?.steps[0]?.detail).toMatchObject({
+      stepType: "prompt",
+      humanWaitMs: 0,
+      activeExecutionMs: 12_000,
+      agentQuestions: [],
+      summarization: {
+        status: "succeeded",
+        durationSeconds: 3,
+        numTurns: 1,
+      },
+    });
+    expect(legacyLoaded?.steps[1]?.detail).toMatchObject({
+      stepType: "prompt",
+      humanWaitMs: 0,
+      activeExecutionMs: null,
+      agentQuestions: [],
+    });
+    expect(legacyLoaded?.steps[2]?.detail).toMatchObject({
+      stepType: "command",
+      attempts: [
+        {
+          outcomeHandler: {
+            handlerAction: "prompt",
+            humanWaitMs: 0,
+            activeExecutionMs: 4000,
+            agentQuestions: [],
+          },
+        },
+      ],
+    });
+
+    const inspectDb = new Database(dbPath, { readonly: true });
+
+    try {
+      const version = inspectDb
+        .query<{ user_version: number }, []>("PRAGMA user_version")
+        .get();
+
+      expect(version?.user_version).toBe(2);
+    } finally {
+      inspectDb.close();
+    }
+  });
+
+  it("migrates post-#157 v1 runs.db that already has human_wait_ms cleanly to v2", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    {
+      using initialStore = createRunStore({ dbPath });
+      const run = initialStore.createRun(makeCreateRunInput());
+      initialStore.upsertRunStep(
+        run.id,
+        makePromptStepInput({
+          sequence: 1,
+          detail: {
+            stepType: "prompt",
+            model: "claude-sonnet",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            includedPreamble: true,
+            conversationId: "conv-modern",
+            response: { text: "ok", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+            humanWaitMs: 3000,
+            activeExecutionMs: 2000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        })
+      );
+      initialStore.completeRun(run.id, {
+        status: "succeeded",
+        finishedAt: "2026-05-01T12:00:05.000Z",
+        durationMs: 5000,
+        humanWaitMs: 3000,
+      });
+    }
+
+    const rawDb = new Database(dbPath, { readwrite: true });
+
+    try {
+      rawDb.run("PRAGMA user_version = 1");
+    } finally {
+      rawDb.close();
+    }
+
+    using upgradedStore = createRunStore({ dbPath });
+    const runs = upgradedStore.listRuns();
+    expect(runs).toHaveLength(1);
+    const [firstRun] = runs;
+    expect(firstRun?.humanWaitMs).toBe(3000);
+
+    const loaded = firstRun ? upgradedStore.getRun(firstRun.id) : null;
+    expect(loaded?.steps[0]?.detail.stepType).toBe("prompt");
+
+    if (loaded?.steps[0]?.detail.stepType === "prompt") {
+      expect(loaded.steps[0].detail.humanWaitMs).toBe(3000);
+      expect(loaded.steps[0].detail.activeExecutionMs).toBe(2000);
+    }
+
+    const inspectDb = new Database(dbPath, { readonly: true });
+
+    try {
+      const version = inspectDb
+        .query<{ user_version: number }, []>("PRAGMA user_version")
+        .get();
+
+      expect(version?.user_version).toBe(2);
+    } finally {
+      inspectDb.close();
+    }
+  });
+
+  it("wraps SQLite prepare errors in createRun as RunStoreError instead of throwing raw SQLiteError", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    const brokenDb = new Database(dbPath, { create: true, readwrite: true });
+
+    try {
+      brokenDb.run("CREATE TABLE runs (id TEXT PRIMARY KEY)");
+      brokenDb.run("PRAGMA user_version = 2");
+    } finally {
+      brokenDb.close();
+    }
+
+    using store = createRunStore({ dbPath });
+
+    expectRunStoreError(
+      () => {
+        store.createRun(makeCreateRunInput());
+      },
+      "io-error",
+      dbPath
+    );
   });
 });
 
