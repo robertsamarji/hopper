@@ -34,6 +34,10 @@ export const createIssueCommand = (
         description:
           "Target a specific Run ID to resume (requires --resume; allows omitting <target>)",
       }),
+      "from-step": option(z.string().optional(), {
+        description:
+          "Replay the resumed Run starting from a specific Step onward (requires --resume)",
+      }),
       ...workspaceCommandOptions,
     },
     handler: async ({ positional, flags, cwd, env, signal }) => {
@@ -52,6 +56,7 @@ export const createIssueCommand = (
           yes: flags.yes,
           resume: flags.resume,
           run: flags.run,
+          fromStep: flags["from-step"],
           inPlace: flags["in-place"],
           keepWorktree: flags["keep-worktree"],
         },

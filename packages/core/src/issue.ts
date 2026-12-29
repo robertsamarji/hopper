@@ -45,6 +45,7 @@ export interface IssueFlagInput extends WorkspaceFlagInput {
   yes?: boolean;
   resume?: boolean;
   run?: string;
+  fromStep?: string;
 }
 
 export interface IssueCommandResult {
@@ -103,8 +104,9 @@ const resolveTargetRunForResume = (params: {
   store: RunStore;
   originRepoFullName: string;
   selector: ResumeRunSelector;
+  allowSucceeded: boolean;
 }): { ok: true; targetRun: RunWithSteps } | { ok: false; error: string } => {
-  const { store, originRepoFullName, selector } = params;
+  const { store, originRepoFullName, selector, allowSucceeded } = params;
   const originRepoKey = originRepoFullName.toLowerCase();
 
   if (selector.by === "run-id") {
@@ -140,13 +142,17 @@ const resolveTargetRunForResume = (params: {
   const latestHeader = store.findLatestRunForIssue({
     repo: originRepoFullName,
     issueNumber: selector.issueNumber,
-    statuses: ["failed", "interrupted"],
+    statuses: allowSucceeded
+      ? ["failed", "interrupted", "succeeded"]
+      : ["failed", "interrupted"],
   });
 
   if (latestHeader === null) {
     return {
       ok: false,
-      error: `No failed or interrupted Run found for issue #${selector.issueNumber} in ${originRepoFullName}.`,
+      error: allowSucceeded
+        ? `No completed Run (failed, interrupted, or succeeded) found for issue #${selector.issueNumber} in ${originRepoFullName}.`
+        : `No failed or interrupted Run found for issue #${selector.issueNumber} in ${originRepoFullName}.`,
     };
   }
 
@@ -217,6 +223,8 @@ const runResumeLocalAndRepoPreflight = async (
     }
   };
 
+  const normalizedFromStep = flags.fromStep?.trim();
+
   let targetRun: RunWithSteps;
   let lineage: RunWithSteps[];
 
@@ -225,6 +233,7 @@ const runResumeLocalAndRepoPreflight = async (
       store: opened.store,
       originRepoFullName: `${originRepo.owner}/${originRepo.repo}`,
       selector,
+      allowSucceeded: normalizedFromStep !== undefined,
     });
 
     if (!resolvedTarget.ok) {
@@ -254,6 +263,7 @@ const runResumeLocalAndRepoPreflight = async (
     originRepo,
     flags: {
       pipeline: flags.pipeline,
+      fromStep: normalizedFromStep,
       inPlace: flags.inPlace,
       keepWorktree: flags.keepWorktree,
     },
@@ -294,6 +304,7 @@ const runResumeLocalAndRepoPreflight = async (
   const resumeInput: ExecuteIssueResumeInput = {
     resumedFromRunId: plan.targetRun.id,
     resumedFromStep: plan.startStepName,
+    isExplicitFromStep: plan.isExplicitFromStep,
     lineage: plan.lineage,
     worktreeAttachment:
       plan.workspace.mode === "worktree"
@@ -324,19 +335,40 @@ const runResumeLocalAndRepoPreflight = async (
   };
 };
 
+const validateResumeFlags = (
+  flags: IssueFlagInput
+): { ok: true } | { ok: false; error: string } => {
+  if (flags.run !== undefined && flags.resume !== true) {
+    return { ok: false, error: "Option --run requires --resume." };
+  }
+
+  if (flags.run !== undefined && flags.run.trim().length === 0) {
+    return { ok: false, error: "Option --run requires a non-empty Run ID." };
+  }
+
+  if (flags.fromStep !== undefined && flags.resume !== true) {
+    return { ok: false, error: "Option --from-step requires --resume." };
+  }
+
+  if (flags.fromStep !== undefined && flags.fromStep.trim().length === 0) {
+    return {
+      ok: false,
+      error: "Option --from-step requires a non-empty Step name.",
+    };
+  }
+
+  return { ok: true };
+};
+
 const runLocalAndRepoPreflight = async (
   positional: readonly string[],
   flags: IssueFlagInput,
   host: RunHost
 ): Promise<LocalPreflightResult> => {
-  if (flags.run !== undefined && flags.resume !== true) {
-    host.tty.stderr("Option --run requires --resume.");
+  const resumeFlagCheck = validateResumeFlags(flags);
 
-    return { ok: false };
-  }
-
-  if (flags.run !== undefined && flags.run.trim().length === 0) {
-    host.tty.stderr("Option --run requires a non-empty Run ID.");
+  if (!resumeFlagCheck.ok) {
+    host.tty.stderr(resumeFlagCheck.error);
 
     return { ok: false };
   }

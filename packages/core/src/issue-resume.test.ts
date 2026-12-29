@@ -2131,3 +2131,1165 @@ describe("hopper issue --resume — chained lineage state reconstruction (isolat
     expect(transport.promptCalls[0]?.promptText).toContain("<hopper-issue");
   });
 });
+
+describe("hopper issue --resume --from-step — flag validation, selection, and replay", () => {
+  it("rejects --from-step without --resume, empty --from-step, and unknown step names", async () => {
+    const projectRoot = makeTempDir("hopper-from-step-flags-");
+    const dbPath = path.join(projectRoot, "runs.db");
+
+    writeHopperConfig(
+      projectRoot,
+      createInPlaceConfig({
+        ci: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "build",
+              type: "command",
+              command: "echo build",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "test",
+              type: "command",
+              command: "echo test",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      })
+    );
+
+    // 1. --from-step without --resume
+    const noResume = createFakeRunHost({ cwd: projectRoot });
+
+    const res1 = await executeIssue(
+      ["42"],
+      { fromStep: "test" },
+      noResume.host
+    );
+
+    expect(res1.exitCode).toBe(1);
+    expect(noResume.stderrLines.join("\n")).toContain(
+      "--from-step requires --resume"
+    );
+
+    // 2. Empty --from-step
+    const emptyStep = createFakeRunHost({ cwd: projectRoot });
+
+    const res2 = await executeIssue(
+      ["42"],
+      { resume: true, fromStep: "   " },
+      emptyStep.host
+    );
+
+    expect(res2.exitCode).toBe(1);
+    expect(emptyStep.stderrLines.join("\n")).toContain("non-empty Step name");
+
+    // 3. Step does not exist in resumed Run's current Pipeline
+    using store = createRunStore({ dbPath });
+
+    const succeededRun = store.createRun({
+      repo: "acme/widgets",
+      projectRoot,
+      pipelineName: "ci",
+      conversation: "isolated",
+      workspace: { mode: "in-place" },
+      trigger: "issue",
+      issue: {
+        number: 42,
+        title: "Test #42",
+        url: "https://github.com/acme/widgets/issues/42",
+        labels: ["ready"],
+        issueType: "Feature",
+        parentNumber: null,
+      },
+    });
+
+    store.completeRun(succeededRun.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T10:01:00.000Z",
+      durationMs: 1000,
+    });
+
+    const missingStepHost = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+      },
+    });
+
+    const res3 = await executeIssue(
+      ["42"],
+      { resume: true, fromStep: "nonexistent" },
+      missingStepHost.host
+    );
+
+    expect(res3.exitCode).toBe(1);
+    expect(missingStepHost.stderrLines.join("\n")).toContain("nonexistent");
+    expect(missingStepHost.stderrLines.join("\n")).toContain("does not exist");
+  });
+
+  it("auto-selects the latest completed Run (including succeeded, still excluding running) and replays an in-place succeeded Run", async () => {
+    const projectRoot = makeTempDir("hopper-from-step-select-");
+    const dbPath = path.join(projectRoot, "runs.db");
+
+    writeHopperConfig(
+      projectRoot,
+      createInPlaceConfig({
+        ci: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "step1",
+              type: "command",
+              command: "echo s1",
+              timeoutSeconds: 30,
+              addToContext: { mode: "basic" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "step2",
+              type: "command",
+              command: "echo s2",
+              timeoutSeconds: 30,
+              addToContext: { mode: "basic" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      })
+    );
+
+    let tick = 0;
+
+    const nextNow = () => {
+      tick += 1;
+
+      return new Date(Date.parse("2026-05-01T10:00:00.000Z") + tick * 1000);
+    };
+
+    using store = createRunStore({ dbPath, now: nextNow });
+
+    // Older failed Run
+    const failedRun = store.createRun({
+      repo: "acme/widgets",
+      projectRoot,
+      pipelineName: "ci",
+      conversation: "isolated",
+      workspace: { mode: "in-place" },
+      trigger: "issue",
+      issue: {
+        number: 70,
+        title: "Issue #70",
+        url: "https://github.com/acme/widgets/issues/70",
+        labels: ["ready"],
+        issueType: "Feature",
+        parentNumber: null,
+      },
+    });
+
+    store.completeRun(failedRun.id, {
+      status: "failed",
+      finishedAt: "2026-05-01T10:01:00.000Z",
+      durationMs: 1000,
+      failure: {
+        kind: "command-step-stopped",
+        stepName: "step1",
+        message: "failed",
+      },
+    });
+
+    // Newer succeeded Run
+    const succeededRun = store.createRun({
+      repo: "acme/widgets",
+      projectRoot,
+      pipelineName: "ci",
+      conversation: "isolated",
+      workspace: { mode: "in-place" },
+      trigger: "issue",
+      issue: {
+        number: 70,
+        title: "Issue #70",
+        url: "https://github.com/acme/widgets/issues/70",
+        labels: ["ready"],
+        issueType: "Feature",
+        parentNumber: null,
+      },
+    });
+
+    store.completeRun(succeededRun.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T10:02:00.000Z",
+      durationMs: 1000,
+    });
+
+    // Even newer running Run (must still be excluded from auto-selection!)
+    store.createRun({
+      repo: "acme/widgets",
+      projectRoot,
+      pipelineName: "ci",
+      conversation: "isolated",
+      workspace: { mode: "in-place" },
+      trigger: "issue",
+      issue: {
+        number: 70,
+        title: "Issue #70",
+        url: "https://github.com/acme/widgets/issues/70",
+        labels: ["ready"],
+        issueType: "Feature",
+        parentNumber: null,
+      },
+    });
+
+    const executedCommands: string[] = [];
+
+    const host = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store },
+      clock: { now: nextNow },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(70) }),
+      },
+      shell: {
+        runCommandProcess: async (command) => {
+          executedCommands.push(command);
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "ok",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    const res = await executeIssue(
+      ["70"],
+      { resume: true, fromStep: "step2" },
+      host.host
+    );
+
+    expect(res.exitCode).toBe(0);
+    expect(executedCommands).toEqual(["echo s2"]);
+
+    const allRuns = store.listRuns({ repo: "acme/widgets", issueNumber: 70 });
+
+    const replayed = allRuns.find(
+      (run) => run.resumedFromRunId === succeededRun.id
+    );
+
+    expect(replayed).toBeDefined();
+    expect(replayed?.resumedFromStep).toBe("step2");
+    expect(replayed?.status).toBe("succeeded");
+  });
+
+  it("replays post-Run worktree hygiene failure (workspace-failed, stepName: null) and fails fast when a succeeded worktree Run was already cleaned up", async () => {
+    const git = createGitRepoFixture();
+    const dbPath = path.join(git.rootDir, "runs.db");
+
+    writeHopperConfig(git.cloneDir, {
+      version: HOPPER_CONFIG_VERSION,
+      defaultPipeline: "ship-pipe",
+      workspace: {
+        mode: "worktree",
+        baseBranch: { mode: "branch", name: "main" },
+        cleanup: "on-success",
+        requireCleanExit: true,
+        copyFiles: [],
+        setup: { mode: "none" },
+      },
+      flow: BASE_FLOW_CONFIG,
+      pipelines: {
+        "ship-pipe": {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "implement",
+              type: "command",
+              command: "git checkout -b feat/ticket-71 && echo done > work.txt",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "ship",
+              type: "command",
+              command: "echo ship",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    });
+
+    using store = createRunStore({ dbPath });
+    const env = { ...process.env, XDG_STATE_HOME: git.xdgStateHome };
+
+    // 1. Run fails post-Run worktree hygiene because work.txt is left uncommitted
+    const host1 = createFakeRunHost({
+      cwd: git.cloneDir,
+      env,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+      },
+      shell: {
+        runCommandProcess: defaultShellCommandProcessRunner,
+      },
+    });
+
+    const first = await executeIssue(["71"], {}, host1.host);
+    expect(first.exitCode).toBe(1);
+
+    const [firstRunHeader] = store.listRuns({
+      repo: "acme/widgets",
+      issueNumber: 71,
+    });
+
+    expect(firstRunHeader?.status).toBe("failed");
+    expect(firstRunHeader?.failure?.kind).toBe("workspace-failed");
+    expect(firstRunHeader?.failure?.stepName).toBeNull();
+    const preservedWorktree = firstRunHeader?.worktreePath ?? "";
+    expect(existsSync(preservedWorktree)).toBe(true);
+
+    // Update ship step to commit & push work.txt so hygiene passes on replay
+    writeHopperConfig(git.cloneDir, {
+      version: HOPPER_CONFIG_VERSION,
+      defaultPipeline: "ship-pipe",
+      workspace: {
+        mode: "worktree",
+        baseBranch: { mode: "branch", name: "main" },
+        cleanup: "on-success",
+        requireCleanExit: true,
+        copyFiles: [],
+        setup: { mode: "none" },
+      },
+      flow: BASE_FLOW_CONFIG,
+      pipelines: {
+        "ship-pipe": {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "implement",
+              type: "command",
+              command: "exit 1",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "ship",
+              type: "command",
+              command:
+                'git add work.txt && git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "ship" && git push -u origin HEAD',
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    });
+
+    // 2. Replay from "ship" with --keep-worktree — skips "implement" (which would exit 1), ships work.txt, preserves worktree
+    const host2 = createFakeRunHost({
+      cwd: git.cloneDir,
+      env,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+      },
+      shell: {
+        runCommandProcess: defaultShellCommandProcessRunner,
+      },
+    });
+
+    const replayKeepRes = await executeIssue(
+      ["71"],
+      { resume: true, fromStep: "ship", keepWorktree: true },
+      host2.host
+    );
+
+    expect(replayKeepRes.exitCode).toBe(0);
+    expect(existsSync(preservedWorktree)).toBe(true);
+
+    // 3. Replay the succeeded --keep-worktree Run from "ship" without --keep-worktree — succeeds and cleans up worktree
+    writeHopperConfig(git.cloneDir, {
+      version: HOPPER_CONFIG_VERSION,
+      defaultPipeline: "ship-pipe",
+      workspace: {
+        mode: "worktree",
+        baseBranch: { mode: "branch", name: "main" },
+        cleanup: "on-success",
+        requireCleanExit: true,
+        copyFiles: [],
+        setup: { mode: "none" },
+      },
+      flow: BASE_FLOW_CONFIG,
+      pipelines: {
+        "ship-pipe": {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "implement",
+              type: "command",
+              command: "exit 1",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "ship",
+              type: "command",
+              command: "test -f work.txt",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      },
+    });
+
+    const host2b = createFakeRunHost({
+      cwd: git.cloneDir,
+      env,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+      },
+      shell: {
+        runCommandProcess: defaultShellCommandProcessRunner,
+      },
+    });
+
+    const replayCleanRes = await executeIssue(
+      ["71"],
+      { resume: true, fromStep: "ship" },
+      host2b.host
+    );
+
+    expect(replayCleanRes.exitCode).toBe(0);
+    expect(existsSync(preservedWorktree)).toBe(false);
+
+    // 4. Replaying the now-succeeded Run whose worktree was cleaned up must fail fast
+    const host3 = createFakeRunHost({
+      cwd: git.cloneDir,
+      env,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+      },
+      shell: {
+        runCommandProcess: defaultShellCommandProcessRunner,
+      },
+    });
+
+    const cleanedUpRes = await executeIssue(
+      ["71"],
+      { resume: true, fromStep: "ship" },
+      host3.host
+    );
+
+    expect(cleanedUpRes.exitCode).toBe(1);
+    expect(host3.stderrLines.join("\n")).toContain("no longer exists");
+  });
+
+  it("truncates isolated lineage strictly before --from-step cutoff (including across chained replays)", async () => {
+    const projectRoot = makeTempDir("hopper-from-step-isolated-trunc-");
+    const dbPath = path.join(projectRoot, "runs.db");
+
+    writeHopperConfig(
+      projectRoot,
+      createInPlaceConfig({
+        iso: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "plan",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 30,
+              },
+            },
+            {
+              name: "check",
+              type: "command",
+              command: "echo check-output",
+              timeoutSeconds: 30,
+              addToContext: { mode: "basic" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "implement",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 30,
+              },
+            },
+            {
+              name: "ship",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 30,
+              },
+            },
+          ],
+        },
+      })
+    );
+
+    let tick = 0;
+
+    const nextNow = () => {
+      tick += 1;
+
+      return new Date(Date.parse("2026-05-01T12:00:00.000Z") + tick * 1000);
+    };
+
+    using store = createRunStore({ dbPath, now: nextNow });
+
+    // R1: run all 4 steps to completion
+    let r1Conv = 0;
+
+    const r1Summaries = [
+      "PLAN-SUMMARY-R1",
+      "IMPL-SUMMARY-R1",
+      "SHIP-SUMMARY-R1",
+    ];
+
+    let r1SumIdx = 0;
+
+    const r1Transport = createFakeAgyTurnTransport({
+      promptTurn: async () => {
+        r1Conv += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: `conv-r1-${r1Conv}`,
+          response: `response-r1-${r1Conv}`,
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        });
+      },
+      summarizeTurn: async (opts) => {
+        const summary = r1Summaries[r1SumIdx] ?? "unexpected";
+        r1SumIdx += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: opts.conversationId,
+          summary,
+          stderr: "",
+          durationSeconds: 1,
+          numTurns: 1,
+        });
+      },
+    });
+
+    const makeHost = (
+      transport: ReturnType<typeof createFakeAgyTurnTransport>
+    ) =>
+      createFakeRunHost({
+        cwd: projectRoot,
+        store: { kind: "borrowed", store },
+        clock: { now: nextNow },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: transport.transport,
+        },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(72) }),
+        },
+        shell: {
+          runCommandProcess: async () =>
+            await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              stdout: "check-ok",
+              stderr: "",
+            }),
+        },
+      });
+
+    const r1Res = await executeIssue(["72"], {}, makeHost(r1Transport).host);
+    expect(r1Res.exitCode).toBe(0);
+
+    // R2: replay from "implement" — must NOT see IMPL-SUMMARY-R1 or SHIP-SUMMARY-R1
+    let r2Conv = 0;
+    const r2Summaries = ["IMPL-SUMMARY-R2", "SHIP-SUMMARY-R2"];
+    let r2SumIdx = 0;
+
+    const r2Transport = createFakeAgyTurnTransport({
+      promptTurn: async () => {
+        r2Conv += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: `conv-r2-${r2Conv}`,
+          response: `response-r2-${r2Conv}`,
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        });
+      },
+      summarizeTurn: async (opts) => {
+        const summary = r2Summaries[r2SumIdx] ?? "unexpected";
+        r2SumIdx += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: opts.conversationId,
+          summary,
+          stderr: "",
+          durationSeconds: 1,
+          numTurns: 1,
+        });
+      },
+    });
+
+    const r2Res = await executeIssue(
+      ["72"],
+      { resume: true, fromStep: "implement" },
+      makeHost(r2Transport).host
+    );
+
+    expect(r2Res.exitCode).toBe(0);
+    expect(r2Transport.promptCalls).toHaveLength(2);
+
+    const r2ImplPrompt = r2Transport.promptCalls[0]?.promptText ?? "";
+    expect(r2ImplPrompt).toContain("PLAN-SUMMARY-R1");
+    expect(r2ImplPrompt).toContain('name="check"');
+    expect(r2ImplPrompt).not.toContain("IMPL-SUMMARY-R1");
+    expect(r2ImplPrompt).not.toContain("SHIP-SUMMARY-R1");
+
+    const r2ShipPrompt = r2Transport.promptCalls[1]?.promptText ?? "";
+    expect(r2ShipPrompt).toContain("PLAN-SUMMARY-R1");
+    expect(r2ShipPrompt).toContain('name="check"');
+    expect(r2ShipPrompt).toContain("IMPL-SUMMARY-R2");
+    expect(r2ShipPrompt).not.toContain("IMPL-SUMMARY-R1");
+    expect(r2ShipPrompt).not.toContain("SHIP-SUMMARY-R1");
+
+    // R3: chained replay from "ship" on R2 — must see IMPL-SUMMARY-R2 (not R1) and NO prior SHIP summaries
+    const r3Transport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-r3-1",
+          response: "response-r3-1",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        }),
+      summarizeTurn: async (opts) =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: opts.conversationId,
+          summary: "SHIP-SUMMARY-R3",
+          stderr: "",
+          durationSeconds: 1,
+          numTurns: 1,
+        }),
+    });
+
+    const r3Res = await executeIssue(
+      ["72"],
+      { resume: true, fromStep: "ship" },
+      makeHost(r3Transport).host
+    );
+
+    expect(r3Res.exitCode).toBe(0);
+    expect(r3Transport.promptCalls).toHaveLength(1);
+
+    const r3ShipPrompt = r3Transport.promptCalls[0]?.promptText ?? "";
+    expect(r3ShipPrompt).toContain("PLAN-SUMMARY-R1");
+    expect(r3ShipPrompt).toContain('name="check"');
+    expect(r3ShipPrompt).toContain("IMPL-SUMMARY-R2");
+    expect(r3ShipPrompt).not.toContain("IMPL-SUMMARY-R1");
+    expect(r3ShipPrompt).not.toContain("SHIP-SUMMARY-R1");
+    expect(r3ShipPrompt).not.toContain("SHIP-SUMMARY-R2");
+  });
+
+  it("handles shared Conversation Mode --from-step: fresh conversation at Step 1, session/resume + undelivered pre-cutoff command context at Step 2+", async () => {
+    const projectRoot = makeTempDir("hopper-from-step-shared-");
+    const dbPath = path.join(projectRoot, "runs.db");
+
+    writeHopperConfig(
+      projectRoot,
+      createInPlaceConfig({
+        sharedPipe: {
+          conversation: "shared",
+          steps: [
+            {
+              name: "plan",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+            },
+            {
+              name: "check1",
+              type: "command",
+              command: "echo check1",
+              timeoutSeconds: 30,
+              addToContext: { mode: "basic" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "implement",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+            },
+            {
+              name: "check2",
+              type: "command",
+              command: "echo check2",
+              timeoutSeconds: 30,
+              addToContext: { mode: "basic" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "ship",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+            },
+          ],
+        },
+      })
+    );
+
+    using store = createRunStore({ dbPath });
+
+    const makeHost = (
+      transport: ReturnType<typeof createFakeAgyTurnTransport>
+    ) =>
+      createFakeRunHost({
+        cwd: projectRoot,
+        store: { kind: "borrowed", store },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: transport.transport,
+        },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(73) }),
+        },
+        shell: {
+          runCommandProcess: async (command) =>
+            await Promise.resolve({
+              status: "exited",
+              exitCode: 0,
+              stdout: command,
+              stderr: "",
+            }),
+        },
+      });
+
+    // R1: complete all 5 steps in shared conversation "conv-shared-1"
+    const r1Transport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-shared-1",
+          response: "done",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        }),
+    });
+
+    const r1Res = await executeIssue(["73"], {}, makeHost(r1Transport).host);
+    expect(r1Res.exitCode).toBe(0);
+
+    const [r1Header] = store.listRuns({
+      repo: "acme/widgets",
+      issueNumber: 73,
+    });
+
+    expect(r1Header).toBeDefined();
+
+    // Replay from "ship" (Step 5): reuse conv-shared-1, deliver ONLY check2 (not check1), no Issue Preamble
+    const shipTransport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-shared-1",
+          response: "shipped",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        }),
+    });
+
+    const shipRes = await executeIssue(
+      ["73"],
+      { resume: true, run: r1Header?.id, fromStep: "ship" },
+      makeHost(shipTransport).host
+    );
+
+    expect(shipRes.exitCode).toBe(0);
+    expect(shipTransport.promptCalls).toHaveLength(1);
+    expect(shipTransport.promptCalls[0]?.conversationId).toBe("conv-shared-1");
+    expect(shipTransport.promptCalls[0]?.promptText).not.toContain(
+      "<hopper-issue"
+    );
+    expect(shipTransport.promptCalls[0]?.promptText).toContain('name="check2"');
+    expect(shipTransport.promptCalls[0]?.promptText).not.toContain(
+      'name="check1"'
+    );
+
+    // Replay from "implement" (Step 3): reuse conv-shared-1, deliver ONLY check1 (not post-cutoff check2)
+    const implTransport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-shared-1",
+          response: "ok",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        }),
+    });
+
+    const implRes = await executeIssue(
+      ["73"],
+      { resume: true, run: r1Header?.id, fromStep: "implement" },
+      makeHost(implTransport).host
+    );
+
+    expect(implRes.exitCode).toBe(0);
+    expect(implTransport.promptCalls).toHaveLength(2);
+    expect(implTransport.promptCalls[0]?.conversationId).toBe("conv-shared-1");
+    expect(implTransport.promptCalls[0]?.promptText).toContain('name="check1"');
+    expect(implTransport.promptCalls[0]?.promptText).not.toContain(
+      'name="check2"'
+    );
+
+    // Replay from "plan" (Step 1): fresh conversation (no conversationId), includes Issue Preamble, no prior command entries
+    const step1Transport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-shared-fresh",
+          response: "fresh",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        }),
+    });
+
+    const step1Res = await executeIssue(
+      ["73"],
+      { resume: true, run: r1Header?.id, fromStep: "plan" },
+      makeHost(step1Transport).host
+    );
+
+    expect(step1Res.exitCode).toBe(0);
+    expect(step1Transport.promptCalls).toHaveLength(3);
+    expect(step1Transport.promptCalls[0]?.conversationId).toBeUndefined();
+    expect(step1Transport.promptCalls[0]?.promptText).toContain(
+      "<hopper-issue"
+    );
+    expect(step1Transport.promptCalls[0]?.promptText).not.toContain(
+      'name="check1"'
+    );
+    expect(step1Transport.promptCalls[0]?.promptText).not.toContain(
+      'name="check2"'
+    );
+  });
+
+  it("resumes only summarization on plain --resume after prompt-summarization-failed, but re-runs full step on --from-step", async () => {
+    const projectRoot = makeTempDir("hopper-resume-sum-only-");
+    const dbPath = path.join(projectRoot, "runs.db");
+
+    writeHopperConfig(
+      projectRoot,
+      createInPlaceConfig({
+        iso: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "plan",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 30,
+              },
+            },
+            {
+              name: "implement",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "claude-sonnet-4",
+                timeoutSeconds: 30,
+              },
+            },
+          ],
+        },
+      })
+    );
+
+    using store = createRunStore({ dbPath });
+
+    const makeHost = (
+      transport: ReturnType<typeof createFakeAgyTurnTransport>
+    ) =>
+      createFakeRunHost({
+        cwd: projectRoot,
+        store: { kind: "borrowed", store },
+        agy: {
+          readiness: createReadyAgyReadiness(),
+          transport: transport.transport,
+        },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(74) }),
+        },
+      });
+
+    // 1. R1: "plan" main turn succeeds, then summarization fails
+    const r1Transport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-plan-1",
+          response: "Detailed plan output from R1",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 25,
+        }),
+      summarizeTurn: async () =>
+        await Promise.resolve({
+          ok: false,
+          kind: "agy-error",
+          message: "Summarization quota hit",
+          excerpt: null,
+          exitCode: 1,
+          status: null,
+          finishedReason: null,
+          agyError: null,
+          deniedActions: [],
+          stdout: "",
+          stderr: "quota",
+          humanWaitMs: 0,
+          activeExecutionMs: 5,
+        }),
+    });
+
+    const r1Res = await executeIssue(["74"], {}, makeHost(r1Transport).host);
+    expect(r1Res.exitCode).toBe(1);
+
+    const [r1Header] = store.listRuns({
+      repo: "acme/widgets",
+      issueNumber: 74,
+    });
+
+    if (r1Header === undefined) {
+      throw new Error("Expected initial failed Run for issue #74");
+    }
+
+    expect(r1Header.status).toBe("failed");
+    expect(r1Header.failure?.kind).toBe("prompt-summarization-failed");
+    expect(r1Header.failure?.stepName).toBe("plan");
+
+    // 2. Plain --resume: executes ONLY summarization for "plan" (reusing conv-plan-1), then runs "implement"
+    const resumeTransport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-impl-2",
+          response: "Implemented!",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 15,
+        }),
+      summarizeTurn: async (opts) =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: opts.conversationId,
+          summary:
+            opts.conversationId === "conv-plan-1"
+              ? "RESUMED-PLAN-SUMMARY"
+              : "IMPL-SUMMARY",
+          stderr: "",
+          durationSeconds: 1,
+          numTurns: 1,
+        }),
+    });
+
+    const resumeRes = await executeIssue(
+      ["74"],
+      { resume: true },
+      makeHost(resumeTransport).host
+    );
+
+    expect(resumeRes.exitCode).toBe(0);
+    // Main turn for "plan" must NOT be re-run; only "implement" runs promptTurn
+    expect(resumeTransport.promptCalls).toHaveLength(1);
+    expect(resumeTransport.promptCalls[0]?.promptText).toContain(
+      "Implement #74"
+    );
+    expect(resumeTransport.promptCalls[0]?.promptText).toContain(
+      "RESUMED-PLAN-SUMMARY"
+    );
+
+    expect(resumeTransport.summarizeCalls).toHaveLength(2);
+    expect(resumeTransport.summarizeCalls[0]?.conversationId).toBe(
+      "conv-plan-1"
+    );
+    expect(resumeTransport.summarizeCalls[1]?.conversationId).toBe(
+      "conv-impl-2"
+    );
+
+    const resumedRunHeader = store
+      .listRuns({ repo: "acme/widgets", issueNumber: 74 })
+      .find((run) => run.resumedFromRunId === r1Header.id);
+
+    if (resumedRunHeader === undefined) {
+      throw new Error("Expected resumed Run for issue #74");
+    }
+
+    expect(resumedRunHeader.status).toBe("succeeded");
+    const resumedRunFull = store.getRun(resumedRunHeader.id);
+
+    if (resumedRunFull === null) {
+      throw new Error("Expected full resumed Run record");
+    }
+
+    expect(resumedRunFull.steps).toHaveLength(2);
+    const [resumedPlanStep] = resumedRunFull.steps;
+    expect(resumedPlanStep?.stepName).toBe("plan");
+    expect(resumedPlanStep?.status).toBe("succeeded");
+
+    if (resumedPlanStep?.detail.stepType === "prompt") {
+      expect(resumedPlanStep.detail.conversationId).toBe("conv-plan-1");
+      expect(resumedPlanStep.detail.response?.text).toBe(
+        "Detailed plan output from R1"
+      );
+      expect(resumedPlanStep.detail.summarization?.status).toBe("succeeded");
+    }
+
+    // 3. Explicit --from-step plan targeting R1: re-runs full "plan" step from scratch!
+    let fullPromptCount = 0;
+
+    const fromStepTransport = createFakeAgyTurnTransport({
+      promptTurn: async () => {
+        fullPromptCount += 1;
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: `conv-from-step-${fullPromptCount}`,
+          response: `full-response-${fullPromptCount}`,
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        });
+      },
+      summarizeTurn: async (opts) =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: opts.conversationId,
+          summary: `summary-for-${opts.conversationId}`,
+          stderr: "",
+          durationSeconds: 1,
+          numTurns: 1,
+        }),
+    });
+
+    const fromStepRes = await executeIssue(
+      ["74"],
+      { resume: true, run: r1Header.id, fromStep: "plan" },
+      makeHost(fromStepTransport).host
+    );
+
+    expect(fromStepRes.exitCode).toBe(0);
+    expect(fromStepTransport.promptCalls).toHaveLength(2);
+    expect(fromStepTransport.promptCalls[0]?.promptText).toContain("Plan #74");
+    expect(fromStepTransport.summarizeCalls[0]?.conversationId).toBe(
+      "conv-from-step-1"
+    );
+    expect(fromStepTransport.promptCalls[1]?.promptText).toContain(
+      "summary-for-conv-from-step-1"
+    );
+  });
+});

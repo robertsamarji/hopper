@@ -182,6 +182,7 @@ export interface ExecuteIssueResumeWorktreeAttachment {
 export interface ExecuteIssueResumeInput {
   resumedFromRunId: string;
   resumedFromStep: string;
+  isExplicitFromStep?: boolean;
   lineage: readonly RunWithSteps[];
   worktreeAttachment?: ExecuteIssueResumeWorktreeAttachment;
 }
@@ -912,6 +913,7 @@ export const createRunExecutionSession = async (
             lineage: input.resume.lineage,
             pipeline: options.selectedPipeline,
             startStepName: input.resume.resumedFromStep,
+            truncateBeforeStartStep: input.resume.isExplicitFromStep === true,
             redactor,
           });
 
