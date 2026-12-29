@@ -1,32 +1,33 @@
-import { emitKeypressEvents } from "node:readline";
-
 import type {
   AgentQuestion,
   AgentQuestionAnswer,
 } from "./agy-turn-transport.ts";
+import {
+  ANSI_BOLD,
+  ANSI_CYAN,
+  ANSI_DIM,
+  ANSI_GREEN,
+  ANSI_RESET,
+  HIDE_CURSOR,
+  SHOW_CURSOR,
+  clearAnsiBlock,
+  renderAnsiBlock,
+  withRawTtySession,
+} from "./raw-tty-session.ts";
+import type {
+  KeyReadResult,
+  KeypressEvent,
+  RawTtyInputStream,
+  RawTtyOutputStream,
+} from "./raw-tty-session.ts";
 import type { SecretRedactor } from "./redaction.ts";
 
-const HIDE_CURSOR = "\u001B[?25l";
-const SHOW_CURSOR = "\u001B[?25h";
-const CLEAR_TO_END = "\u001B[J";
-const ANSI_CYAN = "\u001B[36m";
-const ANSI_GREEN = "\u001B[32m";
-const ANSI_BOLD = "\u001B[1m";
-const ANSI_DIM = "\u001B[90m";
-const ANSI_RESET = "\u001B[0m";
+export type {
+  RawTtyInputStream,
+  RawTtyOutputStream,
+} from "./raw-tty-session.ts";
 
 const NEWLINE_PATTERN = /\r?\n/gu;
-
-export interface RawTtyInputStream extends NodeJS.ReadableStream {
-  isRaw?: boolean;
-  setRawMode?: (mode: boolean) => void;
-  resume: () => this;
-  pause: () => this;
-}
-
-export interface RawTtyOutputStream {
-  write: (chunk: string) => boolean;
-}
 
 export type AgentQuestionCancelReason = "ctrl-c" | "escape" | "abort";
 
@@ -48,15 +49,6 @@ export interface PromptAgentQuestionsOptions {
   signal?: AbortSignal;
   redactor?: SecretRedactor;
 }
-
-interface KeypressEvent {
-  name?: string;
-  sequence?: string;
-  ctrl?: boolean;
-  meta?: boolean;
-}
-
-type KeyReadResult = { kind: "key"; key: KeypressEvent } | { kind: "abort" };
 
 type PromptOutcome<T> =
   | { ok: true; value: T }
@@ -106,26 +98,6 @@ const getCancelReason = (
   return null;
 };
 
-const renderBlock = (
-  stdout: RawTtyOutputStream,
-  lines: readonly string[],
-  prevLines: number
-): number => {
-  if (prevLines > 0) {
-    stdout.write(`\u001B[${prevLines}A${CLEAR_TO_END}`);
-  }
-
-  stdout.write(`${lines.join("\n")}\n`);
-
-  return lines.length;
-};
-
-const clearBlock = (stdout: RawTtyOutputStream, prevLines: number): void => {
-  if (prevLines > 0) {
-    stdout.write(`\u001B[${prevLines}A${CLEAR_TO_END}`);
-  }
-};
-
 const readKeyOrCancel = async (
   io: PromptIo,
   prevLines: number
@@ -133,7 +105,7 @@ const readKeyOrCancel = async (
   const next = await io.readKey();
 
   if (next.kind === "abort") {
-    clearBlock(io.stdout, prevLines);
+    clearAnsiBlock(io.stdout, prevLines);
 
     return { ok: false, reason: "abort" };
   }
@@ -141,7 +113,7 @@ const readKeyOrCancel = async (
   const cancelReason = getCancelReason(next.key);
 
   if (cancelReason !== null) {
-    clearBlock(io.stdout, prevLines);
+    clearAnsiBlock(io.stdout, prevLines);
 
     return { ok: false, reason: cancelReason };
   }
@@ -214,7 +186,7 @@ const runSingleSelectPicker = async (params: {
       ),
     ];
 
-    prevLines = renderBlock(io.stdout, lines, prevLines);
+    prevLines = renderAnsiBlock(io.stdout, lines, prevLines);
   };
 
   draw();
@@ -233,7 +205,7 @@ const runSingleSelectPicker = async (params: {
       cursor = nextCursor;
       draw();
     } else if (next.value.name === "return" || next.value.name === "enter") {
-      clearBlock(io.stdout, prevLines);
+      clearAnsiBlock(io.stdout, prevLines);
 
       const chosen = items[cursor];
 
@@ -271,7 +243,7 @@ const runMultiSelectPicker = async (params: {
       }),
     ];
 
-    prevLines = renderBlock(io.stdout, lines, prevLines);
+    prevLines = renderAnsiBlock(io.stdout, lines, prevLines);
   };
 
   draw();
@@ -298,7 +270,7 @@ const runMultiSelectPicker = async (params: {
 
       draw();
     } else if (next.value.name === "return" || next.value.name === "enter") {
-      clearBlock(io.stdout, prevLines);
+      clearAnsiBlock(io.stdout, prevLines);
 
       const chosen: MultiSelectItem[] = [];
 
@@ -335,7 +307,7 @@ const runFreeTextPrompt = async (params: {
       `  ${ANSI_CYAN}❯${ANSI_RESET} ${display}`,
     ];
 
-    prevLines = renderBlock(io.stdout, lines, prevLines);
+    prevLines = renderAnsiBlock(io.stdout, lines, prevLines);
   };
 
   draw();
@@ -349,7 +321,7 @@ const runFreeTextPrompt = async (params: {
     }
 
     if (next.value.name === "return" || next.value.name === "enter") {
-      clearBlock(io.stdout, prevLines);
+      clearAnsiBlock(io.stdout, prevLines);
 
       return { ok: true, value: buffer.trim() };
     }
@@ -515,109 +487,6 @@ const promptMultiQuestion = async (
   };
 };
 
-const withRawTtySession = async <T>(
-  params: {
-    stdin: RawTtyInputStream;
-    stdout: RawTtyOutputStream;
-    signal?: AbortSignal;
-  },
-  run: (readKey: () => Promise<KeyReadResult>) => Promise<T>
-): Promise<T> => {
-  const { stdin, stdout, signal } = params;
-
-  emitKeypressEvents(stdin);
-
-  const wasRaw = Boolean(stdin.isRaw);
-  let restored = false;
-
-  const restoreTerminal = (): void => {
-    if (restored) {
-      return;
-    }
-
-    restored = true;
-    stdout.write(SHOW_CURSOR);
-    stdin.setRawMode?.(wasRaw);
-
-    if (!wasRaw) {
-      stdin.pause();
-    }
-  };
-
-  stdin.setRawMode?.(true);
-  stdin.resume();
-  process.once("exit", restoreTerminal);
-
-  const queue: KeyReadResult[] = [];
-  let pendingResolve: ((item: KeyReadResult) => void) | null = null;
-
-  const push = (item: KeyReadResult): void => {
-    if (pendingResolve !== null) {
-      const resolve = pendingResolve;
-      pendingResolve = null;
-      resolve(item);
-
-      return;
-    }
-
-    queue.push(item);
-  };
-
-  const onKeypress = (
-    sequence: string | undefined,
-    key: KeypressEvent | undefined
-  ): void => {
-    push({
-      kind: "key",
-      key: {
-        ...key,
-        sequence: key?.sequence ?? sequence,
-      },
-    });
-  };
-
-  const onAbort = (): void => {
-    push({ kind: "abort" });
-  };
-
-  const onStreamEnded = (): void => {
-    push({ kind: "abort" });
-  };
-
-  stdin.on("keypress", onKeypress);
-  stdin.on("end", onStreamEnded);
-  stdin.on("close", onStreamEnded);
-  signal?.addEventListener("abort", onAbort, { once: true });
-
-  const readKey = async (): Promise<KeyReadResult> => {
-    const queued = queue.shift();
-
-    if (queued !== undefined) {
-      return queued;
-    }
-
-    if (signal?.aborted === true) {
-      return { kind: "abort" };
-    }
-
-    const { promise, resolve } = Promise.withResolvers<KeyReadResult>();
-    pendingResolve = resolve;
-
-    return await promise;
-  };
-
-  try {
-    return await run(readKey);
-  } finally {
-    process.off("exit", restoreTerminal);
-    stdin.off("keypress", onKeypress);
-    stdin.off("end", onStreamEnded);
-    stdin.off("close", onStreamEnded);
-    signal?.removeEventListener("abort", onAbort);
-    restoreTerminal();
-  }
-};
-
 export const promptAgentQuestions = async (
   options: PromptAgentQuestionsOptions
 ): Promise<PromptAgentQuestionsResult> => {
@@ -641,7 +510,7 @@ export const promptAgentQuestions = async (
 
   return await withRawTtySession(
     { stdin, stdout, signal },
-    async (readKey): Promise<PromptAgentQuestionsResult> => {
+    async ({ readKey }): Promise<PromptAgentQuestionsResult> => {
       const answers: AgentQuestionAnswer[] = [];
       const scrollbackLines: string[] = [];
 
