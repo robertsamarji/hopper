@@ -4,10 +4,10 @@ import path from "node:path";
 
 import { validateHopperConfigText } from "../../../packages/core/src/hopper-config.ts";
 import {
-  FENCE_CLOSE_PATTERN,
-  FENCE_OPEN_PATTERN,
+  LEARN_LINK_PATTERN,
   SCHEMA_META_PATTERN,
   extractFencedCodeBlocks,
+  extractReferenceSections,
   validateDocsSchemaSnippet,
 } from "./docs-test-utils.ts";
 
@@ -116,10 +116,6 @@ const CONFIG_REF_H2_ALLOWLIST = new Set([
   "Related",
 ]);
 
-const H2_PATTERN = /^## (?<title>.+)$/u;
-const H3_ANCHOR_PATTERN = /^### .+ \[#(?<anchor>[a-z0-9-]+)\]$/u;
-const LEARN_LINK_PATTERN = /\]\(\/docs\/learn\/[a-z0-9/#-]+\)/u;
-
 describe("hopper.json Config Reference pages", () => {
   it("registers all 5 Config Reference pages in docs navigation meta.json files", async () => {
     const [rootMetaRaw, referenceMetaRaw, configMetaRaw] = await Promise.all([
@@ -132,7 +128,7 @@ describe("hopper.json Config Reference pages", () => {
       pages: ["quick-start", "guides", "reference"],
     });
     expect(JSON.parse(referenceMetaRaw)).toEqual({
-      pages: ["config"],
+      pages: ["config", "environment-and-paths", "templates-and-xml"],
       title: "Reference",
     });
     expect(JSON.parse(configMetaRaw)).toEqual({
@@ -156,68 +152,21 @@ describe("hopper.json Config Reference pages", () => {
       expect(mdx).not.toContain("@fumadocs/json-schema");
       expect(mdx).not.toContain("<TypeTable");
 
-      const lines = mdx.split(/\r?\n/u);
-      const foundAnchors: string[] = [];
-      let inCodeFence = false;
-      let activeEntry: { anchor: string; lines: string[] } | null = null;
-      const entryBodies: { anchor: string; body: string }[] = [];
+      const { entries, h2Titles, malformedH3Headings } =
+        extractReferenceSections(mdx);
 
-      const flushEntry = (): void => {
-        if (activeEntry !== null) {
-          entryBodies.push({
-            anchor: activeEntry.anchor,
-            body: activeEntry.lines.join("\n"),
-          });
-          activeEntry = null;
-        }
-      };
+      expect(malformedH3Headings).toEqual([]);
 
-      for (const line of lines) {
-        if (inCodeFence) {
-          if (FENCE_CLOSE_PATTERN.test(line)) {
-            inCodeFence = false;
-          }
-
-          activeEntry?.lines.push(line);
-          continue;
-        }
-
-        if (FENCE_OPEN_PATTERN.test(line)) {
-          inCodeFence = true;
-          activeEntry?.lines.push(line);
-          continue;
-        }
-
-        const h2Match = H2_PATTERN.exec(line);
-
-        if (h2Match?.groups?.title !== undefined) {
-          flushEntry();
-          expect(CONFIG_REF_H2_ALLOWLIST.has(h2Match.groups.title)).toBe(true);
-          continue;
-        }
-
-        if (line.startsWith("### ")) {
-          flushEntry();
-          const h3Match = H3_ANCHOR_PATTERN.exec(line);
-          expect(h3Match?.groups?.anchor).toBeDefined();
-
-          if (h3Match?.groups?.anchor !== undefined) {
-            foundAnchors.push(h3Match.groups.anchor);
-            activeEntry = { anchor: h3Match.groups.anchor, lines: [] };
-          }
-
-          continue;
-        }
-
-        activeEntry?.lines.push(line);
+      for (const title of h2Titles) {
+        expect(CONFIG_REF_H2_ALLOWLIST.has(title)).toBe(true);
       }
 
-      flushEntry();
+      const foundAnchors = entries.map((entry) => entry.anchor);
 
       expect(foundAnchors).toEqual([...EXPECTED_ENTRY_ANCHORS[slug]]);
       totalEntries += foundAnchors.length;
 
-      for (const entry of entryBodies) {
+      for (const entry of entries) {
         expect(LEARN_LINK_PATTERN.test(entry.body)).toBe(true);
       }
     }

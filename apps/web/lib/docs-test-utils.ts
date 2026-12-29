@@ -34,9 +34,24 @@ export interface FencedCodeBlock {
   header: string;
 }
 
+export interface ReferenceEntrySection {
+  anchor: string;
+  body: string;
+}
+
+export interface ReferenceSections {
+  entries: ReferenceEntrySection[];
+  h2Titles: string[];
+  malformedH3Headings: string[];
+}
+
 export const FENCE_OPEN_PATTERN = /^[ \t]*```(?<header>[^\r\n]*)$/u;
 export const FENCE_CLOSE_PATTERN = /^[ \t]*```[ \t]*$/u;
 export const SCHEMA_META_PATTERN = /\bschema="(?<name>[A-Za-z0-9_]+)"/u;
+export const LEARN_LINK_PATTERN = /\]\(\/docs\/learn\/[a-z0-9/#-]+\)/u;
+
+const H2_PATTERN = /^## (?<title>.+)$/u;
+const H3_ANCHOR_PATTERN = /^### .+ \[#(?<anchor>[a-z0-9-]+)\]$/u;
 
 const DOCS_SUB_SCHEMAS = {
   CommandAddToContextSchema,
@@ -115,4 +130,67 @@ export const extractFencedCodeBlocks = (mdx: string): FencedCodeBlock[] => {
   }
 
   return blocks;
+};
+
+export const extractReferenceSections = (mdx: string): ReferenceSections => {
+  const h2Titles: string[] = [];
+  const entries: ReferenceEntrySection[] = [];
+  const malformedH3Headings: string[] = [];
+
+  let inCodeFence = false;
+  let activeEntry: { anchor: string; lines: string[] } | null = null;
+
+  const flushEntry = (): void => {
+    if (activeEntry !== null) {
+      entries.push({
+        anchor: activeEntry.anchor,
+        body: activeEntry.lines.join("\n"),
+      });
+      activeEntry = null;
+    }
+  };
+
+  for (const line of mdx.split(/\r?\n/u)) {
+    if (inCodeFence) {
+      if (FENCE_CLOSE_PATTERN.test(line)) {
+        inCodeFence = false;
+      }
+
+      activeEntry?.lines.push(line);
+      continue;
+    }
+
+    if (FENCE_OPEN_PATTERN.test(line)) {
+      inCodeFence = true;
+      activeEntry?.lines.push(line);
+      continue;
+    }
+
+    const h2Match = H2_PATTERN.exec(line);
+
+    if (h2Match?.groups?.title !== undefined) {
+      flushEntry();
+      h2Titles.push(h2Match.groups.title);
+      continue;
+    }
+
+    if (line.startsWith("### ")) {
+      flushEntry();
+      const h3Match = H3_ANCHOR_PATTERN.exec(line);
+
+      if (h3Match?.groups?.anchor === undefined) {
+        malformedH3Headings.push(line);
+      } else {
+        activeEntry = { anchor: h3Match.groups.anchor, lines: [] };
+      }
+
+      continue;
+    }
+
+    activeEntry?.lines.push(line);
+  }
+
+  flushEntry();
+
+  return { entries, h2Titles, malformedH3Headings };
 };
