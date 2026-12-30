@@ -62,7 +62,7 @@ Update the opening summary line of `.hopper/prompts/ship.md` to match so the pro
 
 ## 4. Verify your Flow Filter and queue
 
-Confirm your [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) enables [`skipParentIssues`](/docs/reference/config/flow-filter#skipparentissues) and [`skipBlockedIssues`](/docs/reference/config/flow-filter#skipblockedissues) in its [Flow Filter](/docs/learn/flows-and-filtering#flow-filter):
+Confirm your [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) enables [`skipParentIssues`](/docs/reference/config/flow-filter#skipparentissues), [`skipBlockedIssues`](/docs/reference/config/flow-filter#skipblockedissues), and [`skipIssuesWithOpenPr`](/docs/reference/config/flow-filter#skipissueswithopenpr) in its [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) so subsequent **Flows** do not re-queue issues with open pull requests:
 
 ```json schema="FlowFilterSchema"
 {

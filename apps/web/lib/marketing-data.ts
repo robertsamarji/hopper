@@ -161,7 +161,7 @@ export const HOPPER_CONFIG_SLICES = [
   },
   {
     caption:
-      "Explicit Label, parent-issue, blocker, and Issue Type rules control which open GitHub issues enter `hopper flow`.",
+      "Explicit Label, parent-issue, blocker, open-PR, and Issue Type rules control which open GitHub issues enter `hopper flow`.",
     code: `"flow": {
   "includeLabels": {
     "mode": "match-any",
@@ -250,7 +250,7 @@ export const SAFETY_GUARANTEES = [
   },
   {
     detail:
-      "Skip parent issues, skip issues with open native `blockedBy` dependencies, filter by Labels and Issue Types, preview with `hopper flow --dry-run`, and cap blast radius with `--limit`.",
+      "Skip parent issues, open native `blockedBy` dependencies, and issues with open linked PRs, filter by Labels and Issue Types, preview with `hopper flow --dry-run`, and cap blast radius with `--limit`.",
     tag: "hopper flow --dry-run",
     title: "Flow Filter protects specs & blocked tickets",
   },

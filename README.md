@@ -39,7 +39,7 @@ Hopper splits the work into explicit **Steps** inside a version-controlled **Hop
 - **Explicit context control**: Choose between fresh agent conversations with summarized handoffs (`isolated`) or a single shared conversation (`shared`), with GitHub issue metadata, parent issue context, and step outputs injected automatically.
 - **Isolated git worktree Workspaces**: By default, each **Run** executes in an ephemeral linked `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/`, leaving your main checkout untouched while you work and enforcing post-**Run** git hygiene before teardown.
 - **Resumable Runs & Flows**: Pick up failed or interrupted **Runs** from the failing **Step**, replay from any **Step** with `--from-step`, or resume incomplete overnight **Flows** without re-running issues that already succeeded.
-- **Unattended execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, step away from your computer and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
+- **Unattended execution**: Queue labeled issues, filter out parent specs, blocked tickets, and issues with open PRs with a **Flow Filter**, run `hopper flow`, step away from your computer and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
 
 ### Example Workflow: Automating `Implement → Ship`
 
@@ -439,6 +439,7 @@ Replace `<primary-model-slug>` and `<summarizer-model-slug>` with exact model sl
     },
     "skipParentIssues": true,
     "skipBlockedIssues": true,
+    "skipIssuesWithOpenPr": true,
     "excludeIssueTypes": {
       "mode": "none"
     }
@@ -603,6 +604,7 @@ The top-level `flow` object controls which open GitHub issues are eligible for `
 | `excludeLabels` | `{ "mode": "none" }`, `{ "mode": "any", "labels": [...] }` | Excludes issues carrying any matching Label. Always takes precedence over `includeLabels`. |
 | `skipParentIssues` | `true` \| `false` | When `true`, skips issues that have native GitHub sub-issues (useful for skipping parent Spec/Epic issues so Hopper works only their child tickets). |
 | `skipBlockedIssues` | `true` \| `false` | When `true`, skips issues that have open native GitHub `blockedBy` dependencies. |
+| `skipIssuesWithOpenPr` | `true` \| `false` | When `true`, skips issues that already have one or more open linked closing pull requests (including Draft PRs), whether linked via closing keywords or the GitHub Development sidebar. |
 | `excludeIssueTypes` | `{ "mode": "none" }`, `{ "mode": "any", "types": [...] }` | Excludes issues matching native GitHub **Issue Types** (for example, `["Epic", "Feature"]`). |
 
 ### Validation Phases

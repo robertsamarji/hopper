@@ -1,6 +1,6 @@
 ---
 title: Flow Filter
-description: Reference for the top-level flow object in hopper.json, including Label rules, parent and blocker guards, and Issue Type exclusions.
+description: Reference for the top-level flow object in hopper.json, including Label rules, parent, blocker, and open-PR guards, and Issue Type exclusions.
 ---
 
 The top-level [`flow`](/docs/reference/config/hopper-json#flow) object declares the project-wide [Flow Filter](/docs/learn/flows-and-filtering#flow-filter). It determines which open GitHub issues are eligible for [`hopper flow`](/docs/reference/cli/flow) and triggers exclusion warnings on [`hopper issue`](/docs/reference/cli/issue). All **Label** and **Issue Type** comparisons are case-insensitive, and exclusion rules always take precedence over inclusion rules.
@@ -215,7 +215,7 @@ Concept: [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Issue Type
 
 ## Examples
 
-Complete `flow` block that requires `ready-for-agent`, excludes triage and human-only **Labels**, skips parent and blocked issues, and excludes `Epic` **Issue Types**:
+Complete `flow` block that requires `ready-for-agent`, excludes triage and human-only **Labels**, skips parent, blocked, and open-PR issues, and excludes `Epic` **Issue Types**:
 
 ```json schema="FlowFilterSchema"
 {
