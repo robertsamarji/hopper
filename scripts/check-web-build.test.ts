@@ -2,14 +2,19 @@ import { describe, expect, it } from "bun:test";
 
 import {
   getMatchingWebBuildPaths,
+  getMatchingWebVerifyPaths,
+  parseCheckWebBuildArgs,
   resolveBaseRef,
   runWebBuildCheck,
+  runWebVerifyGate,
   shouldRunWebBuild,
+  shouldRunWebVerify,
 } from "./check-web-build.ts";
 import type {
   GitCommandResult,
   RunGitCommand,
   WebBuildCheckResult,
+  WebVerifyGateResult,
 } from "./check-web-build.ts";
 
 const missingRefGit: RunGitCommand = () => ({
@@ -137,6 +142,41 @@ describe("shouldRunWebBuild", () => {
         "turbo.json",
       ])
     ).toEqual(["apps/web/next.config.mts", "turbo.json"]);
+  });
+});
+
+describe("shouldRunWebVerify", () => {
+  it("triggers only on files under apps/web/ and ignores root/core build triggers", () => {
+    expect(shouldRunWebVerify(["apps/web/app/page.tsx"])).toBe(true);
+    expect(shouldRunWebVerify(["./apps/web/content/docs/index.mdx"])).toBe(
+      true
+    );
+    expect(shouldRunWebVerify(["apps\\web\\proxy.ts"])).toBe(true);
+
+    expect(
+      shouldRunWebVerify([
+        "package.json",
+        "bun.lock",
+        "tsconfig.base.json",
+        "turbo.json",
+        "packages/core/src/hopper-config.ts",
+        "packages/core/src/hopper-config-schema.ts",
+        "apps/website/index.ts",
+        "README.md",
+      ])
+    ).toBe(false);
+    expect(shouldRunWebVerify([])).toBe(false);
+  });
+
+  it("returns only matching apps/web/ paths", () => {
+    expect(
+      getMatchingWebVerifyPaths([
+        "package.json",
+        "apps/web/app/page.tsx",
+        "packages/core/src/hopper-config.ts",
+        "apps/web/content/docs/index.mdx",
+      ])
+    ).toEqual(["apps/web/app/page.tsx", "apps/web/content/docs/index.mdx"]);
   });
 });
 
@@ -414,5 +454,259 @@ describe("runWebBuildCheck", () => {
       exitCode: 2,
     });
     expect(events).toEqual(["rm:/repo/apps/web/.next", "build"]);
+  });
+});
+
+interface GateHarnessOptions {
+  env?: Readonly<Record<string, string | undefined>>;
+  runGit?: RunGitCommand;
+}
+
+interface GateHarnessResult {
+  result: WebVerifyGateResult;
+  logs: string[];
+  warnings: string[];
+}
+
+const runGateHarness = (
+  options: GateHarnessOptions = {}
+): GateHarnessResult => {
+  const logs: string[] = [];
+  const warnings: string[] = [];
+
+  const { env = {}, runGit = createGitStub({}) } = options;
+
+  const result = runWebVerifyGate({
+    env,
+    runGit,
+    log: (message) => {
+      logs.push(message);
+    },
+    warn: (message) => {
+      warnings.push(message);
+    },
+  });
+
+  return { result, logs, warnings };
+};
+
+describe("runWebVerifyGate", () => {
+  it("exits 0 on a clean diff with no changed files", () => {
+    const { result, logs, warnings } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 0,
+          stdout: "abc123\n",
+          stderr: "",
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      status: "skipped",
+      baseRef: "origin/main",
+      exitCode: 0,
+    });
+    expect(warnings).toEqual([]);
+    expect(logs.some((line) => line.includes("origin/main"))).toBe(true);
+  });
+
+  it("exits 0 when only non-web or root/core build-trigger files changed", () => {
+    const { result, warnings } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 0,
+          stdout: "abc123\n",
+          stderr: "",
+        },
+        "diff --name-only origin/main...HEAD": {
+          exitCode: 0,
+          stdout:
+            "package.json\nbun.lock\nturbo.json\npackages/core/src/hopper-config.ts\n",
+          stderr: "",
+        },
+        "diff --name-only HEAD": {
+          exitCode: 0,
+          stdout: "packages/core/src/hopper-config-schema.ts\n",
+          stderr: "",
+        },
+        "ls-files --others --exclude-standard": {
+          exitCode: 0,
+          stdout: "tsconfig.base.json\npackages/cli/src/index.ts\n",
+          stderr: "",
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      status: "skipped",
+      baseRef: "origin/main",
+      exitCode: 0,
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  it("exits 1 when a committed file under apps/web/ changed", () => {
+    const { result, logs, warnings } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 0,
+          stdout: "abc123\n",
+          stderr: "",
+        },
+        "diff --name-only origin/main...HEAD": {
+          exitCode: 0,
+          stdout: "apps/web/app/page.tsx\n",
+          stderr: "",
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      status: "verify-required",
+      decision: {
+        action: "verify",
+        reason: "matched-paths",
+        baseRef: "origin/main",
+        matchedPaths: ["apps/web/app/page.tsx"],
+      },
+      exitCode: 1,
+    });
+    expect(warnings).toEqual([]);
+    expect(logs.some((line) => line.includes("apps/web/app/page.tsx"))).toBe(
+      true
+    );
+  });
+
+  it("exits 1 when a tracked working-tree file under apps/web/ changed", () => {
+    const { result } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 1,
+          stdout: "",
+          stderr: "",
+        },
+        "diff --name-only HEAD": {
+          exitCode: 0,
+          stdout: "apps/web/content/docs/index.mdx\n",
+          stderr: "",
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      status: "verify-required",
+      decision: {
+        action: "verify",
+        reason: "matched-paths",
+        baseRef: "main",
+        matchedPaths: ["apps/web/content/docs/index.mdx"],
+      },
+      exitCode: 1,
+    });
+  });
+
+  it("exits 1 when an untracked non-ignored file under apps/web/ exists", () => {
+    const { result } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 0,
+          stdout: "abc123\n",
+          stderr: "",
+        },
+        "ls-files --others --exclude-standard": {
+          exitCode: 0,
+          stdout: "apps/web/components/banner.tsx\n",
+          stderr: "",
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      status: "verify-required",
+      decision: {
+        action: "verify",
+        reason: "matched-paths",
+        baseRef: "origin/main",
+        matchedPaths: ["apps/web/components/banner.tsx"],
+      },
+      exitCode: 1,
+    });
+  });
+
+  it("fails open with exit 1 and a warning when git diff exits non-zero", () => {
+    const { result, warnings } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 1,
+          stdout: "",
+          stderr: "",
+        },
+        "diff --name-only main...HEAD": {
+          exitCode: 128,
+          stdout: "",
+          stderr: "fatal: bad revision 'main...HEAD'\n",
+        },
+      }),
+    });
+
+    expect(result.status).toBe("verify-required");
+    expect(result.exitCode).toBe(1);
+
+    if (result.status === "verify-required") {
+      expect(result.decision.reason).toBe("git-error");
+    }
+
+    expect(warnings.some((line) => line.includes("bad revision"))).toBe(true);
+  });
+
+  it("fails open with exit 1 and a warning when running git throws", () => {
+    const { result, warnings } = runGateHarness({
+      runGit: () => {
+        throw new Error("spawn git ENOENT");
+      },
+    });
+
+    expect(result.status).toBe("verify-required");
+    expect(result.exitCode).toBe(1);
+
+    if (result.status === "verify-required") {
+      expect(result.decision.reason).toBe("git-error");
+    }
+
+    expect(warnings.some((line) => line.includes("spawn git ENOENT"))).toBe(
+      true
+    );
+  });
+});
+
+describe("parseCheckWebBuildArgs", () => {
+  it("parses build, --force, and --gate-web-verify modes", () => {
+    expect(parseCheckWebBuildArgs([])).toEqual({
+      ok: true,
+      mode: "build",
+      force: false,
+    });
+    expect(parseCheckWebBuildArgs(["--force"])).toEqual({
+      ok: true,
+      mode: "build",
+      force: true,
+    });
+    expect(parseCheckWebBuildArgs(["--gate-web-verify"])).toEqual({
+      ok: true,
+      mode: "gate-web-verify",
+    });
+  });
+
+  it("rejects unknown or mutually exclusive flags", () => {
+    const unknown = parseCheckWebBuildArgs(["--bogus"]);
+    expect(unknown.ok).toBe(false);
+
+    const conflicting = parseCheckWebBuildArgs([
+      "--force",
+      "--gate-web-verify",
+    ]);
+
+    expect(conflicting.ok).toBe(false);
   });
 });

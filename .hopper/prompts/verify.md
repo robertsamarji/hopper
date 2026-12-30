@@ -24,6 +24,8 @@ Verify every acceptance criterion for issue `#{{issue.number}}` against the fina
    - `apps/web/` (or shared config/schema files that `@hopper/web` imports):
      - Run `bun --filter @hopper/web typecheck` and `bun --filter @hopper/web test`.
      - Use the host-shell `web-build` command step output in `<hopper-run-context>` as direct evidence for `bun --filter @hopper/web build`. Do **not** run `next build` inside `agy`'s OS sandbox (`permissions: "auto"`), because Turbopack's `"childProcesses"` IPC hangs/fails under the sandbox and leaves behind stale `apps/web/.next` lock/cache files.
+     - Use `<step-context name="verify-web">` (isolated mode) or the inlined `## Browser Verification Report` from `verify-web` (shared mode) as direct runtime evidence for rendered, visual, console/network, and interactive `@hopper/web` acceptance criteria.
+     - Whenever `verify-web` reported `Status: BLOCKED` or unresolved failures, mark every affected rendered/interactive `@hopper/web` criterion `- [ ] BLOCKED: ...` with `verify-web`'s exact reason — never silently mark it `VERIFIED`.
      - If `next build` was ever attempted and failed in a sandboxed environment (or before retrying `next build` manually outside the sandbox), clear `apps/web/.next` (`rm -rf apps/web/.next`) first.
      - If `verify` fixes a defect in `apps/web/`, validate with `bun --filter @hopper/web typecheck` and `bun --filter @hopper/web test` and rely on the subsequent `final-checks` host-shell command step to re-run the clean `@hopper/web` build.
    - `packages/core/src/hopper-config-schema.ts`: verify `bun run schema:check` (running `bun run schema:generate` if `schemas/hopper.v1.schema.json` is out of date).

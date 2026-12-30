@@ -15,6 +15,7 @@
     "build": "turbo run build",
     "build:binary": "bun packages/cli/scripts/compile.ts",
     "build:web:changed": "bun scripts/check-web-build.ts",
+    "verify:web:gate": "bun scripts/check-web-build.ts --gate-web-verify",
     "link": "bun link --cwd=packages/cli",
     "unlink": "bun unlink --cwd=packages/cli",
     "test": "turbo run test",
