@@ -85,6 +85,7 @@ export interface StartPromptStepInput {
   model: string;
   permissions: PromptPermissions;
   promptSource: PipelinePromptSourceRef;
+  slashCommands?: readonly string[];
 }
 
 export interface FinishPromptStepInput {
@@ -135,6 +136,7 @@ export type StartOutcomeHandlerInput =
       model: string;
       permissions: PromptPermissions;
       promptSource: PipelinePromptSourceRef;
+      slashCommands?: readonly string[];
     };
 
 export type FinishOutcomeHandlerInput =
@@ -976,6 +978,7 @@ export const createRunLifecycleSession = (
           model: stepInput.model,
           permissions: stepInput.permissions,
           promptSource: stepInput.promptSource,
+          slashCommands: [...(stepInput.slashCommands ?? [])],
           includedPreamble: null,
           conversationId: null,
           response: null,
@@ -995,6 +998,7 @@ export const createRunLifecycleSession = (
         stepName: stepInput.stepName,
         visit: stepInput.visit,
         model: stepInput.model,
+        slashCommands: state.detail.slashCommands,
       });
     };
 
@@ -1057,6 +1061,7 @@ export const createRunLifecycleSession = (
         stepName: state.stepName,
         visit: state.visit,
         model: state.detail.model,
+        slashCommands: state.detail.slashCommands,
         status: stepInput.status,
         durationMs,
         humanWaitMs,
@@ -1297,6 +1302,7 @@ export const createRunLifecycleSession = (
               model: handlerInput.model,
               permissions: handlerInput.permissions,
               promptSource: handlerInput.promptSource,
+              slashCommands: [...(handlerInput.slashCommands ?? [])],
               startedAt,
               finishedAt: null,
               durationMs: null,
@@ -1326,6 +1332,7 @@ export const createRunLifecycleSession = (
               visit: state.visit,
               branch: handlerInput.branch,
               model: handlerInput.model,
+              slashCommands: handlerInput.slashCommands,
             })
           : view.renderOutcomeHandlerStarted({
               handlerAction: "command",
@@ -1460,6 +1467,7 @@ export const createRunLifecycleSession = (
           handlerAction: "prompt",
           branch: existing.branch,
           model: existing.model,
+          slashCommands: existing.slashCommands,
           status: handlerStatus,
           durationMs,
           humanWaitMs,

@@ -1894,4 +1894,154 @@ describe("RunLifecycle — unexpected exit and Symbol.dispose finalization", () 
       backingStore.close();
     }
   });
+
+  it("persists slashCommands on prompt Steps and prompt Outcome Handlers and renders them in live progress", () => {
+    const { stateDir } = createTempStateEnv();
+    const dbPath = path.join(stateDir, "runs.db");
+    const store = createRunStore({ dbPath });
+    const stdout: string[] = [];
+
+    try {
+      const clock = createFakeClock();
+
+      using session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work",
+        conversation: "isolated",
+        trigger: "issue",
+        stdout: (line) => {
+          stdout.push(line);
+        },
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const run = session.beginRun({
+        issueContext: makeIssueContext(314),
+      });
+
+      run.startPromptStep({
+        stepName: "browser-verify",
+        visit: 1,
+        model: "gemini-2.5-pro",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+        slashCommands: ["/tdd", "/browser"],
+      });
+      clock.advance(1500);
+      run.finishPromptStep({
+        status: "succeeded",
+        includedPreamble: true,
+        humanWaitMs: 0,
+        activeExecutionMs: 1500,
+        mainTurn: {
+          conversationId: "conv-1",
+          response: "Verified",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 1500,
+        },
+        failure: null,
+        summarization: null,
+      });
+
+      run.startCommandStep({
+        stepName: "web-build",
+        visit: 1,
+        maxRetries: 0,
+      });
+      run.startCommandAttempt({
+        attempt: 1,
+        maxAttempts: 1,
+        command: "bun run build",
+      });
+      clock.advance(500);
+      run.finishCommandAttempt({
+        result: {
+          ok: true,
+          status: "succeeded",
+          command: "bun run build",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+        },
+      });
+      run.startOutcomeHandler({
+        handlerAction: "prompt",
+        branch: "onSuccess",
+        model: "gemini-2.5-pro",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+        slashCommands: ["/browser"],
+      });
+      clock.advance(1000);
+      run.finishOutcomeHandler({
+        handlerAction: "prompt",
+        result: {
+          ok: true,
+          conversationId: "conv-2",
+          response: "Checked",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 1000,
+        },
+        includedPreamble: false,
+        humanWaitMs: 0,
+        activeExecutionMs: 1000,
+        nextAction: { action: "continue" },
+      });
+      run.finishCommandStep({
+        status: "succeeded",
+        transition: { action: "continue", branch: "onSuccess" },
+      });
+
+      run.complete({
+        ok: true,
+        conversation: "isolated",
+        issueContext: makeIssueContext(314),
+        steps: [],
+        runContext: [],
+      });
+
+      expect(stdout).toContain(
+        "▸ browser-verify (prompt · gemini-2.5-pro · /tdd /browser)"
+      );
+      expect(stdout).toContain(
+        "✓ browser-verify (prompt · gemini-2.5-pro · /tdd /browser, 1.5s)"
+      );
+      expect(stdout).toContain(
+        "  ▸ onSuccess (prompt · gemini-2.5-pro · /browser)"
+      );
+      expect(stdout).toContain(
+        "  ✓ onSuccess (prompt · gemini-2.5-pro · /browser) (1.0s)"
+      );
+
+      expect(run.runId).not.toBeNull();
+      const persisted = store.getRun(run.runId ?? "");
+      expect(persisted?.steps[0]?.detail.stepType).toBe("prompt");
+
+      if (persisted?.steps[0]?.detail.stepType === "prompt") {
+        expect(persisted.steps[0].detail.slashCommands).toEqual([
+          "/tdd",
+          "/browser",
+        ]);
+      }
+
+      expect(persisted?.steps[1]?.detail.stepType).toBe("command");
+
+      if (persisted?.steps[1]?.detail.stepType === "command") {
+        const handler = persisted.steps[1].detail.attempts[0]?.outcomeHandler;
+        expect(handler?.handlerAction).toBe("prompt");
+
+        if (handler?.handlerAction === "prompt") {
+          expect(handler.slashCommands).toEqual(["/browser"]);
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
 });

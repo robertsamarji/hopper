@@ -788,4 +788,187 @@ describe("createRunProgressView", () => {
 
     expect(successLines.join("\n")).not.toContain("--resume");
   });
+
+  it("displays non-empty slashCommands alongside the model for prompt steps and prompt outcome handlers and keeps empty/omitted output identical", () => {
+    const nonEmptyLines: string[] = [];
+
+    const nonEmptyView = createRunProgressView({
+      stdout: (line) => {
+        nonEmptyLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    nonEmptyView.renderStepStarted({
+      stepType: "prompt",
+      stepName: "browser-verify",
+      visit: 1,
+      model: "gemini-2.5-pro",
+      slashCommands: ["/tdd", "/browser"],
+    });
+    nonEmptyView.renderStepFinished({
+      stepType: "prompt",
+      stepName: "browser-verify",
+      visit: 1,
+      model: "gemini-2.5-pro",
+      slashCommands: ["/tdd", "/browser"],
+      status: "succeeded",
+      durationMs: 1200,
+      humanWaitMs: 0,
+      summarization: null,
+    });
+    nonEmptyView.renderOutcomeHandlerStarted({
+      handlerAction: "prompt",
+      stepName: "web-build",
+      visit: 1,
+      branch: "onSuccess",
+      model: "gemini-2.5-pro",
+      slashCommands: ["/browser"],
+    });
+    nonEmptyView.renderOutcomeHandlerFinished({
+      handlerAction: "prompt",
+      branch: "onSuccess",
+      model: "gemini-2.5-pro",
+      slashCommands: ["/browser"],
+      status: "succeeded",
+      durationMs: 2500,
+      humanWaitMs: 0,
+    });
+
+    expect(nonEmptyLines).toEqual([
+      "▸ browser-verify (prompt · gemini-2.5-pro · /tdd /browser)",
+      "✓ browser-verify (prompt · gemini-2.5-pro · /tdd /browser, 1.2s)",
+      "  ▸ onSuccess (prompt · gemini-2.5-pro · /browser)",
+      "  ✓ onSuccess (prompt · gemini-2.5-pro · /browser) (2.5s)",
+    ]);
+
+    const { calls: spinnerCalls, factory } = createFakeSpinnerFactory();
+    const ttyLines: string[] = [];
+
+    const ttyView = createRunProgressView({
+      stdout: (line) => {
+        ttyLines.push(line);
+      },
+      isTTY: true,
+      spinner: factory,
+    });
+
+    ttyView.renderStepStarted({
+      stepType: "prompt",
+      stepName: "browser-verify",
+      visit: 1,
+      model: "gemini-2.5-pro",
+      slashCommands: ["/browser"],
+    });
+    ttyView.renderOutcomeHandlerStarted({
+      handlerAction: "prompt",
+      stepName: "web-build",
+      visit: 1,
+      branch: "onFail",
+      model: "gemini-2.5-pro",
+      slashCommands: ["/tdd", "/browser"],
+    });
+
+    expect(spinnerCalls).toContainEqual({
+      op: "start",
+      text: "browser-verify (prompt · gemini-2.5-pro · /browser)...",
+    });
+    expect(spinnerCalls).toContainEqual({
+      op: "update",
+      text: "web-build: onFail (prompt · gemini-2.5-pro · /tdd /browser)...",
+    });
+
+    const omittedLines: string[] = [];
+    const emptyLines: string[] = [];
+
+    const omittedView = createRunProgressView({
+      stdout: (line) => {
+        omittedLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    const emptyView = createRunProgressView({
+      stdout: (line) => {
+        emptyLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    omittedView.renderStepStarted({
+      stepType: "prompt",
+      stepName: "plan",
+      visit: 1,
+      model: "gemini-2.5-pro",
+    });
+    omittedView.renderStepFinished({
+      stepType: "prompt",
+      stepName: "plan",
+      visit: 1,
+      model: "gemini-2.5-pro",
+      status: "succeeded",
+      durationMs: 1200,
+      humanWaitMs: 0,
+      summarization: null,
+    });
+    omittedView.renderOutcomeHandlerStarted({
+      handlerAction: "prompt",
+      stepName: "test",
+      visit: 1,
+      branch: "onFail",
+      model: "gemini-2.5-pro",
+    });
+    omittedView.renderOutcomeHandlerFinished({
+      handlerAction: "prompt",
+      branch: "onFail",
+      model: "gemini-2.5-pro",
+      status: "succeeded",
+      durationMs: 2500,
+      humanWaitMs: 0,
+    });
+
+    emptyView.renderStepStarted({
+      stepType: "prompt",
+      stepName: "plan",
+      visit: 1,
+      model: "gemini-2.5-pro",
+      slashCommands: [],
+    });
+    emptyView.renderStepFinished({
+      stepType: "prompt",
+      stepName: "plan",
+      visit: 1,
+      model: "gemini-2.5-pro",
+      slashCommands: [],
+      status: "succeeded",
+      durationMs: 1200,
+      humanWaitMs: 0,
+      summarization: null,
+    });
+    emptyView.renderOutcomeHandlerStarted({
+      handlerAction: "prompt",
+      stepName: "test",
+      visit: 1,
+      branch: "onFail",
+      model: "gemini-2.5-pro",
+      slashCommands: [],
+    });
+    emptyView.renderOutcomeHandlerFinished({
+      handlerAction: "prompt",
+      branch: "onFail",
+      model: "gemini-2.5-pro",
+      slashCommands: [],
+      status: "succeeded",
+      durationMs: 2500,
+      humanWaitMs: 0,
+    });
+
+    expect(emptyLines).toEqual(omittedLines);
+    expect(emptyLines).toEqual([
+      "▸ plan (prompt · gemini-2.5-pro)",
+      "✓ plan (prompt · gemini-2.5-pro, 1.2s)",
+      "  ▸ onFail (prompt · gemini-2.5-pro)",
+      "  ✓ onFail (prompt · gemini-2.5-pro) (2.5s)",
+    ]);
+  });
 });

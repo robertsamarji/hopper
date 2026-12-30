@@ -132,6 +132,7 @@ const makePromptStepInput = (
     model: "claude-sonnet",
     permissions: "plan",
     promptSource: { source: "inline" },
+    slashCommands: [],
     includedPreamble: true,
     conversationId: "conv-123",
     response: { text: "Looks good", truncated: false, omittedChars: 0 },
@@ -511,6 +512,7 @@ describe("createRunStore", () => {
           model: "claude-sonnet",
           permissions: "plan",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-123",
           response: null,
@@ -914,6 +916,7 @@ describe("createRunStore", () => {
           model: "claude-sonnet",
           permissions: "auto",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: null,
           response: null,
@@ -1016,6 +1019,242 @@ describe("createRunStore", () => {
       expect(step2.detail.failure?.kind).toBe("agy-error");
       expect(step2.detail.failure?.deniedActions).toEqual([]);
     }
+  });
+
+  it("persists slashCommands on prompt Steps and prompt Outcome Handlers without bumping user_version and defaults legacy rows omitting slashCommands to []", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+    const run = store.createRun(makeCreateRunInput());
+
+    store.upsertRunStep(
+      run.id,
+      makePromptStepInput({
+        sequence: 1,
+        stepName: "browser-verify",
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet",
+          permissions: "auto",
+          promptSource: { source: "inline" },
+          slashCommands: ["/tdd", "/browser"],
+          includedPreamble: true,
+          conversationId: "conv-1",
+          response: { text: "Verified", truncated: false, omittedChars: 0 },
+          stderr: { text: "", truncated: false, omittedChars: 0 },
+          humanWaitMs: 0,
+          activeExecutionMs: 1200,
+          agentQuestions: [],
+          failure: null,
+          summarization: null,
+        },
+      })
+    );
+
+    store.upsertRunStep(run.id, {
+      sequence: 2,
+      stepName: "web-build",
+      stepType: "command",
+      visit: 1,
+      status: "succeeded",
+      startedAt: "2026-05-01T12:00:02.000Z",
+      finishedAt: "2026-05-01T12:00:04.000Z",
+      durationMs: 2000,
+      detail: {
+        stepType: "command",
+        maxRetries: 0,
+        attempts: [
+          {
+            attempt: 1,
+            maxAttempts: 1,
+            command: "bun run build",
+            startedAt: "2026-05-01T12:00:02.000Z",
+            finishedAt: "2026-05-01T12:00:03.000Z",
+            durationMs: 1000,
+            outcome: {
+              status: "succeeded",
+              exitCode: 0,
+              stdout: { text: "ok", truncated: false, omittedChars: 0 },
+              stderr: { text: "", truncated: false, omittedChars: 0 },
+            },
+            outcomeHandler: {
+              handlerAction: "prompt",
+              branch: "onSuccess",
+              model: "claude-sonnet",
+              permissions: "auto",
+              promptSource: { source: "inline" },
+              slashCommands: ["/browser"],
+              startedAt: "2026-05-01T12:00:03.000Z",
+              finishedAt: "2026-05-01T12:00:04.000Z",
+              durationMs: 1000,
+              status: "succeeded",
+              includedPreamble: false,
+              conversationId: "conv-2",
+              response: { text: "Checked", truncated: false, omittedChars: 0 },
+              stderr: { text: "", truncated: false, omittedChars: 0 },
+              humanWaitMs: 0,
+              activeExecutionMs: 1000,
+              agentQuestions: [],
+              failure: null,
+              nextAction: { action: "continue" },
+            },
+          },
+        ],
+        transition: { action: "continue", branch: "onSuccess" },
+      },
+    });
+
+    // Seed two placeholder rows that we overwrite directly in SQLite with legacy JSON omitting `slashCommands`.
+    store.upsertRunStep(
+      run.id,
+      makePromptStepInput({
+        sequence: 3,
+        stepName: "legacy-prompt",
+      })
+    );
+    store.upsertRunStep(run.id, {
+      sequence: 4,
+      stepName: "legacy-command",
+      stepType: "command",
+      visit: 1,
+      status: "succeeded",
+      startedAt: "2026-05-01T12:00:05.000Z",
+      finishedAt: "2026-05-01T12:00:06.000Z",
+      durationMs: 1000,
+      detail: {
+        stepType: "command",
+        maxRetries: 0,
+        attempts: [],
+        transition: { action: "continue", branch: "onSuccess" },
+      },
+    });
+    store.close();
+
+    const rawDb = new Database(dbPath);
+
+    const legacyPromptDetail = {
+      stepType: "prompt",
+      model: "claude-sonnet",
+      permissions: "plan",
+      promptSource: { source: "inline" },
+      includedPreamble: true,
+      conversationId: "conv-legacy",
+      response: { text: "Legacy ok", truncated: false, omittedChars: 0 },
+      stderr: { text: "", truncated: false, omittedChars: 0 },
+      humanWaitMs: 0,
+      activeExecutionMs: 500,
+      agentQuestions: [],
+      failure: null,
+      summarization: null,
+    };
+
+    const legacyCommandDetail = {
+      stepType: "command",
+      maxRetries: 0,
+      attempts: [
+        {
+          attempt: 1,
+          maxAttempts: 1,
+          command: "bun test",
+          startedAt: "2026-05-01T12:00:05.000Z",
+          finishedAt: "2026-05-01T12:00:05.500Z",
+          durationMs: 500,
+          outcome: {
+            status: "succeeded",
+            exitCode: 0,
+            stdout: { text: "", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+          },
+          outcomeHandler: {
+            handlerAction: "prompt",
+            branch: "onFail",
+            model: "claude-sonnet",
+            permissions: "accept-edits",
+            promptSource: { source: "inline" },
+            slashCommands: [],
+            startedAt: "2026-05-01T12:00:05.500Z",
+            finishedAt: "2026-05-01T12:00:06.000Z",
+            durationMs: 500,
+            status: "succeeded",
+            includedPreamble: false,
+            conversationId: "conv-legacy-handler",
+            response: { text: "Fixed", truncated: false, omittedChars: 0 },
+            stderr: { text: "", truncated: false, omittedChars: 0 },
+            humanWaitMs: 0,
+            activeExecutionMs: 500,
+            agentQuestions: [],
+            failure: null,
+            nextAction: { action: "continue" },
+          },
+        },
+      ],
+      transition: { action: "continue", branch: "onFail" },
+    };
+
+    rawDb.run(
+      "UPDATE run_steps SET detail_json = ? WHERE run_id = ? AND sequence = 3",
+      [JSON.stringify(legacyPromptDetail), run.id]
+    );
+    rawDb.run(
+      "UPDATE run_steps SET detail_json = ? WHERE run_id = ? AND sequence = 4",
+      [JSON.stringify(legacyCommandDetail), run.id]
+    );
+
+    const userVersion = rawDb
+      .query<{ user_version: number }, []>("PRAGMA user_version")
+      .get();
+
+    rawDb.close();
+
+    expect(userVersion?.user_version).toBe(3);
+
+    const loaded = store.getRun(run.id);
+
+    expect(loaded?.steps).toMatchObject([
+      {
+        sequence: 1,
+        detail: {
+          stepType: "prompt",
+          slashCommands: ["/tdd", "/browser"],
+        },
+      },
+      {
+        sequence: 2,
+        detail: {
+          stepType: "command",
+          attempts: [
+            {
+              outcomeHandler: {
+                handlerAction: "prompt",
+                slashCommands: ["/browser"],
+              },
+            },
+          ],
+        },
+      },
+      {
+        sequence: 3,
+        detail: {
+          stepType: "prompt",
+          slashCommands: [],
+        },
+      },
+      {
+        sequence: 4,
+        detail: {
+          stepType: "command",
+          attempts: [
+            {
+              outcomeHandler: {
+                handlerAction: "prompt",
+                slashCommands: [],
+              },
+            },
+          ],
+        },
+      },
+    ]);
   });
 
   it("validates all 5 strict RunAgentQuestionRound variants, extended failure kinds, and removes dead ACP durationSeconds/numTurns while keeping them on summarization", async () => {
@@ -1178,6 +1417,7 @@ describe("createRunStore", () => {
         model: "claude-sonnet",
         permissions: "plan",
         promptSource: { source: "inline" },
+        slashCommands: [],
         includedPreamble: true,
         conversationId: "conv-1",
         response: null,
@@ -1199,6 +1439,7 @@ describe("createRunStore", () => {
         model: "claude-sonnet",
         permissions: "auto",
         promptSource: { source: "inline" },
+        slashCommands: [],
         startedAt: "2026-05-01T12:00:00.000Z",
         finishedAt: "2026-05-01T12:00:05.000Z",
         durationMs: 5000,
@@ -1233,6 +1474,7 @@ describe("createRunStore", () => {
           model: "claude-sonnet",
           permissions: "accept-edits",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-1",
           response: { text: "Done", truncated: false, omittedChars: 0 },
@@ -1285,6 +1527,7 @@ describe("createRunStore", () => {
         model: "claude-sonnet",
         permissions: "auto",
         promptSource: { source: "inline" },
+        slashCommands: [],
         startedAt: "2026-05-01T12:00:00.000Z",
         finishedAt: "2026-05-01T12:00:05.000Z",
         durationMs: 5000,
@@ -1308,6 +1551,7 @@ describe("createRunStore", () => {
         model: "claude-sonnet",
         permissions: "auto",
         promptSource: { source: "inline" },
+        slashCommands: [],
         startedAt: "2026-05-01T12:00:00.000Z",
         finishedAt: null,
         durationMs: null,
@@ -1335,6 +1579,7 @@ describe("createRunStore", () => {
           model: "claude-sonnet",
           permissions: "plan",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-1",
           response: null,
@@ -1470,6 +1715,7 @@ describe("createRunStore", () => {
             model: "claude-sonnet",
             permissions: "plan",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-modern",
             response: { text: "ok", truncated: false, omittedChars: 0 },

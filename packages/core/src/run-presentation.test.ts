@@ -303,6 +303,7 @@ describe("presentRunDetail", () => {
             model: "claude-sonnet-4",
             permissions: "plan",
             promptSource: { source: "file", path: "prompts/plan.md" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-1",
             response: captured("Detailed plan"),
@@ -337,6 +338,7 @@ describe("presentRunDetail", () => {
             model: "claude-sonnet-4",
             permissions: "accept-edits",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: false,
             conversationId: null,
             response: null,
@@ -362,6 +364,7 @@ describe("presentRunDetail", () => {
             model: "claude-sonnet-4",
             permissions: "plan",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: false,
             conversationId: "conv-3",
             response: captured("Verified"),
@@ -457,6 +460,7 @@ describe("presentRunDetail", () => {
             model: "gemini-3-pro",
             permissions: "plan",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-1",
             response: captured("Preserved main turn"),
@@ -662,6 +666,7 @@ describe("formatRunShowDocument", () => {
             model: "gemini-3-pro",
             permissions: "plan",
             promptSource: { source: "file", path: "prompts/plan.md" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-shared-1",
             response: captured("Main turn plan text", true, 120),
@@ -882,6 +887,7 @@ describe("formatRunShowDocument", () => {
             model: "claude-sonnet-4",
             permissions: "plan",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: null,
             response: null,
@@ -921,6 +927,7 @@ describe("formatRunShowDocument", () => {
             model: "claude-sonnet-4",
             permissions: "auto",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-2",
             response: captured("Main turn output"),
@@ -983,6 +990,7 @@ describe("formatRunShowDocument", () => {
                   model: "claude-sonnet-4",
                   permissions: "accept-edits",
                   promptSource: { source: "inline" },
+                  slashCommands: [],
                   includedPreamble: false,
                   conversationId: null,
                   status: "failed",
@@ -1059,6 +1067,7 @@ describe("formatRunShowDocument", () => {
             model: "claude-sonnet-4",
             permissions: "accept-edits",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-acp-1",
             response: captured("Implemented with JWT auth."),
@@ -1174,6 +1183,7 @@ describe("formatRunShowDocument", () => {
             model: "claude-sonnet-4",
             permissions: "plan",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-1",
             response: captured("Plan ready"),
@@ -1199,6 +1209,7 @@ describe("formatRunShowDocument", () => {
             model: "claude-sonnet-4",
             permissions: "accept-edits",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: false,
             conversationId: "conv-2",
             response: null,
@@ -1308,6 +1319,7 @@ describe("formatRunShowDocument", () => {
                   model: "claude-sonnet-4",
                   permissions: "accept-edits",
                   promptSource: { source: "inline" },
+                  slashCommands: [],
                   startedAt: "2026-12-23T10:15:05.000Z",
                   finishedAt: "2026-12-23T10:15:25.000Z",
                   durationMs: 20_000,
@@ -1359,5 +1371,151 @@ describe("formatRunShowDocument", () => {
     expect(doc).toContain("        Round 1 (declined, 12.0s wait):");
     expect(doc).toContain("          Q1 (single-select): Update snapshot?");
     expect(doc).toContain("            Answer: (skipped)");
+  });
+
+  test("renders Slash Commands metadata row on prompt Steps and prompt Outcome Handlers only when non-empty", () => {
+    const run: RunWithSteps = {
+      ...makeRunHeader({ durationMs: 35_000 }),
+      steps: [
+        {
+          sequence: 1,
+          stepName: "browser-verify",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:10.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "auto",
+            promptSource: { source: "file", path: "prompts/verify.md" },
+            slashCommands: ["/tdd", "/browser"],
+            includedPreamble: true,
+            conversationId: "conv-verify",
+            response: captured("Verified UI."),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+        {
+          sequence: 2,
+          stepName: "web-build",
+          stepType: "command",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:10.000Z",
+          finishedAt: "2026-12-23T10:15:25.000Z",
+          durationMs: 15_000,
+          detail: {
+            stepType: "command",
+            maxRetries: 0,
+            attempts: [
+              {
+                attempt: 1,
+                maxAttempts: 1,
+                command: "bun run build",
+                startedAt: "2026-12-23T10:15:10.000Z",
+                finishedAt: "2026-12-23T10:15:15.000Z",
+                durationMs: 5000,
+                outcome: {
+                  status: "succeeded",
+                  exitCode: 0,
+                  stdout: captured("built"),
+                  stderr: captured(""),
+                },
+                outcomeHandler: {
+                  handlerAction: "prompt",
+                  branch: "onSuccess",
+                  model: "gemini-2.5-pro",
+                  permissions: "auto",
+                  promptSource: { source: "inline" },
+                  slashCommands: ["/browser"],
+                  startedAt: "2026-12-23T10:15:15.000Z",
+                  finishedAt: "2026-12-23T10:15:25.000Z",
+                  durationMs: 10_000,
+                  status: "succeeded",
+                  includedPreamble: false,
+                  conversationId: "conv-handler",
+                  response: captured("Smoke checked."),
+                  stderr: null,
+                  humanWaitMs: 0,
+                  activeExecutionMs: 10_000,
+                  agentQuestions: [],
+                  failure: null,
+                  nextAction: { action: "continue" },
+                },
+              },
+            ],
+            transition: { action: "continue", branch: "onSuccess" },
+          },
+        },
+        {
+          sequence: 3,
+          stepName: "plain-step",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:25.000Z",
+          finishedAt: "2026-12-23T10:15:35.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            slashCommands: [],
+            includedPreamble: false,
+            conversationId: null,
+            response: captured("Done."),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+      ],
+    };
+
+    const presented = presentRunDetail(run);
+    const [step1, step2, step3] = presented.steps;
+
+    expect(step1?.detail.stepType).toBe("prompt");
+
+    if (step1?.detail.stepType === "prompt") {
+      expect(step1.detail.slashCommands).toEqual(["/tdd", "/browser"]);
+    }
+
+    expect(step2?.detail.stepType).toBe("command");
+
+    if (step2?.detail.stepType === "command") {
+      const handler = step2.detail.attempts[0]?.outcomeHandler;
+      expect(handler?.handlerAction).toBe("prompt");
+
+      if (handler?.handlerAction === "prompt") {
+        expect(handler.slashCommands).toEqual(["/browser"]);
+      }
+    }
+
+    expect(step3?.detail.stepType).toBe("prompt");
+
+    if (step3?.detail.stepType === "prompt") {
+      expect(step3.detail.slashCommands).toEqual([]);
+    }
+
+    const doc = formatRunShowDocument(run, { useColor: false });
+
+    expect(doc).toContain("  Slash Commands: /tdd, /browser");
+    expect(doc).toContain("      Slash Commands: /browser");
+
+    const plainSection = doc.slice(doc.indexOf("Step: plain-step"));
+    expect(plainSection).not.toContain("Slash Commands:");
   });
 });

@@ -87,6 +87,7 @@ describe("buildDefaultExpandedNodes", () => {
           model: "gemini-2.5-pro",
           permissions: "plan",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-1",
           response: makeText("Plan done"),
@@ -280,6 +281,7 @@ describe("buildDefaultExpandedNodes", () => {
           model: "gemini-2.5-pro",
           permissions: "accept-edits",
           promptSource: { source: "file", path: "prompts/implement.md" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-1",
           response: makeText("Implemented feature cleanly."),
@@ -342,6 +344,7 @@ describe("buildAccordionRows", () => {
           model: "gemini-2.5-pro",
           permissions: "plan",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: false,
           conversationId: "conv-2",
           response: makeText("Full response", true, 500),
@@ -408,6 +411,7 @@ describe("buildAccordionRows", () => {
             model: "gemini-2.5-pro",
             permissions: "accept-edits",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-1",
             response: makeText("Full response"),
@@ -723,6 +727,7 @@ describe("detail display lines and scroll-through navigation", () => {
           model: "claude-sonnet-4",
           permissions: "plan",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: null,
           response: null,
@@ -761,6 +766,7 @@ describe("detail display lines and scroll-through navigation", () => {
           model: "claude-sonnet-4",
           permissions: "auto",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-2",
           response: makeText("Main turn preserved"),
@@ -823,6 +829,7 @@ describe("detail display lines and scroll-through navigation", () => {
                 model: "claude-sonnet-4",
                 permissions: "accept-edits",
                 promptSource: { source: "inline" },
+                slashCommands: [],
                 includedPreamble: false,
                 conversationId: null,
                 status: "failed",
@@ -902,6 +909,7 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
           model: "claude-sonnet-4",
           permissions: "accept-edits",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-1",
           response: makeText("Done"),
@@ -968,6 +976,7 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
                 model: "claude-sonnet-4",
                 permissions: "accept-edits",
                 promptSource: { source: "inline" },
+                slashCommands: [],
                 includedPreamble: false,
                 conversationId: "conv-2",
                 status: "failed",
@@ -1084,6 +1093,7 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
           model: "claude-sonnet-4",
           permissions: "accept-edits",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: true,
           conversationId: "conv-1",
           response: null,
@@ -1136,6 +1146,7 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
           model: "claude-sonnet-4",
           permissions: "accept-edits",
           promptSource: { source: "inline" },
+          slashCommands: [],
           includedPreamble: false,
           conversationId: "conv-2",
           response: null,
@@ -1196,6 +1207,7 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
                 model: "claude-sonnet-4",
                 permissions: "accept-edits",
                 promptSource: { source: "inline" },
+                slashCommands: [],
                 includedPreamble: false,
                 conversationId: "conv-3",
                 status: "failed",
@@ -1314,6 +1326,7 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
                 model: "claude-sonnet-4",
                 permissions: "accept-edits",
                 promptSource: { source: "inline" },
+                slashCommands: [],
                 includedPreamble: false,
                 conversationId: "conv-on-success",
                 status: "failed",
@@ -1373,5 +1386,147 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
     expect(expanded.has("step:1:att:2:handler")).toBe(true);
     expect(expanded.has("step:1:att:2:handler:questions")).toBe(true);
     expect(expanded.has("step:1:att:2:handler:failure")).toBe(true);
+  });
+
+  test("renders Slash Commands metadata row on prompt Steps and prompt Outcome Handlers only when non-empty", () => {
+    const run = makeRun(
+      [
+        {
+          sequence: 1,
+          stepName: "browser-verify",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:10.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "auto",
+            promptSource: { source: "inline" },
+            slashCommands: ["/tdd", "/browser"],
+            includedPreamble: true,
+            conversationId: "conv-1",
+            response: makeText("Verified."),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+        {
+          sequence: 2,
+          stepName: "web-build",
+          stepType: "command",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:10.000Z",
+          finishedAt: "2026-12-23T10:15:20.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "command",
+            maxRetries: 0,
+            attempts: [
+              {
+                attempt: 1,
+                maxAttempts: 1,
+                command: "bun run build",
+                startedAt: "2026-12-23T10:15:10.000Z",
+                finishedAt: "2026-12-23T10:15:15.000Z",
+                durationMs: 5000,
+                outcome: {
+                  status: "succeeded",
+                  exitCode: 0,
+                  stdout: makeText("ok"),
+                  stderr: makeText(""),
+                },
+                outcomeHandler: {
+                  handlerAction: "prompt",
+                  branch: "onSuccess",
+                  model: "gemini-2.5-pro",
+                  permissions: "auto",
+                  promptSource: { source: "inline" },
+                  slashCommands: ["/browser"],
+                  startedAt: "2026-12-23T10:15:15.000Z",
+                  finishedAt: "2026-12-23T10:15:20.000Z",
+                  durationMs: 5000,
+                  status: "succeeded",
+                  includedPreamble: false,
+                  conversationId: "conv-2",
+                  response: makeText("Checked."),
+                  stderr: null,
+                  humanWaitMs: 0,
+                  activeExecutionMs: 5000,
+                  agentQuestions: [],
+                  failure: null,
+                  nextAction: { action: "continue" },
+                },
+              },
+            ],
+            transition: { action: "continue", branch: "onSuccess" },
+          },
+        },
+        {
+          sequence: 3,
+          stepName: "plain-step",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:20.000Z",
+          finishedAt: "2026-12-23T10:15:25.000Z",
+          durationMs: 5000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            slashCommands: [],
+            includedPreamble: false,
+            conversationId: null,
+            response: makeText("Done."),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 5000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+      ],
+      "succeeded"
+    );
+
+    const rows = buildAccordionRows(run, buildAllExpandedNodes(run));
+
+    const step1SlashRow = rows.find((r) => r.id === "step:1:slash-commands");
+    expect(step1SlashRow).toMatchObject({
+      parentId: "step:1",
+      depth: 1,
+      collapsible: false,
+      label: "Slash Commands: /tdd, /browser",
+      color: PALETTE.textMuted,
+    });
+
+    const handlerSlashRow = rows.find(
+      (r) => r.id === "step:2:att:1:handler:slash-commands"
+    );
+
+    expect(handlerSlashRow).toMatchObject({
+      parentId: "step:2:att:1:handler",
+      depth: 3,
+      collapsible: false,
+      label: "Slash Commands: /browser",
+      color: PALETTE.textMuted,
+    });
+
+    expect(rows.find((r) => r.id === "step:3:slash-commands")).toBeUndefined();
+    expect(
+      rows.filter(
+        (r) => r.parentId === "step:3" && r.label.includes("Slash Commands")
+      )
+    ).toHaveLength(0);
   });
 });

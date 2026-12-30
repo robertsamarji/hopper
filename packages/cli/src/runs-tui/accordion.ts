@@ -518,6 +518,27 @@ const pushCommandStreamRows = (
   }
 };
 
+const pushSlashCommandsRow = (
+  rows: AccordionRow[],
+  parentId: string,
+  depth: number,
+  slashCommands: readonly string[]
+): void => {
+  if (slashCommands.length === 0) {
+    return;
+  }
+
+  rows.push({
+    id: `${parentId}:slash-commands`,
+    parentId,
+    depth,
+    collapsible: false,
+    expanded: false,
+    label: `Slash Commands: ${slashCommands.join(", ")}`,
+    color: PALETTE.textMuted,
+  });
+};
+
 const pushOutcomeHandlerRows = (
   rows: AccordionRow[],
   expanded: ReadonlySet<string>,
@@ -598,6 +619,8 @@ const pushOutcomeHandlerRows = (
     color: PALETTE.textMuted,
   });
 
+  pushSlashCommandsRow(rows, handler.nodeId, 3, handler.slashCommands);
+
   pushAgentQuestionsRow(
     rows,
     expanded,
@@ -656,6 +679,8 @@ const pushPromptMetadataRow = (
     label: `meta: ${metaParts.join(" · ")}`,
     color: PALETTE.textMuted,
   });
+
+  pushSlashCommandsRow(rows, parentId, 1, detail.slashCommands);
 };
 
 const pushPromptSummarizationRows = (
