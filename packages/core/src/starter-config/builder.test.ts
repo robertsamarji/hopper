@@ -686,6 +686,36 @@ describe("buildStarterConfig", () => {
     }
   });
 
+  it("requires piping PR bodies via stdin (--body-file -) with a single-quoted heredoc in Starter Config and repository ship prompts", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "../../../..");
+
+    const starterShip = getStarterConfigPromptAssets().find(
+      (asset) => asset.relativePath === ".hopper/prompts/ship.md"
+    )?.content;
+
+    const repoShip = await readFile(
+      path.join(repoRoot, ".hopper/prompts/ship.md"),
+      "utf-8"
+    );
+
+    for (const content of [starterShip, repoShip]) {
+      expect(content).toBeDefined();
+      expect(content).toContain(
+        "gh pr create --base <base> --title ... --body-file -"
+      );
+      expect(content).toContain("gh pr edit --title ... --body-file -");
+      expect(content).toContain("<<'EOF'");
+      expect(content).toContain(
+        "Do not write a temporary file to the workspace for the PR body."
+      );
+      expect(content).toContain("Never pass `--attach`.");
+      expect(content).not.toContain(".pr-body.md");
+      expect(content).not.toContain("--body-file <path>");
+      expect(content).not.toContain("Write the PR body to a temporary file");
+      expect(content).not.toContain("write_file");
+    }
+  });
+
   it("validates the repository hopper.json in worktree mode with bun install --frozen-lockfile", async () => {
     const repoRoot = path.resolve(import.meta.dir, "../../../..");
     const loadResult = await loadHopperConfig({ cwd: repoRoot });
