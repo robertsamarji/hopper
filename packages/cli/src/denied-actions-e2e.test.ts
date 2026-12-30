@@ -58,6 +58,11 @@ const createReadyAgyReadiness = (): AgyReadiness =>
       models: [{ slug: "claude-sonnet-4", label: "Claude Sonnet 4" }],
       slugs: new Set(["claude-sonnet-4"]),
     },
+    discoverSlashCommands: {
+      ok: true,
+      commands: [{ name: "browser", description: "Browser tools" }],
+      names: new Set(["browser"]),
+    },
   }).readiness;
 
 const DEFAULT_FLOW_FILTER: HopperConfig["flow"] = {

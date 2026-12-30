@@ -4,9 +4,11 @@ import type {
   AgyCliStatus,
   AgyDetectCliOptions,
   AgyDiscoverModelsOptions,
+  AgyDiscoverSlashCommandsOptions,
   AgyFetchModelsOptions,
   AgyModelCatalogResult,
   AgyReadiness,
+  AgySlashCommandDiscoveryResult,
 } from "../agy-readiness.ts";
 
 export type FakeAgyReadinessStub<TOptions, TResult> =
@@ -24,13 +26,21 @@ export interface FakeAgyReadinessHandlers {
     AgyDiscoverModelsOptions,
     AgyModelCatalogResult
   >;
+  discoverSlashCommands?: FakeAgyReadinessStub<
+    AgyDiscoverSlashCommandsOptions,
+    AgySlashCommandDiscoveryResult
+  >;
 }
 
 export type FakeAgyReadinessCall =
   | { method: "detectCli"; options: AgyDetectCliOptions }
   | { method: "checkAuth"; options: AgyCheckAuthOptions }
   | { method: "fetchModels"; options: AgyFetchModelsOptions }
-  | { method: "discoverModels"; options: AgyDiscoverModelsOptions };
+  | { method: "discoverModels"; options: AgyDiscoverModelsOptions }
+  | {
+      method: "discoverSlashCommands";
+      options: AgyDiscoverSlashCommandsOptions;
+    };
 
 export interface FakeAgyReadiness {
   readiness: AgyReadiness;
@@ -39,6 +49,7 @@ export interface FakeAgyReadiness {
   checkAuthCalls: AgyCheckAuthOptions[];
   fetchModelsCalls: AgyFetchModelsOptions[];
   discoverModelsCalls: AgyDiscoverModelsOptions[];
+  discoverSlashCommandsCalls: AgyDiscoverSlashCommandsOptions[];
 }
 
 const resolveStatusStub = async <TOptions, TResult extends { status: string }>(
@@ -46,11 +57,10 @@ const resolveStatusStub = async <TOptions, TResult extends { status: string }>(
   options: TOptions
 ): Promise<TResult> => ("status" in stub ? stub : await stub(options));
 
-const resolveCatalogStub = async <TOptions>(
-  stub: FakeAgyReadinessStub<TOptions, AgyModelCatalogResult>,
+const resolveResultStub = async <TOptions, TResult extends { ok: boolean }>(
+  stub: FakeAgyReadinessStub<TOptions, TResult>,
   options: TOptions
-): Promise<AgyModelCatalogResult> =>
-  "ok" in stub ? stub : await stub(options);
+): Promise<TResult> => ("ok" in stub ? stub : await stub(options));
 
 export const createFakeAgyReadiness = (
   handlers: FakeAgyReadinessHandlers = {}
@@ -60,6 +70,7 @@ export const createFakeAgyReadiness = (
   const checkAuthCalls: AgyCheckAuthOptions[] = [];
   const fetchModelsCalls: AgyFetchModelsOptions[] = [];
   const discoverModelsCalls: AgyDiscoverModelsOptions[] = [];
+  const discoverSlashCommandsCalls: AgyDiscoverSlashCommandsOptions[] = [];
 
   const readiness: AgyReadiness = {
     detectCli: async (options = {}) => {
@@ -96,7 +107,7 @@ export const createFakeAgyReadiness = (
       calls.push({ method: "fetchModels", options });
       fetchModelsCalls.push(options);
 
-      return await resolveCatalogStub(handlers.fetchModels, options);
+      return await resolveResultStub(handlers.fetchModels, options);
     },
     discoverModels: async (options = {}) => {
       if (handlers.discoverModels === undefined) {
@@ -108,7 +119,19 @@ export const createFakeAgyReadiness = (
       calls.push({ method: "discoverModels", options });
       discoverModelsCalls.push(options);
 
-      return await resolveCatalogStub(handlers.discoverModels, options);
+      return await resolveResultStub(handlers.discoverModels, options);
+    },
+    discoverSlashCommands: async (options) => {
+      if (handlers.discoverSlashCommands === undefined) {
+        throw new Error(
+          "Fake AgyReadiness.discoverSlashCommands was called without a stub."
+        );
+      }
+
+      calls.push({ method: "discoverSlashCommands", options });
+      discoverSlashCommandsCalls.push(options);
+
+      return await resolveResultStub(handlers.discoverSlashCommands, options);
     },
   };
 
@@ -119,5 +142,6 @@ export const createFakeAgyReadiness = (
     checkAuthCalls,
     fetchModelsCalls,
     discoverModelsCalls,
+    discoverSlashCommandsCalls,
   };
 };

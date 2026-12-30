@@ -581,6 +581,10 @@ export const runAgyReadinessCheck = async (
     };
   }
 
+  for (const warning of agyResult.warnings ?? []) {
+    options.host.tty.stderr(warning);
+  }
+
   return { ok: true };
 };
 
