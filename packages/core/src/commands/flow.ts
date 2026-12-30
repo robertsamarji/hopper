@@ -39,6 +39,22 @@ export const createFlowCommand = (
           "Continue processing remaining issues after a non-systemic issue or Run failure",
         argumentKind: "flag",
       }),
+      resume: option(z.boolean().default(false), {
+        description:
+          "Resume an incomplete Flow from its unresolved failed or interrupted Runs",
+        argumentKind: "flag",
+      }),
+      flow: option(z.string().optional(), {
+        description: "Target a specific Flow ID to resume (requires --resume)",
+      }),
+      run: option(z.string().optional(), {
+        description:
+          "Target a specific Run ID within the resumed Flow (requires --resume)",
+      }),
+      "from-step": option(z.string().optional(), {
+        description:
+          "Replay the targeted resumed Run starting from a specific Step onward (requires --resume)",
+      }),
       ...workspaceCommandOptions,
     },
     handler: async ({ positional, flags, cwd, env, signal }) => {
@@ -58,6 +74,10 @@ export const createFlowCommand = (
           limit: flags.limit,
           yes: flags.yes,
           continueOnError: flags["continue-on-error"],
+          resume: flags.resume,
+          flow: flags.flow,
+          run: flags.run,
+          fromStep: flags["from-step"],
           inPlace: flags["in-place"],
           keepWorktree: flags["keep-worktree"],
         },

@@ -1793,6 +1793,203 @@ describe("createRunStore", () => {
 
     expect(store.getRunLineage("does-not-exist")).toEqual([]);
   });
+
+  it("lists Flow runs chronologically and finds the latest incomplete Flow for a repository", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    let seq = 0;
+
+    using store = createRunStore({
+      dbPath,
+      generateRunId: () => {
+        seq += 1;
+
+        return `run-${String(seq).padStart(2, "0")}`;
+      },
+    });
+
+    // Empty store returns null / [].
+    expect(store.findLatestIncompleteFlowId("acme/hopper")).toBeNull();
+    expect(store.listRunsForFlow("flow-missing")).toEqual([]);
+
+    // Flow 1: issue #1 succeeded, issue #2 failed (incomplete).
+    const f1r1 = store.createRun({
+      ...makeCreateRunInput({
+        startedAt: "2026-05-01T10:00:00.000Z",
+        issue: {
+          number: 1,
+          title: "Issue 1",
+          url: "https://github.com/acme/hopper/issues/1",
+          labels: ["ready"],
+          issueType: "Task",
+          parentNumber: null,
+        },
+      }),
+      trigger: "flow",
+      flowId: "flow-1",
+    });
+
+    store.completeRun(f1r1.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T10:01:00.000Z",
+      durationMs: 60_000,
+    });
+
+    const f1r2 = store.createRun({
+      ...makeCreateRunInput({
+        startedAt: "2026-05-01T10:02:00.000Z",
+        issue: {
+          number: 2,
+          title: "Issue 2",
+          url: "https://github.com/acme/hopper/issues/2",
+          labels: ["ready"],
+          issueType: "Task",
+          parentNumber: null,
+        },
+      }),
+      trigger: "flow",
+      flowId: "flow-1",
+    });
+
+    store.completeRun(f1r2.id, {
+      status: "failed",
+      finishedAt: "2026-05-01T10:03:00.000Z",
+      durationMs: 60_000,
+      failure: {
+        kind: "command-step-failed",
+        stepName: "check",
+        message: "boom",
+      },
+    });
+
+    // Flow 2 (newer): issue #3 failed, then later succeeded in the same Flow (complete).
+    const f2r1 = store.createRun({
+      ...makeCreateRunInput({
+        startedAt: "2026-05-01T11:00:00.000Z",
+        issue: {
+          number: 3,
+          title: "Issue 3",
+          url: "https://github.com/acme/hopper/issues/3",
+          labels: ["ready"],
+          issueType: "Task",
+          parentNumber: null,
+        },
+      }),
+      trigger: "flow",
+      flowId: "flow-2",
+    });
+
+    store.completeRun(f2r1.id, {
+      status: "failed",
+      finishedAt: "2026-05-01T11:01:00.000Z",
+      durationMs: 60_000,
+      failure: {
+        kind: "command-step-failed",
+        stepName: "check",
+        message: "transient",
+      },
+    });
+
+    const f2r2 = store.createRun({
+      ...makeCreateRunInput({
+        startedAt: "2026-05-01T11:05:00.000Z",
+        resumedFrom: { runId: f2r1.id, stepName: "check" },
+        issue: {
+          number: 3,
+          title: "Issue 3",
+          url: "https://github.com/acme/hopper/issues/3",
+          labels: ["ready"],
+          issueType: "Task",
+          parentNumber: null,
+        },
+      }),
+      trigger: "flow",
+      flowId: "flow-2",
+    });
+
+    store.completeRun(f2r2.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T11:06:00.000Z",
+      durationMs: 60_000,
+    });
+
+    // Flow 3 in a DIFFERENT repo (newest, failed) must not match acme/hopper.
+    const f3r1 = store.createRun({
+      ...makeCreateRunInput({
+        repo: "other/repo",
+        startedAt: "2026-05-01T12:00:00.000Z",
+      }),
+      trigger: "flow",
+      flowId: "flow-other-repo",
+    });
+
+    store.completeRun(f3r1.id, {
+      status: "interrupted",
+      finishedAt: "2026-05-01T12:01:00.000Z",
+      durationMs: 60_000,
+    });
+
+    // Standalone issue Run (no flowId) must be ignored.
+    const standalone = store.createRun(
+      makeCreateRunInput({
+        trigger: "issue",
+        startedAt: "2026-05-01T13:00:00.000Z",
+      })
+    );
+
+    store.completeRun(standalone.id, {
+      status: "failed",
+      finishedAt: "2026-05-01T13:01:00.000Z",
+      durationMs: 60_000,
+      failure: {
+        kind: "command-step-failed",
+        stepName: "check",
+        message: "boom",
+      },
+    });
+
+    // listRunsForFlow returns runs in chronological order (ASC).
+    expect(store.listRunsForFlow("flow-1").map((r) => r.id)).toEqual([
+      f1r1.id,
+      f1r2.id,
+    ]);
+    expect(store.listRunsForFlow("flow-2").map((r) => r.id)).toEqual([
+      f2r1.id,
+      f2r2.id,
+    ]);
+
+    // Flow 2 is resolved (succeeded), Flow 3 is another repo -> Flow 1 is latest incomplete.
+    expect(store.findLatestIncompleteFlowId("ACME/HOPPER")).toBe("flow-1");
+    expect(store.findLatestIncompleteFlowId("other/repo")).toBe(
+      "flow-other-repo"
+    );
+
+    // Once Flow 1's issue #2 succeeds, acme/hopper has no incomplete Flows left.
+    const f1r3 = store.createRun({
+      ...makeCreateRunInput({
+        startedAt: "2026-05-01T14:00:00.000Z",
+        resumedFrom: { runId: f1r2.id, stepName: "check" },
+        issue: {
+          number: 2,
+          title: "Issue 2",
+          url: "https://github.com/acme/hopper/issues/2",
+          labels: ["ready"],
+          issueType: "Task",
+          parentNumber: null,
+        },
+      }),
+      trigger: "flow",
+      flowId: "flow-1",
+    });
+
+    store.completeRun(f1r3.id, {
+      status: "succeeded",
+      finishedAt: "2026-05-01T14:01:00.000Z",
+      durationMs: 60_000,
+    });
+
+    expect(store.findLatestIncompleteFlowId("acme/hopper")).toBeNull();
+  });
 });
 
 describe("generateFlowId", () => {
