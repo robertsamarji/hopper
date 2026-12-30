@@ -61,6 +61,7 @@ const runStaticGhIssueProcess: GhGraphqlProcessRunner = async () =>
             issueType: null,
             subIssuesSummary: { total: 0 },
             issueDependenciesSummary: { blockedBy: 0 },
+            closedByPullRequestsReferences: { totalCount: 0 },
             labels: {
               nodes: [],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -112,6 +113,7 @@ const makeIssueDetails = (
   issueType: "Task",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
   labels: ["ready-for-agent", "core"],
   body: "Build prompt step execution.\n\n```ts\nconst x = 1;\n```",
   comments: [
@@ -237,6 +239,7 @@ describe("fetchGitHubIssueContext", () => {
                 issueType: { name: "Task" },
                 subIssuesSummary: { total: 2 },
                 issueDependenciesSummary: { blockedBy: 1 },
+                closedByPullRequestsReferences: { totalCount: 2 },
                 labels: {
                   nodes: [{ name: "ready-for-agent" }],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -270,8 +273,15 @@ describe("fetchGitHubIssueContext", () => {
     expect(result.ok).toBe(true);
     expect(GITHUB_ISSUE_CONTEXT_QUERY).toContain("issueDependenciesSummary");
     expect(GITHUB_ISSUE_CONTEXT_QUERY).toContain("blockedBy");
+    expect(GITHUB_ISSUE_CONTEXT_QUERY).toContain(
+      "closedByPullRequestsReferences(includeClosedPrs: false)"
+    );
+    expect(GITHUB_ISSUE_CONTEXT_QUERY).toContain("totalCount");
     expect(GITHUB_PARENT_ISSUE_QUERY).toContain("issueDependenciesSummary");
     expect(GITHUB_PARENT_ISSUE_QUERY).toContain("blockedBy");
+    expect(GITHUB_PARENT_ISSUE_QUERY).toContain(
+      "closedByPullRequestsReferences(includeClosedPrs: false)"
+    );
     expect(queries).toEqual([GITHUB_ISSUE_CONTEXT_QUERY]);
 
     if (result.ok) {
@@ -284,6 +294,7 @@ describe("fetchGitHubIssueContext", () => {
         issueType: "Task",
         subIssuesSummary: { total: 2 },
         issueDependenciesSummary: { blockedBy: 1 },
+        openPullRequestCount: 2,
         labels: ["ready-for-agent"],
         body: "Target body",
         comments: [
@@ -321,6 +332,7 @@ describe("fetchGitHubIssueContext", () => {
                   issueType: null,
                   subIssuesSummary: { total: 0 },
                   issueDependenciesSummary: { blockedBy: 2 },
+                  closedByPullRequestsReferences: { totalCount: 1 },
                   labels: {
                     nodes: [{ name: "ready-for-agent" }],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -379,6 +391,7 @@ describe("fetchGitHubIssueContext", () => {
                 issueType: { name: "Feature" },
                 subIssuesSummary: { total: 3 },
                 issueDependenciesSummary: { blockedBy: 0 },
+                closedByPullRequestsReferences: { totalCount: 0 },
                 labels: {
                   nodes: [{ name: "spec" }],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -454,6 +467,7 @@ describe("fetchGitHubIssueContext", () => {
                   issueType: null,
                   subIssuesSummary: { total: 0 },
                   issueDependenciesSummary: { blockedBy: 0 },
+                  closedByPullRequestsReferences: { totalCount: 0 },
                   labels: {
                     nodes: [],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -489,6 +503,7 @@ describe("fetchGitHubIssueContext", () => {
                 issueType: { name: "Epic" },
                 subIssuesSummary: { total: 1 },
                 issueDependenciesSummary: { blockedBy: 0 },
+                closedByPullRequestsReferences: { totalCount: 0 },
                 labels: {
                   nodes: [],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -575,10 +590,11 @@ describe("fetchGitHubIssueContext", () => {
     });
   });
 
-  it("populates subIssuesSummary and issueDependenciesSummary so context.issue satisfies FlowFilterIssueInput without changing XML preamble", () => {
+  it("populates subIssuesSummary, issueDependenciesSummary, and openPullRequestCount so context.issue satisfies FlowFilterIssueInput without changing XML preamble", () => {
     const issue = makeIssueDetails({
       subIssuesSummary: { total: 3 },
       issueDependenciesSummary: { blockedBy: 2 },
+      openPullRequestCount: 1,
       labels: ["ready-for-agent"],
       issueType: "Task",
     });
@@ -588,12 +604,16 @@ describe("fetchGitHubIssueContext", () => {
       excludeLabels: { mode: "none" },
       skipParentIssues: true,
       skipBlockedIssues: false,
+      skipIssuesWithOpenPr: true,
       excludeIssueTypes: { mode: "none" },
     });
 
     expect(evaluation).toEqual({
       eligible: false,
-      reasons: [{ kind: "parent-issue", subIssueCount: 3 }],
+      reasons: [
+        { kind: "parent-issue", subIssueCount: 3 },
+        { kind: "open-pull-request", openPullRequestCount: 1 },
+      ],
     });
 
     const xml = formatGitHubIssuePreamble({ issue, parent: null });
@@ -601,6 +621,52 @@ describe("fetchGitHubIssueContext", () => {
     expect(xml).not.toContain("sub-issues");
     expect(xml).not.toContain("issueDependenciesSummary");
     expect(xml).not.toContain("blockedBy");
+    expect(xml).not.toContain("closedByPullRequestsReferences");
+    expect(xml).not.toContain("openPullRequestCount");
+  });
+
+  it("returns invalid-response when closedByPullRequestsReferences is missing or malformed", async () => {
+    const result = await fetchGitHubIssueContext({
+      repo: TEST_REPO,
+      issueNumber: 44,
+      auth: TOKEN_AUTH,
+      fetch: async () =>
+        await Promise.resolve(
+          Response.json({
+            data: {
+              repository: {
+                issueOrPullRequest: {
+                  __typename: "Issue",
+                  number: 44,
+                  url: "https://github.com/robertsamarji/hopper/issues/44",
+                  title: "Malformed PR count",
+                  state: "OPEN",
+                  issueType: null,
+                  subIssuesSummary: { total: 0 },
+                  issueDependenciesSummary: { blockedBy: 0 },
+                  closedByPullRequestsReferences: { totalCount: -1 },
+                  labels: {
+                    nodes: [],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                  body: "",
+                  comments: {
+                    nodes: [],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                  parent: null,
+                },
+              },
+            },
+          })
+        ),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.reason).toBe("invalid-response");
+    }
   });
 
   it("returns interrupted when signal aborts before parent fetch or between comment pages", async () => {
@@ -650,6 +716,7 @@ describe("fetchGitHubIssueContext", () => {
                 issueType: null,
                 subIssuesSummary: { total: 0 },
                 issueDependenciesSummary: { blockedBy: 0 },
+                closedByPullRequestsReferences: { totalCount: 0 },
                 labels: {
                   nodes: [],
                   pageInfo: { hasNextPage: false, endCursor: null },
@@ -704,6 +771,7 @@ describe("fetchGitHubIssueContext", () => {
                       issueType: null,
                       subIssuesSummary: { total: 0 },
                       issueDependenciesSummary: { blockedBy: 0 },
+                      closedByPullRequestsReferences: { totalCount: 0 },
                       labels: {
                         nodes: [],
                         pageInfo: { hasNextPage: false, endCursor: null },

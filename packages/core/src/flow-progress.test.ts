@@ -24,6 +24,7 @@ const makeIssue = (number: number, title?: string): OpenRepositoryIssue => ({
   issueType: "Task",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
 });
 
 describe("formatFlowEmptyQueueMessage", () => {

@@ -153,6 +153,7 @@ const makeIssueContext = (
     issueType: "Task",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     body: `Body for issue #${number}.`,
     comments: [],
   },
@@ -167,6 +168,7 @@ const makeOpenIssue = (number: number): OpenRepositoryIssue => ({
   issueType: "Task",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
 });
 
 const writeHopperConfig = (
@@ -184,6 +186,7 @@ const writeHopperConfig = (
       excludeLabels: { mode: "none" },
       skipParentIssues: true,
       skipBlockedIssues: true,
+      skipIssuesWithOpenPr: true,
       excludeIssueTypes: { mode: "none" },
     },
     pipelines,

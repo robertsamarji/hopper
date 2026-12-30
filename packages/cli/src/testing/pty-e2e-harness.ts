@@ -18,6 +18,7 @@ export const DEFAULT_E2E_FLOW_FILTER: HopperConfig["flow"] = {
   excludeLabels: { mode: "any", labels: ["blocked"] },
   skipParentIssues: true,
   skipBlockedIssues: true,
+  skipIssuesWithOpenPr: true,
   excludeIssueTypes: { mode: "any", types: ["Epic"] },
 };
 
@@ -116,6 +117,7 @@ const makeIssueNode = (fixture) => ({
   issueType: fixture.issueType === null ? null : { name: fixture.issueType ?? "Task" },
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  closedByPullRequestsReferences: { totalCount: 0 },
   labels: {
     nodes: (fixture.labels ?? ["ready-for-agent"]).map((name) => ({ name })),
     pageInfo: { hasNextPage: false, endCursor: null },

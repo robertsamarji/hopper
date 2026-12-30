@@ -76,6 +76,7 @@ const makeValidConfig = (): HopperConfig => ({
     excludeLabels: { mode: "none" },
     skipParentIssues: false,
     skipBlockedIssues: false,
+    skipIssuesWithOpenPr: false,
     excludeIssueTypes: { mode: "none" },
   },
   pipelines: {
@@ -194,6 +195,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
         skipBlockedIssues: false,
+        skipIssuesWithOpenPr: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -319,6 +321,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
         skipBlockedIssues: false,
+        skipIssuesWithOpenPr: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -395,6 +398,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
         skipBlockedIssues: false,
+        skipIssuesWithOpenPr: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {
@@ -455,6 +459,7 @@ describe("Phase 4: Local Filesystem Preflight (Whole-File)", () => {
         excludeLabels: { mode: "none" },
         skipParentIssues: false,
         skipBlockedIssues: false,
+        skipIssuesWithOpenPr: false,
         excludeIssueTypes: { mode: "none" },
       },
       pipelines: {

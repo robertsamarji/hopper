@@ -64,6 +64,7 @@ const makeIssueContext = (issueNumber = 154): GitHubIssueContext => ({
     issueType: "Feature",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready-for-agent"],
     body: "Exercise Agent Questions end to end.",
     comments: [],
@@ -79,6 +80,7 @@ const makeOpenIssue = (issueNumber: number): OpenRepositoryIssue => ({
   issueType: "Feature",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
 });
 
 const createReadyAgyReadiness = (): AgyReadiness =>

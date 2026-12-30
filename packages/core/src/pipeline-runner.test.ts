@@ -40,6 +40,7 @@ const makeIssueContext = (withParent: boolean): GitHubIssueContext => ({
     issueType: "Task",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready-for-agent"],
     body: "Untrusted body mentioning {{issue.number}}.",
     comments: [
@@ -59,6 +60,7 @@ const makeIssueContext = (withParent: boolean): GitHubIssueContext => ({
         issueType: "Feature",
         subIssuesSummary: { total: 0 },
         issueDependenciesSummary: { blockedBy: 0 },
+        openPullRequestCount: 0,
         labels: ["spec"],
         body: "Parent spec requirements.",
         comments: [],
