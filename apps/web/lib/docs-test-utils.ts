@@ -14,6 +14,7 @@ import {
   OnFailPromptHandlerSchema,
   OnFailThenSchema,
   OnSuccessHandlerSchema,
+  PipelineSchema,
   PipelinesRecordSchema,
   PromptAddToContextSchema,
   PromptSourceSchema,
@@ -53,6 +54,13 @@ export const LEARN_LINK_PATTERN = /\]\(\/docs\/learn\/[a-z0-9/#-]+\)/u;
 const H2_PATTERN = /^## (?<title>.+)$/u;
 const H3_ANCHOR_PATTERN = /^### .+ \[#(?<anchor>[a-z0-9-]+)\]$/u;
 
+export const EXPECTED_ROOT_DOCS_PAGES = [
+  "quick-start",
+  "learn",
+  "guides",
+  "reference",
+] as const;
+
 const DOCS_SUB_SCHEMAS = {
   CommandAddToContextSchema,
   CommandStepSchema,
@@ -69,6 +77,7 @@ const DOCS_SUB_SCHEMAS = {
   OnFailPromptHandlerSchema,
   OnFailThenSchema,
   OnSuccessHandlerSchema,
+  PipelineSchema,
   PipelinesRecordSchema,
   PromptAddToContextSchema,
   PromptSourceSchema,

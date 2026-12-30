@@ -1,0 +1,106 @@
+---
+title: Steps and control flow
+description: Control what an agent may touch with Permission Modes, branch on shell command results with Outcome Handlers, and handle mid-turn Agent Questions safely.
+---
+
+A [Pipeline](/docs/learn/why-hopper#pipeline) of prompt and command [Steps](/docs/learn/why-hopper#step) needs three execution guardrails to run reliably without human babysitting: explicit per-turn permissions, deterministic branching when shell checks fail, and safe handling when an agent stops to ask a question.
+
+## Permission Mode [#permission-mode]
+
+Different prompt [Steps](/docs/learn/why-hopper#step) carry different risk. A read-only review turn should not push commits. An implementation turn should stay inside an OS sandbox. A shipping turn needs network access to push a branch and open a pull request. A single global trust setting forces you to either over-privilege every turn or block legitimate shipping commands.
+
+A **Permission Mode** is the per-turn execution policy declared on [`permissions`](/docs/reference/config/pipelines-and-steps#permissions) for a prompt **Step** or a prompt **Outcome Handler**. Hopper requires one of four explicit values:
+
+| Mode | Behavior | Typical use |
+| --- | --- | --- |
+| [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan) | Read-only analysis and planning; shell commands are denied. | Pure file inspection or planning turns. |
+| [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits) | Auto-accepts workspace file edits without auto-approving shell commands. | Focused edits that need no shell tools. |
+| [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) | Permits file edits and shell commands inside `agy`'s OS sandbox. | Default for implementation, review, verification, and fix turns. |
+| [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip) | Bypasses `agy`'s OS sandbox for commands needing outbound network access. | Isolated shipping turns that run `git push` or `gh pr create`. |
+
+<Accordions>
+  <Accordion title="How agy enforces each Permission Mode and permission-denied failures">
+    For [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), and [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto), Hopper applies the mode through ACP `session/set_mode`. On stock `agy` settings, [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan) denies shell tools including `git` and `gh`, so reserve [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan) for read-only analysis and use [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) whenever a turn inspects `git diff` or runs local tools. For [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip), Hopper spawns `agy acp --dangerously-skip-permissions`. If `agy` requests a tool permission outside the configured **Permission Mode**, Hopper rejects the request automatically and fails the turn with [`permission-denied`](/docs/reference/cli/overview#failure-kinds).
+  </Accordion>
+</Accordions>
+
+## Outcome Handler [#outcome-handler]
+
+A naive shell script aborts on the first failing lint or test command. That forces a developer to read the output, paste it into an agent, apply the fix, and re-run the suite by hand.
+
+An **Outcome Handler** is a configured control-flow response on a command [Step](/docs/learn/why-hopper#step). Every command **Step** declares both [`onSuccess`](/docs/reference/config/pipelines-and-steps#onsuccess) (when the command exits `0`) and [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) (when the command exits non-zero or times out):
+
+```mermaid
+flowchart TD
+  cmd["Command Step: test"] --> exit{"Exit status"}
+  exit -->|"Exit 0 (onSuccess)"| succ["continue / stop / jump / prompt / command"]
+  exit -->|"Non-zero or timeout (onFail)"| fail["retry / stop / jump / prompt / command"]
+  fail -->|"prompt or command"| fix["Fix turn with <hopper-trigger-command>"]
+  fix -->|"then"| next["continue / stop / jump / retry"]
+  next -->|"retry (within maxRetries)"| cmd
+```
+
+A self-healing test **Step** pairs [`onSuccess`](/docs/reference/config/pipelines-and-steps#onsuccess) with a [`continue`](/docs/reference/config/outcome-handlers#handler-continue) action and [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) with a [`prompt`](/docs/reference/config/outcome-handlers#handler-prompt) handler that receives the failing command output and [`then`](/docs/reference/config/outcome-handlers#handler-then) triggers [`retry`](/docs/reference/config/outcome-handlers#handler-retry):
+
+```json schema="CommandStepSchema"
+{
+  "name": "test",
+  "type": "command",
+  "command": "bun test",
+  "timeoutSeconds": 300,
+  "addToContext": {
+    "mode": "basic"
+  },
+  "onSuccess": {
+    "action": "continue"
+  },
+  "onFail": {
+    "action": "prompt",
+    "model": "<primary-model-slug>",
+    "permissions": "auto",
+    "timeoutSeconds": 300,
+    "prompt": {
+      "source": "inline",
+      "text": "Fix the failing tests for issue #{{issue.number}}."
+    },
+    "maxOutputChars": 12000,
+    "then": {
+      "action": "retry",
+      "maxRetries": 2
+    }
+  }
+}
+```
+
+When a command failure needs no AI intervention—for example, re-running a flaky integration check or escalating straight to another **Step**—[`onFail`](/docs/reference/config/pipelines-and-steps#onfail) can also use a direct [`retry`](/docs/reference/config/outcome-handlers#handler-retry), [`jump`](/docs/reference/config/outcome-handlers#handler-jump), [`command`](/docs/reference/config/outcome-handlers#handler-command), or [`stop`](/docs/reference/config/outcome-handlers#handler-stop) action:
+
+```json schema="OnFailHandlerSchema"
+{
+  "action": "jump",
+  "target": "implement",
+  "maxJumps": 1
+}
+```
+
+<Accordions>
+  <Accordion title="Allowed actions, retry bounds, and jump limits">
+    Hopper enforces strict control-flow bounds so **Pipelines** cannot ignore failures silently or loop forever. Direct [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) disallows [`continue`](/docs/reference/config/outcome-handlers#handler-continue), forcing failures to either stop, retry, jump, or run a follow-up [`prompt`](/docs/reference/config/outcome-handlers#handler-prompt) or [`command`](/docs/reference/config/outcome-handlers#handler-command) handler first. Handlers inside [`then`](/docs/reference/config/outcome-handlers#handler-then) cannot nest another [`prompt`](/docs/reference/config/outcome-handlers#handler-prompt) or [`command`](/docs/reference/config/outcome-handlers#handler-command) action. Exhausting [`retry`](/docs/reference/config/outcome-handlers#handler-retry) retries fails the [Run](/docs/learn/why-hopper#run) with [`retry-exhausted`](/docs/reference/cli/overview#failure-kinds); exceeding [`jump`](/docs/reference/config/outcome-handlers#handler-jump) limits on any `(sourceStep, branch, target)` edge fails the **Run** with [`jump-limit-exceeded`](/docs/reference/cli/overview#failure-kinds). See the [Outcome Handlers reference](/docs/reference/config/outcome-handlers) for the complete allowed-actions matrix.
+  </Accordion>
+</Accordions>
+
+## Agent Question [#agent-question]
+
+Sometimes an agent encounters a genuine ambiguity mid-turn—such as two valid API designs not resolved by the issue description. Silently guessing risks shipping the wrong behavior. Hanging indefinitely stalls an unattended [Run](/docs/learn/why-hopper#run).
+
+An **Agent Question** is a structured interactive question raised mid-turn by an agent during a prompt [Step](/docs/learn/why-hopper#step) or prompt **Outcome Handler**, pausing the turn until it is answered, skipped, or cancelled.
+
+- **Interactive terminal**: Hopper pauses the turn, renders the question options inline, and forwards your answer (or skip) back to the agent so the turn resumes seamlessly.
+- **Unattended or non-interactive execution**: Hopper never fabricates an answer. It fails the [Run](/docs/learn/why-hopper#run) cleanly with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds) and records the exact question so you can inspect it and re-run interactively.
+
+<Accordions>
+  <Accordion title="Active prompt timeouts while answering Agent Questions">
+    On prompt [Steps](/docs/learn/why-hopper#step) and prompt **Outcome Handlers**, [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) measures active agent execution time rather than wall-clock time. While Hopper waits for you to answer an attended **Agent Question** in an interactive terminal, the timer pauses and resumes only after you submit or skip your response. Command **Steps** and command **Outcome Handlers** always use strict wall-clock timeouts.
+  </Accordion>
+</Accordions>
+
+With **Permission Modes**, **Outcome Handlers**, and **Agent Questions** governing how each **Step** executes, the next question is how information flows from the GitHub issue and earlier **Steps** into every prompt turn.

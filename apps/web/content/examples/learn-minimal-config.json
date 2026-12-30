@@ -1,0 +1,84 @@
+{
+  "$schema": "https://raw.githubusercontent.com/robertsamarji/hopper/main/schemas/hopper.v1.schema.json",
+  "version": 1,
+  "defaultPipeline": "implement-and-test",
+  "workspace": {
+    "mode": "worktree",
+    "baseBranch": {
+      "mode": "auto"
+    },
+    "copyFiles": [],
+    "setup": {
+      "mode": "command",
+      "command": "bun install --frozen-lockfile",
+      "timeoutSeconds": 300
+    },
+    "cleanup": "on-success",
+    "requireCleanExit": true
+  },
+  "flow": {
+    "includeLabels": {
+      "mode": "match-any",
+      "labels": ["ready-for-agent"]
+    },
+    "excludeLabels": {
+      "mode": "any",
+      "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+    },
+    "skipParentIssues": true,
+    "skipBlockedIssues": true,
+    "excludeIssueTypes": {
+      "mode": "none"
+    }
+  },
+  "pipelines": {
+    "implement-and-test": {
+      "conversation": "isolated",
+      "steps": [
+        {
+          "name": "implement",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 1200,
+          "prompt": {
+            "source": "inline",
+            "text": "Implement issue #{{issue.number}}."
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        },
+        {
+          "name": "test",
+          "type": "command",
+          "command": "bun test",
+          "timeoutSeconds": 300,
+          "addToContext": {
+            "mode": "basic"
+          },
+          "onSuccess": {
+            "action": "continue"
+          },
+          "onFail": {
+            "action": "prompt",
+            "model": "<primary-model-slug>",
+            "permissions": "auto",
+            "timeoutSeconds": 300,
+            "prompt": {
+              "source": "inline",
+              "text": "Fix the failing tests for issue #{{issue.number}}."
+            },
+            "maxOutputChars": 12000,
+            "then": {
+              "action": "retry",
+              "maxRetries": 2
+            }
+          }
+        }
+      ]
+    }
+  }
+}

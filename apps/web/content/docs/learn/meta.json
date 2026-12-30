@@ -1,0 +1,9 @@
+{
+  "title": "Learn",
+  "pages": [
+    "why-hopper",
+    "steps-and-control-flow",
+    "context-and-conversations",
+    "hopper-config-and-preflight"
+  ]
+}

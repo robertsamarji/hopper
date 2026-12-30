@@ -1,0 +1,68 @@
+---
+title: Hopper Config and Preflight
+description: Declare explicit project Pipelines in Hopper Config and catch broken schemas, prompt paths, or model slugs during Preflight before any Step executes.
+---
+
+Hidden global defaults and implicit conventions cause automation to behave differently across machines. Failing halfway through a long [Run](/docs/learn/why-hopper#run) because of a typo in a model name or a missing prompt file wastes time and leaves half-finished edits behind. Hopper solves both problems with a single explicit project config file and strict startup validation.
+
+## Hopper Config [#hopper-config]
+
+**Hopper Config** is a project's `hopper.json` file declaring its [`version`](/docs/reference/config/hopper-json#version), [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline), [`workspace`](/docs/reference/config/hopper-json#workspace), [`flow`](/docs/reference/config/hopper-json#flow), and [`pipelines`](/docs/reference/config/hopper-json#pipelines). Hopper applies no global config merges and rejects unknown keys (`additionalProperties: false`) on every object.
+
+The top-level fields map directly to the concepts you have met so far:
+
+- [`version`](/docs/reference/config/hopper-json#version): schema version literal (`1`).
+- [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline): exact name of the [Pipeline](/docs/learn/why-hopper#pipeline) run when [`--pipeline`](/docs/reference/cli/issue#--pipeline) is omitted.
+- [`workspace`](/docs/reference/config/workspace): execution directory mode ([`"worktree"`](/docs/reference/config/workspace#mode-worktree) to isolate each **Run** in an ephemeral `git worktree`, or [`"in-place"`](/docs/reference/config/workspace#mode-in-place) for the main checkout).
+- [`flow`](/docs/reference/config/hopper-json#flow): project-wide issue selection rules.
+- [`pipelines`](/docs/reference/config/hopper-json#pipelines): map of named **Pipelines**, each declaring a [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) and ordered [Steps](/docs/learn/why-hopper#step).
+
+Expand the fold below to inspect a complete, validated minimal `hopper.json`. Replace `<primary-model-slug>` and `<summarizer-model-slug>` with exact case-sensitive slugs from `agy models`.
+
+<Accordions>
+  <Accordion title="Full hopper.json">
+    <include lang="json" meta='hopper-config title="hopper.json"'>../../examples/learn-minimal-config.json</include>
+  </Accordion>
+</Accordions>
+
+<Accordions>
+  <Accordion title="Config discovery, strict JSON, and editor autocomplete">
+    Hopper resolves `hopper.json` at `<git-root>/hopper.json` (falling back to `<cwd>/hopper.json` outside a Git repository). The file must be strict JSON with no comments or trailing commas. Adding the optional [`$schema`](/docs/reference/config/hopper-json#schema) field pointing to `schemas/hopper.v1.schema.json` enables Draft 2020-12 editor autocomplete and inline validation without affecting runtime behavior (Hopper never fetches the `$schema` URL at runtime).
+  </Accordion>
+</Accordions>
+
+## Preflight [#preflight]
+
+Waiting ten minutes into an implementation [Step](/docs/learn/why-hopper#step) only to discover a broken [`jump`](/docs/reference/config/outcome-handlers#handler-jump) target, a missing prompt file, or an invalid `agy` model slug makes unattended runs fragile.
+
+**Preflight** is Hopper's ordered startup validation—five phases plus a **Pipeline** selection gate—that must pass completely before a [Run](/docs/learn/why-hopper#run) executes any **Step**:
+
+```mermaid
+flowchart TD
+  p1["Phase 1: Discovery and Read"] --> p2["Phase 2: JSON Parse and Version Gate"]
+  p2 --> p3["Phase 3: Static Schema and Referential Integrity"]
+  p3 --> gate["Pipeline Selection Gate"]
+  gate --> p4["Phase 4: Local Filesystem Preflight"]
+  p4 --> p5["Phase 5: Live agy Preflight"]
+  p5 --> exec["Execute Step 1"]
+```
+
+Each phase fails fast with an actionable error before the next phase runs:
+
+1. **Phase 1 — Discovery & Read**: locates `hopper.json` and verifies it is readable valid UTF-8.
+2. **Phase 2 — JSON Parse & Version Gate**: parses strict JSON and requires [`version`](/docs/reference/config/hopper-json#version) `1`.
+3. **Phase 3 — Static Schema & Referential Integrity**: validates every field against the strict schema and checks cross-field [Referential rules](/docs/reference/config/hopper-json#referential-rules) (such as [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline) existing in [`pipelines`](/docs/reference/config/hopper-json#pipelines), unique **Step** names, valid non-self [`jump`](/docs/reference/config/outcome-handlers#handler-jump) targets, and project-relative path containment).
+4. **Pipeline Selection Gate**: confirms the default or [`--pipeline`](/docs/reference/cli/issue#--pipeline) name matches a declared key in [`pipelines`](/docs/reference/config/hopper-json#pipelines).
+5. **Phase 4 — Local Filesystem Preflight**: verifies every [`prompt` (`source: "file"`)](/docs/reference/config/pipelines-and-steps#prompt-file) path across all **Pipelines** exists inside the project root and is non-empty valid UTF-8.
+6. **Phase 5 — Live `agy` Preflight**: verifies `agy >= 1.6.4`, active `agy login`, and exact case-sensitive `agy models` slug matches for the selected **Pipeline**.
+
+<Accordions>
+  <Accordion title="Prompt file containment and Preflight snapshotting">
+    During Phase 3, Hopper enforces lexical containment on every [`prompt` (`source: "file"`)](/docs/reference/config/pipelines-and-steps#prompt-file) path (rejecting leading `/`, trailing `/`, NUL bytes, and `..` escapes). During Phase 4, Hopper resolves symlinks to guarantee the real target stays strictly inside the project root and snapshots every prompt file into memory. Because prompt files are snapshotted during **Preflight**, mid-[Run](/docs/learn/why-hopper#run) edits in the workspace cannot alter the instructions of later **Steps**.
+  </Accordion>
+  <Accordion title="When Phase 5 live agy Preflight runs or is skipped">
+    Phase 5 runs only for the selected [Pipeline](/docs/learn/why-hopper#pipeline), checking every [`model`](/docs/reference/config/pipelines-and-steps#model) referenced by its prompt **Steps**, [`"summarize"`](/docs/reference/config/pipelines-and-steps#addtocontext-summarize) [Run Context](/docs/learn/context-and-conversations#run-context) blocks, and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler). If the selected **Pipeline** contains only command **Steps**, Hopper skips Phase 5 so command-only **Pipelines** run without requiring `agy`.
+  </Accordion>
+</Accordions>
+
+With **Hopper Config** and **Preflight** guaranteeing that every **Run** starts from a validated configuration, you have the complete single-issue execution model.
