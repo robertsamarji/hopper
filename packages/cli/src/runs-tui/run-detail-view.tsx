@@ -4,6 +4,7 @@ import type { ReactNode, RefObject } from "react";
 
 import type { DetailDisplayLine } from "./accordion.ts";
 import {
+  formatDetailHeaderContextLines,
   formatDetailHeaderMetaLine,
   PALETTE,
   statusColor,
@@ -29,6 +30,7 @@ export const RunDetailView = ({
   scrollRef,
 }: RunDetailViewProps): ReactNode => {
   const headerWidth = Math.max(24, width - 4);
+  const headerContextLines = formatDetailHeaderContextLines(run);
 
   const stepFailureLabel =
     run.failure !== null && run.failure.stepName !== null
@@ -65,6 +67,13 @@ export const RunDetailView = ({
           content={truncateLine(formatDetailHeaderMetaLine(run), headerWidth)}
           fg={PALETTE.textMuted}
         />
+        {headerContextLines.map((line): ReactNode => (
+          <text
+            key={line}
+            content={truncateLine(line, headerWidth)}
+            fg={PALETTE.textMuted}
+          />
+        ))}
         {run.failure === null ? null : (
           <text
             content={truncateLine(

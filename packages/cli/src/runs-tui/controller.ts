@@ -25,13 +25,13 @@ import {
   moveDetailLineCursor,
 } from "./accordion.ts";
 import type { AccordionRow, DetailDisplayLine } from "./accordion.ts";
+import { formatDetailHeaderContextLines } from "./layout.ts";
 
 const LIST_PAGE_STEP = 8;
 const PREVIEW_CACHE_CAPACITY = 64;
 const MIN_DETAIL_CONTENT_WIDTH = 24;
 const DETAIL_HORIZONTAL_PADDING = 4;
 const DETAIL_HEADER_HEIGHT = 4;
-const DETAIL_HEADER_WITH_FAILURE_HEIGHT = 5;
 const DETAIL_DELETE_BANNER_HEIGHT = 3;
 const DETAIL_RUNNING_DELETE_BANNER_HEIGHT = 4;
 const DETAIL_FOOTER_HEIGHT = 1;
@@ -211,10 +211,11 @@ const computeDetailViewportHeight = (
   confirmDeleteId: string | null,
   viewportHeight: number
 ): number => {
+  const contextLineCount = formatDetailHeaderContextLines(run).length;
+  const failureLineCount = run.failure === null ? 0 : 1;
+
   const headerHeight =
-    run.failure === null
-      ? DETAIL_HEADER_HEIGHT
-      : DETAIL_HEADER_WITH_FAILURE_HEIGHT;
+    DETAIL_HEADER_HEIGHT + contextLineCount + failureLineCount;
 
   const deleteBannerHeight = computeDetailDeleteBannerHeight(
     run,

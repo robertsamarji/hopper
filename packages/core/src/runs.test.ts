@@ -762,6 +762,176 @@ describe("executeRunsShow", () => {
       expect(jsonPayload.steps).toEqual([]);
     }
   });
+
+  test("displays resume lineage and worktree path in plain-text output and exposes lineage/workspace fields in structured --format output", async () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "runs.db");
+    const store = createRunStore({ dbPath });
+
+    let originalRunId: string;
+    let resumedRunId: string;
+
+    try {
+      const original = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "shared",
+        trigger: "issue",
+        startedAt: "2026-12-23T10:00:00.000Z",
+        workspace: {
+          mode: "worktree",
+          attached: {
+            worktreePath: "/state/hopper/worktrees/acme-hopper/issue-42-orig",
+            baseBranch: "main",
+          },
+        },
+        issue: {
+          number: 42,
+          title: "Resume lineage visibility",
+          url: "https://github.com/Acme/Hopper/issues/42",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      originalRunId = original.id;
+
+      const resumed = store.createRun({
+        repo: "Acme/Hopper",
+        projectRoot: "/workspace/hopper",
+        pipelineName: "implement",
+        conversation: "shared",
+        trigger: "issue",
+        startedAt: "2026-12-23T10:15:00.000Z",
+        resumedFrom: {
+          runId: original.id,
+          stepName: "ship",
+        },
+        workspace: {
+          mode: "worktree",
+          attached: {
+            worktreePath: "/state/hopper/worktrees/acme-hopper/issue-42-orig",
+            baseBranch: "main",
+          },
+        },
+        issue: {
+          number: 42,
+          title: "Resume lineage visibility",
+          url: "https://github.com/Acme/Hopper/issues/42",
+          labels: [],
+          issueType: null,
+          parentNumber: null,
+        },
+      });
+
+      resumedRunId = resumed.id;
+    } finally {
+      store.close();
+    }
+
+    const plainOut: string[] = [];
+
+    const plainRes = executeRunsShow([resumedRunId], {
+      dbPath,
+      stdoutIsTTY: false,
+      env: {},
+      stdout: (line) => {
+        plainOut.push(line);
+      },
+      stderr: noop,
+    });
+
+    expect(plainRes.exitCode).toBe(0);
+    const doc = plainOut.join("\n");
+    expect(doc).toContain(`Resumed from: ${originalRunId} (step: ship)`);
+    expect(doc).toContain(
+      "Worktree: /state/hopper/worktrees/acme-hopper/issue-42-orig"
+    );
+
+    const origOut: string[] = [];
+
+    const origRes = executeRunsShow([originalRunId], {
+      dbPath,
+      stdoutIsTTY: false,
+      env: {},
+      stdout: (line) => {
+        origOut.push(line);
+      },
+      stderr: noop,
+    });
+
+    expect(origRes.exitCode).toBe(0);
+    expect(origOut.join("\n")).not.toContain("Resumed from:");
+    expect(origOut.join("\n")).toContain(
+      "Worktree: /state/hopper/worktrees/acme-hopper/issue-42-orig"
+    );
+
+    const showPayloads: RunsStructuredOutput[] = [];
+
+    const showJsonRes = executeRunsShow([resumedRunId], {
+      dbPath,
+      formatExplicit: true,
+      output: (data) => {
+        showPayloads.push(data);
+      },
+      stdout: noop,
+      stderr: noop,
+    });
+
+    expect(showJsonRes.exitCode).toBe(0);
+    const [showPayload] = showPayloads;
+    expect(
+      showPayload !== undefined &&
+        !Array.isArray(showPayload) &&
+        "steps" in showPayload
+    ).toBe(true);
+
+    if (
+      showPayload !== undefined &&
+      !Array.isArray(showPayload) &&
+      "steps" in showPayload
+    ) {
+      expect(showPayload.resumedFromRunId).toBe(originalRunId);
+      expect(showPayload.resumedFromStep).toBe("ship");
+      expect(showPayload.workspaceMode).toBe("worktree");
+      expect(showPayload.worktreePath).toBe(
+        "/state/hopper/worktrees/acme-hopper/issue-42-orig"
+      );
+      expect(showPayload.baseBranch).toBe("main");
+    }
+
+    const listPayloads: RunsStructuredOutput[] = [];
+
+    const listJsonRes = await executeRunsList(
+      { all: true },
+      {
+        dbPath,
+        formatExplicit: true,
+        output: (data) => {
+          listPayloads.push(data);
+        },
+        stdout: noop,
+        stderr: noop,
+      }
+    );
+
+    expect(listJsonRes.exitCode).toBe(0);
+    const [listPayload] = listPayloads;
+    expect(Array.isArray(listPayload)).toBe(true);
+
+    if (Array.isArray(listPayload)) {
+      const resumedItem = listPayload.find((item) => item.id === resumedRunId);
+      expect(resumedItem?.resumedFromRunId).toBe(originalRunId);
+      expect(resumedItem?.resumedFromStep).toBe("ship");
+      expect(resumedItem?.workspaceMode).toBe("worktree");
+      expect(resumedItem?.worktreePath).toBe(
+        "/state/hopper/worktrees/acme-hopper/issue-42-orig"
+      );
+      expect(resumedItem?.baseBranch).toBe("main");
+    }
+  });
 });
 
 describe("executeRunsDelete", () => {

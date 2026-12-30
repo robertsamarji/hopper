@@ -388,6 +388,27 @@ const extractFailureExcerptSource = (failure: RunPipelineFailure): string => {
   }
 };
 
+const formatRecoveryHint = (
+  result: RunPipelineResult,
+  runId: string | null
+): string | null => {
+  if (result.ok || runId === null || !("issueContext" in result)) {
+    return null;
+  }
+
+  const issueNumber = result.issueContext.issue.number;
+
+  if (result.kind === "workspace-failed") {
+    const lastCompletedStep = result.completedSteps.at(-1);
+
+    if (lastCompletedStep !== undefined) {
+      return `Replay final step with: hopper issue ${issueNumber} --resume --from-step ${lastCompletedStep.stepName}`;
+    }
+  }
+
+  return `Resume with: hopper issue ${issueNumber} --resume`;
+};
+
 export const createRunProgressView = (
   options: CreateRunProgressViewOptions
 ): RunProgressView => {
@@ -633,6 +654,8 @@ export const createRunProgressView = (
       }
     }
 
+    const recoveryHint = formatRecoveryHint(result, meta.runId);
+
     if (mode.kind === "flow") {
       const duration = formatDurationMs(meta.totalDurationMs);
       const runIdSuffix = meta.runId === null ? "" : ` [${meta.runId}]`;
@@ -648,6 +671,10 @@ export const createRunProgressView = (
       if (result.kind === "interrupted") {
         stdout(`⊘ Run interrupted (${duration})${runIdSuffix}`);
 
+        if (recoveryHint !== null) {
+          stdout(recoveryHint);
+        }
+
         return;
       }
 
@@ -657,6 +684,10 @@ export const createRunProgressView = (
           : "";
 
       stdout(`✗ Run failed${stepLocation} (${duration})${runIdSuffix}`);
+
+      if (recoveryHint !== null) {
+        stdout(recoveryHint);
+      }
 
       return;
     }
@@ -679,6 +710,10 @@ export const createRunProgressView = (
     if (meta.runId !== null) {
       stdout(`Run ID: ${meta.runId}`);
       stdout(`Inspect with: hopper runs show ${meta.runId}`);
+    }
+
+    if (recoveryHint !== null) {
+      stdout(recoveryHint);
     }
 
     if (meta.isDegraded) {
