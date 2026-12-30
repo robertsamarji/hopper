@@ -87,7 +87,7 @@ Required trimmed non-empty string specifying the exact case-sensitive `agy` mode
 
 ### `permissions` [#permissions]
 
-Required [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) enum controlling which workspace edits and shell tools `agy acp` may run during a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Supported values: [`"plan"`](#permissions-plan), [`"accept-edits"`](#permissions-accept-edits), [`"auto"`](#permissions-auto), and [`"dangerously-skip"`](#permissions-dangerously-skip). If `agy` requests a tool permission outside the configured mode, Hopper rejects the request and fails the turn with `permission-denied`.
+Required [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) enum controlling which workspace edits and shell tools `agy acp` may run during a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Supported values are [`"plan"`](#permissions-plan), [`"accept-edits"`](#permissions-accept-edits), [`"auto"`](#permissions-auto), and [`"dangerously-skip"`](#permissions-dangerously-skip). Under `"plan"`, `"accept-edits"`, and `"auto"`, Hopper auto-rejects every interactive `session/request_permission` prompt and fails the turn with `permission-denied`. Under [`"dangerously-skip"`](#permissions-dangerously-skip), Hopper silently auto-approves interactive permission prompts when an allow option is offered.
 
 | Rule | Value |
 | --- | --- |
@@ -227,6 +227,7 @@ Applies ACP `plan` mode via `session/set_mode`. Read-only analysis and planning 
 | Rule | Value |
 | --- | --- |
 | ACP transport | `session/set_mode` (`"plan"`) |
+| Interactive `session/request_permission` | Auto-rejected (`reject_once`); fails turn with `permission-denied` |
 | Typical use | Read-only file analysis or planning **Steps** |
 | Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
 
@@ -237,6 +238,7 @@ Applies ACP `accept-edits` mode via `session/set_mode`. Auto-accepts file edits 
 | Rule | Value |
 | --- | --- |
 | ACP transport | `session/set_mode` (`"accept-edits"`) |
+| Interactive `session/request_permission` | Auto-rejected (`reject_once`); fails turn with `permission-denied` |
 | Typical use | Focused code-editing **Steps** that do not run shell tools |
 | Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
 
@@ -247,16 +249,21 @@ Applies ACP `auto` mode via `session/set_mode`. Permits file edits and shell com
 | Rule | Value |
 | --- | --- |
 | ACP transport | `session/set_mode` (`"auto"`) |
+| Interactive `session/request_permission` | Auto-rejected (`reject_once`); fails turn with `permission-denied` |
 | Typical use | Default for `implement`, review, verify, and fix-handler turns |
 | Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
 
 ### `permissions: "dangerously-skip"` [#permissions-dangerously-skip]
 
-Spawns `agy acp --dangerously-skip-permissions`, bypassing `agy`'s OS sandbox so commands requiring outbound network access (such as `git push` and `gh pr create`) can run unattended.
+Spawns `agy acp --dangerously-skip-permissions` without calling `session/set_mode`. This bypasses `agy`'s OS sandbox so commands needing outbound network access, such as `git push` and `gh pr create`, can run unattended.
+
+When `agy` still emits an interactive `session/request_permission` prompt, Hopper silently selects `allow_once`. If `allow_once` is absent, Hopper falls back to `allow_always`. Server-side `permissions.deny` rules and Google Workspace/Enterprise Admin Control ceilings remain enforced. Hopper rejects the request and fails the turn with `permission-denied` only when no allow option is offered.
 
 | Rule | Value |
 | --- | --- |
-| ACP transport | Spawns `agy acp --dangerously-skip-permissions` |
+| ACP transport | Spawns `agy acp --dangerously-skip-permissions` (no `session/set_mode`) |
+| Interactive `session/request_permission` | Silently auto-approves (`allow_once`, fallback `allow_always`); fails turn with `permission-denied` only when no allow option is offered |
+| Server-side enforcement | `agy` `permissions.deny` rules and Google Workspace/Enterprise Admin Control ceilings still apply |
 | Typical use | `ship` **Steps** that push branches or open pull requests |
 | Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) |
 

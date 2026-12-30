@@ -623,9 +623,9 @@ Sometimes an agent raises a structured **Agent Question** mid-turn to clarify an
 | `plan` | Read-only ACP mode; stock `agy` denies shell commands (including `git` and `gh`). | Pure analysis or planning Steps. |
 | `accept-edits` | Auto-accepts file edits inside the workspace. | Focused code-editing Steps that do not need shell tools. |
 | `auto` | Runs edits and shell commands (`git`, `gh`, test runners) inside `agy`'s OS sandbox. | Default for `implement`, `review`, `verify`, and fix handlers. |
-| `dangerously-skip` | Spawns `agy acp --dangerously-skip-permissions`, bypassing the OS sandbox. | Steps that require outbound network access blocked by the sandbox (such as `git push` and `gh pr create` in `ship`). |
+| `dangerously-skip` | Spawns `agy acp --dangerously-skip-permissions`, bypassing the OS sandbox and silently auto-approving interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always`). | Steps that require outbound network access blocked by the sandbox (such as `git push` and `gh pr create` in `ship`). |
 
-If `agy` requests an interactive tool permission that is not allowed by the configured mode, Hopper auto-rejects the request and fails the turn with `permission-denied` instead of silently succeeding.
+Under `plan`, `accept-edits`, and `auto`, Hopper auto-rejects every interactive `session/request_permission` prompt and fails the turn with `permission-denied` instead of silently succeeding. Under `dangerously-skip`, Hopper silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent). Server-side `permissions.deny` rules and Google Workspace/Enterprise Admin Control ceilings still apply, and Hopper fails with `permission-denied` only when no allow option is offered.
 
 > [!WARNING] **Running Overnight Safely:** In the Starter Config, the `ship` Step uses `permissions: "dangerously-skip"` so it can push branches and open/merge PRs via `gh`. Before running `hopper flow` unattended overnight:
 >
