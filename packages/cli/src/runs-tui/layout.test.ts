@@ -407,6 +407,7 @@ describe("preview formatting helpers", () => {
             model: "gemini-2.5-pro",
             permissions: "plan",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: null,
             response: null,

@@ -366,6 +366,7 @@ describe("hopper runs CLI surface", () => {
             model: "claude-sonnet-4",
             permissions: "accept-edits",
             promptSource: { source: "inline" },
+            slashCommands: [],
             includedPreamble: true,
             conversationId: "conv-151",
             response: null,
@@ -494,6 +495,212 @@ describe("hopper runs CLI surface", () => {
       expect(showPlainRes.stdout).toContain(
         "Failure (unattended-agent-question):"
       );
+    },
+    CLI_TEST_TIMEOUT_MS
+  );
+
+  test(
+    "surfaces slashCommands in hopper runs show --format json and renders Slash Commands row in plain text only when non-empty",
+    async () => {
+      const stateHome = makeTempDir();
+      const dbPath = path.join(stateHome, "hopper", "runs.db");
+
+      const store = createRunStore({ dbPath });
+      let runId = "";
+
+      try {
+        const created = store.createRun({
+          repo: "Acme/Hopper",
+          projectRoot: "/workspace/hopper",
+          pipelineName: "implement",
+          conversation: "isolated",
+          trigger: "issue",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          issue: {
+            number: 314,
+            title: "Slash commands observability",
+            url: "https://github.com/Acme/Hopper/issues/314",
+            labels: ["cli"],
+            issueType: "Task",
+            parentNumber: 312,
+          },
+        });
+
+        runId = created.id;
+
+        store.upsertRunStep(runId, {
+          sequence: 1,
+          stepName: "browser-verify",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:10.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "auto",
+            promptSource: { source: "inline" },
+            slashCommands: ["/tdd", "/browser"],
+            includedPreamble: true,
+            conversationId: "conv-314-1",
+            response: { text: "Verified.", truncated: false, omittedChars: 0 },
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        });
+
+        store.upsertRunStep(runId, {
+          sequence: 2,
+          stepName: "web-build",
+          stepType: "command",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:10.000Z",
+          finishedAt: "2026-12-23T10:15:20.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "command",
+            maxRetries: 0,
+            attempts: [
+              {
+                attempt: 1,
+                maxAttempts: 1,
+                command: "bun run build",
+                startedAt: "2026-12-23T10:15:10.000Z",
+                finishedAt: "2026-12-23T10:15:15.000Z",
+                durationMs: 5000,
+                outcome: {
+                  status: "succeeded",
+                  exitCode: 0,
+                  stdout: { text: "ok", truncated: false, omittedChars: 0 },
+                  stderr: { text: "", truncated: false, omittedChars: 0 },
+                },
+                outcomeHandler: {
+                  handlerAction: "prompt",
+                  branch: "onSuccess",
+                  model: "gemini-2.5-pro",
+                  permissions: "auto",
+                  promptSource: { source: "inline" },
+                  slashCommands: ["/browser"],
+                  startedAt: "2026-12-23T10:15:15.000Z",
+                  finishedAt: "2026-12-23T10:15:20.000Z",
+                  durationMs: 5000,
+                  status: "succeeded",
+                  includedPreamble: false,
+                  conversationId: "conv-314-2",
+                  response: {
+                    text: "Checked.",
+                    truncated: false,
+                    omittedChars: 0,
+                  },
+                  stderr: null,
+                  humanWaitMs: 0,
+                  activeExecutionMs: 5000,
+                  agentQuestions: [],
+                  failure: null,
+                  nextAction: { action: "continue" },
+                },
+              },
+            ],
+            transition: { action: "continue", branch: "onSuccess" },
+          },
+        });
+
+        store.upsertRunStep(runId, {
+          sequence: 3,
+          stepName: "plain-step",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:20.000Z",
+          finishedAt: "2026-12-23T10:15:25.000Z",
+          durationMs: 5000,
+          detail: {
+            stepType: "prompt",
+            model: "gemini-2.5-pro",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            slashCommands: [],
+            includedPreamble: false,
+            conversationId: null,
+            response: { text: "Done.", truncated: false, omittedChars: 0 },
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 5000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        });
+
+        store.completeRun(runId, {
+          status: "succeeded",
+          finishedAt: "2026-12-23T10:15:25.000Z",
+          durationMs: 25_000,
+        });
+      } finally {
+        store.close();
+      }
+
+      const showJsonRes = await runCli(
+        ["runs", "show", runId, "--format", "json"],
+        { stateHome }
+      );
+
+      expect(showJsonRes.exitCode).toBe(0);
+      expect(JSON.parse(showJsonRes.stdout)).toMatchObject({
+        id: runId,
+        steps: [
+          {
+            stepName: "browser-verify",
+            detail: {
+              stepType: "prompt",
+              slashCommands: ["/tdd", "/browser"],
+            },
+          },
+          {
+            stepName: "web-build",
+            detail: {
+              stepType: "command",
+              attempts: [
+                {
+                  outcomeHandler: {
+                    handlerAction: "prompt",
+                    slashCommands: ["/browser"],
+                  },
+                },
+              ],
+            },
+          },
+          {
+            stepName: "plain-step",
+            detail: {
+              stepType: "prompt",
+              slashCommands: [],
+            },
+          },
+        ],
+      });
+
+      const showPlainRes = await runCli(["runs", "show", runId], {
+        stateHome,
+      });
+
+      expect(showPlainRes.exitCode).toBe(0);
+      expect(showPlainRes.stdout).toContain("  Slash Commands: /tdd, /browser");
+      expect(showPlainRes.stdout).toContain("      Slash Commands: /browser");
+
+      const plainSection = showPlainRes.stdout.slice(
+        showPlainRes.stdout.indexOf("Step: plain-step")
+      );
+
+      expect(plainSection).not.toContain("Slash Commands:");
     },
     CLI_TEST_TIMEOUT_MS
   );

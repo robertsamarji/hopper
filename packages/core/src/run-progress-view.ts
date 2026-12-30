@@ -56,6 +56,7 @@ export type RenderStepStartedInput =
       stepName: string;
       visit: number;
       model: string;
+      slashCommands?: readonly string[];
     }
   | {
       stepType: "command";
@@ -91,6 +92,7 @@ export type RenderOutcomeHandlerStartedInput =
       visit: number;
       branch: OutcomeHandlerBranch;
       model: string;
+      slashCommands?: readonly string[];
     }
   | {
       handlerAction: "command";
@@ -104,6 +106,7 @@ export type RenderOutcomeHandlerFinishedInput =
       handlerAction: "prompt";
       branch: OutcomeHandlerBranch;
       model: string;
+      slashCommands?: readonly string[];
       status: PipelineStepStatus;
       durationMs: number;
       humanWaitMs: number;
@@ -144,6 +147,7 @@ export type RenderStepFinishedInput =
       stepName: string;
       visit: number;
       model: string;
+      slashCommands?: readonly string[];
       status: PipelineStepStatus;
       durationMs: number;
       humanWaitMs: number;
@@ -276,6 +280,17 @@ const commandOutcomeSummary = (result: CommandExecutionResult): string => {
 
 const formatStepLabel = (stepName: string, visit: number): string =>
   visit > 1 ? `${stepName} (visit #${visit})` : stepName;
+
+const formatPromptKindLabel = (
+  model: string,
+  slashCommands?: readonly string[]
+): string => {
+  if (slashCommands !== undefined && slashCommands.length > 0) {
+    return `prompt · ${model} · ${slashCommands.join(" ")}`;
+  }
+
+  return `prompt · ${model}`;
+};
 
 const formatDurationWithWait = (
   durationMs: number,
@@ -504,7 +519,9 @@ export const createRunProgressView = (
     const stepLabel = formatStepLabel(input.stepName, input.visit);
 
     const kindLabel =
-      input.stepType === "prompt" ? `prompt · ${input.model}` : "command";
+      input.stepType === "prompt"
+        ? formatPromptKindLabel(input.model, input.slashCommands)
+        : "command";
 
     return showActiveStatus(
       isTTY ? `${stepLabel} (${kindLabel})...` : `▸ ${stepLabel} (${kindLabel})`
@@ -565,7 +582,7 @@ export const createRunProgressView = (
   ): string => {
     const handlerDesc =
       input.handlerAction === "prompt"
-        ? `${input.branch} (prompt · ${input.model})`
+        ? `${input.branch} (${formatPromptKindLabel(input.model, input.slashCommands)})`
         : `${input.branch} (command)`;
 
     const stepLabel = formatStepLabel(input.stepName, input.visit);
@@ -582,7 +599,7 @@ export const createRunProgressView = (
 
     const handlerDesc =
       input.handlerAction === "prompt"
-        ? `${input.branch} (prompt · ${input.model})`
+        ? `${input.branch} (${formatPromptKindLabel(input.model, input.slashCommands)})`
         : `${input.branch} (command)`;
 
     const glyph = statusGlyph(input.status);
@@ -614,7 +631,9 @@ export const createRunProgressView = (
     const stepLabel = formatStepLabel(input.stepName, input.visit);
 
     const kindLabel =
-      input.stepType === "prompt" ? `prompt · ${input.model}` : "command";
+      input.stepType === "prompt"
+        ? formatPromptKindLabel(input.model, input.slashCommands)
+        : "command";
 
     if (input.stepType === "prompt" && input.summarization !== null) {
       const sumGlyph = statusGlyph(input.summarization.status);

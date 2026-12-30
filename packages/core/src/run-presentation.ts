@@ -145,6 +145,7 @@ export interface PresentedPromptStepDetail {
   permissions: string;
   promptSource: RunPromptSource;
   promptSourceLabel: string;
+  slashCommands: string[];
   conversationId: string | null;
   includedPreamble: boolean | null;
   activeExecutionMs: number | null;
@@ -193,6 +194,7 @@ export type PresentedOutcomeHandler =
       permissions: string;
       promptSource: RunPromptSource;
       promptSourceLabel: string;
+      slashCommands: string[];
       conversationId: string | null;
       durationMs: number | null;
       activeExecutionMs: number | null;
@@ -927,6 +929,7 @@ const presentPromptStepDetail = (
     permissions: detail.permissions,
     promptSource: detail.promptSource,
     promptSourceLabel,
+    slashCommands: [...detail.slashCommands],
     conversationId: detail.conversationId,
     includedPreamble: detail.includedPreamble,
     activeExecutionMs: detail.activeExecutionMs,
@@ -1014,6 +1017,7 @@ const presentOutcomeHandler = (
     permissions: handler.permissions,
     promptSource: handler.promptSource,
     promptSourceLabel: formatPromptSource(handler.promptSource),
+    slashCommands: [...handler.slashCommands],
     conversationId: handler.conversationId,
     durationMs: handler.durationMs,
     activeExecutionMs: handler.activeExecutionMs,
@@ -1301,6 +1305,10 @@ const appendPresentedPromptStepDetail = (
 
   lines.push(`${indent}${metaLine}`);
 
+  if (detail.slashCommands.length > 0) {
+    lines.push(`${indent}Slash Commands: ${detail.slashCommands.join(", ")}`);
+  }
+
   if (detail.agentQuestions !== null) {
     appendPresentedAgentQuestions(lines, detail.agentQuestions, indent);
   }
@@ -1390,6 +1398,12 @@ const appendPresentedOutcomeHandler = (
 
     if (handler.conversationId !== null) {
       lines.push(`${innerIndent}Conversation: ${handler.conversationId}`);
+    }
+
+    if (handler.slashCommands.length > 0) {
+      lines.push(
+        `${innerIndent}Slash Commands: ${handler.slashCommands.join(", ")}`
+      );
     }
 
     if (handler.agentQuestions !== null) {

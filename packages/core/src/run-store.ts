@@ -380,6 +380,7 @@ export const RunOutcomeHandlerSchema = z
       model: z.string(),
       permissions: PromptPermissionsSchema,
       promptSource: RunPromptSourceSchema,
+      slashCommands: z.array(z.string()).default([]),
       startedAt: z.string(),
       finishedAt: z.string().nullable(),
       durationMs: z.number().int().nonnegative().nullable(),
@@ -473,6 +474,7 @@ export const RunStepDetailSchema = z.discriminatedUnion("stepType", [
     model: z.string(),
     permissions: PromptPermissionsSchema,
     promptSource: RunPromptSourceSchema,
+    slashCommands: z.array(z.string()).default([]),
     includedPreamble: z.boolean().nullable(),
     conversationId: z.string().nullable(),
     response: CapturedTextSchema.nullable(),
@@ -1007,6 +1009,7 @@ const upgradeLegacyStepDetailJson = (
 
     const upgraded: RunPromptStepDetail = {
       ...rest,
+      slashCommands: [],
       humanWaitMs: 0,
       activeExecutionMs:
         row.status === "running" ? null : toNonNegativeInt(row.duration_ms),
@@ -1044,6 +1047,7 @@ const upgradeLegacyStepDetailJson = (
 
         const upgradedHandler: RunOutcomeHandler = {
           ...handlerRest,
+          slashCommands: [],
           humanWaitMs: 0,
           activeExecutionMs:
             handler.status === "running"

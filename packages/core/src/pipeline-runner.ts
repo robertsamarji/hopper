@@ -952,6 +952,7 @@ const executePromptStep = async (
     model: step.model,
     permissions: step.permissions,
     promptSource: toPromptSourceRef(step.prompt),
+    slashCommands: step.slashCommands,
   });
 
   let mainTurn: PipelinePromptMainTurn;
@@ -1251,6 +1252,7 @@ const resolveOutcomeHandler = async (
       model: handler.model,
       permissions: handler.permissions,
       promptSource: toPromptSourceRef(handler.prompt),
+      slashCommands: handler.slashCommands,
     });
 
     const { result: turnResult, includedPreamble } =
