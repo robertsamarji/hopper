@@ -15,7 +15,7 @@ Independently verify every acceptance criterion for issue `#{{issue.number}}` us
 1. Collect the verbatim `<hopper-issue>` block from earlier in this conversation. If Turn 1 was auto-compacted and `<hopper-issue>` is no longer available verbatim, re-fetch `#{{issue.number}}` via `gh issue view {{issue.number}} --json number,title,state,parent,body,labels,comments`.
 2. Collect the verbatim `<hopper-parent-issue>` block if present in this conversation. If absent or compacted and the issue has a native `parent` or a `Part of #<digits>` reference in its body, fetch that parent issue via `gh issue view <n> --json number,title,state,body,labels,comments`.
 3. Collect the `web-build` command step outcome from `<hopper-run-context>` (when present) so the verification sub-agent has direct host-shell evidence for `@hopper/web` builds without running `next build` in `agy`'s OS sandbox.
-4. Collect `verify-web`'s verbatim `## Browser Verification Report` from earlier in this shared conversation (when `verify-web` ran) so the verification sub-agent has direct `/browser` runtime evidence for rendered/interactive `@hopper/web` criteria.
+4. Collect `verify-web`'s verbatim `## Browser Verification Report` from earlier in this shared conversation (when `verify-web` ran) so the verification sub-agent has direct browser runtime evidence for rendered/interactive `@hopper/web` criteria.
 
 ## 2. Spawn Fresh Verification Sub-Agent
 

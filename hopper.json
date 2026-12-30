@@ -232,7 +232,6 @@
           "type": "prompt",
           "model": "gemini-4-neon-medium",
           "permissions": "auto",
-          "slashCommands": ["/browser"],
           "timeoutSeconds": 600,
           "prompt": {
             "source": "file",
@@ -472,7 +471,6 @@
           "type": "prompt",
           "model": "gemini-4-neon-medium",
           "permissions": "auto",
-          "slashCommands": ["/browser"],
           "timeoutSeconds": 600,
           "prompt": {
             "source": "file",
