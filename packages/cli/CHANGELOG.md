@@ -1,5 +1,16 @@
 # @hopper/cli
 
+## 0.6.0
+
+### Minor Changes
+
+- Add `skipIssuesWithOpenPr` flow filter rule, handle branch collisions and PR superseding, and hand off unmerged ship PRs to human triage.
+
+### Patch Changes
+
+- Updated dependencies
+  - @hopper/core@0.6.0
+
 ## 0.5.0
 
 ### Minor Changes
