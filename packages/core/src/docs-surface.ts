@@ -179,8 +179,8 @@ export const PUBLIC_XML_TAGS: readonly PublicXmlTagEntry[] = [
     referencePage: "reference/templates-and-xml",
   },
   {
-    tag: "hopper-prompt",
-    anchor: "hopper-prompt",
+    tag: "hopper-turn",
+    anchor: "hopper-turn",
     referencePage: "reference/templates-and-xml",
   },
 ] as const;

@@ -171,6 +171,28 @@ const collectFieldDescriptions = (
   return descriptions;
 };
 
+const parseWithSlashCommands = (slashCommands: string[]) =>
+  HopperConfigSchema.safeParse({
+    ...makeValidConfig(),
+    pipelines: {
+      work: {
+        conversation: "shared",
+        steps: [
+          {
+            name: "step",
+            type: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            slashCommands,
+            prompt: { source: "inline", text: "Run" },
+          },
+        ],
+      },
+    },
+    defaultPipeline: "work",
+  });
+
 describe("HopperConfigSchema", () => {
   it("accepts a complete valid Hopper Config with isolated and shared pipelines and exports Draft 2020-12 JSON Schema", () => {
     const input = makeValidConfig();
@@ -629,7 +651,8 @@ describe("HopperConfigSchema", () => {
       expect(description).toContain("session/request_permission");
       expect(description).toContain("allow_once");
       expect(description).toContain("allow_always");
-      expect(description).toContain("<hopper-prompt>");
+      expect(description).not.toContain("<hopper-prompt>");
+      expect(description).toContain("slashCommands");
       expect(description).toContain("plan");
       expect(description).toContain("auto");
     }
@@ -791,6 +814,162 @@ describe("HopperConfigSchema", () => {
 
       expect(parsed.success).toBe(false);
     }
+  });
+
+  it("accepts optional slashCommands on isolated/shared prompt steps and prompt outcome handlers across all permission modes", () => {
+    const permissions = [
+      "plan",
+      "accept-edits",
+      "auto",
+      "dangerously-skip",
+    ] as const;
+
+    for (const mode of permissions) {
+      const parsed = HopperConfigSchema.safeParse({
+        ...makeValidConfig(),
+        pipelines: {
+          isolatedPipe: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "browse",
+                type: "prompt",
+                model: "gemini-4-neon-high",
+                permissions: mode,
+                timeoutSeconds: 120,
+                slashCommands: [
+                  "/browser",
+                  "/boost",
+                  "/run-workflow",
+                  "/agy-customizations",
+                  "/antigravity-guide",
+                  "/my_skill:v1.2-beta",
+                ],
+                prompt: { source: "inline", text: "Verify web app" },
+                addToContext: { mode: "none" },
+              },
+              {
+                name: "empty-list",
+                type: "prompt",
+                model: "gemini-4-neon-high",
+                permissions: mode,
+                timeoutSeconds: 60,
+                slashCommands: [],
+                prompt: { source: "inline", text: "No slash commands" },
+                addToContext: { mode: "none" },
+              },
+              {
+                name: "check",
+                type: "command",
+                command: "bun test",
+                timeoutSeconds: 60,
+                addToContext: { mode: "none" },
+                onSuccess: {
+                  action: "prompt",
+                  model: "gemini-4-neon-high",
+                  permissions: mode,
+                  timeoutSeconds: 60,
+                  slashCommands: ["/browser"],
+                  prompt: { source: "inline", text: "Summarize" },
+                  maxOutputChars: 1000,
+                  // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                  then: { action: "continue" },
+                },
+                onFail: {
+                  action: "prompt",
+                  model: "gemini-4-neon-high",
+                  permissions: mode,
+                  timeoutSeconds: 60,
+                  slashCommands: ["/tdd", "/browser"],
+                  prompt: { source: "inline", text: "Fix" },
+                  maxOutputChars: 2000,
+                  // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                  then: { action: "retry", maxRetries: 1 },
+                },
+              },
+            ],
+          },
+          sharedPipe: {
+            conversation: "shared",
+            steps: [
+              {
+                name: "shared-browse",
+                type: "prompt",
+                model: "gemini-4-neon-high",
+                permissions: mode,
+                timeoutSeconds: 120,
+                slashCommands: ["/browser", "/my-skill"],
+                prompt: { source: "inline", text: "Verify shared" },
+              },
+            ],
+          },
+        },
+        defaultPipeline: "isolatedPipe",
+      });
+
+      expect(parsed.success).toBe(true);
+
+      if (parsed.success) {
+        const isolatedSteps = parsed.data.pipelines.isolatedPipe?.steps;
+        const firstStep = isolatedSteps?.[0];
+        expect(firstStep?.type).toBe("prompt");
+
+        if (firstStep?.type === "prompt") {
+          expect(firstStep.slashCommands).toEqual([
+            "/browser",
+            "/boost",
+            "/run-workflow",
+            "/agy-customizations",
+            "/antigravity-guide",
+            "/my_skill:v1.2-beta",
+          ]);
+        }
+      }
+    }
+  });
+
+  it("rejects malformed slashCommands, case-insensitive duplicates, and the 9 disallowed built-ins", () => {
+    const invalidEntries = [
+      "browser",
+      "/",
+      "",
+      " /browser",
+      "/browser ",
+      "/browser /boost",
+      "/a/b",
+      "/-leading-dash",
+      "/.leading-dot",
+      "/_leading-underscore",
+      "/:leading-colon",
+      "/bad!char",
+    ];
+
+    for (const entry of invalidEntries) {
+      expect(parseWithSlashCommands([entry]).success).toBe(false);
+    }
+
+    const disallowedBuiltins = [
+      "/goal",
+      "/compact",
+      "/schedule",
+      "/swarm",
+      "/teamwork",
+      "/learn",
+      "/usage",
+      "/plan",
+      "/grill-me",
+      "/GOAL",
+      "/Grill-Me",
+      "/Swarm",
+    ];
+
+    for (const builtin of disallowedBuiltins) {
+      expect(parseWithSlashCommands([builtin]).success).toBe(false);
+    }
+
+    expect(parseWithSlashCommands(["/browser", "/BROWSER"]).success).toBe(
+      false
+    );
   });
 
   it("matches the committed Draft 2020-12 JSON Schema at schemas/hopper.v1.schema.json byte-for-byte", async () => {

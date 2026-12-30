@@ -420,6 +420,7 @@ interface PipelinePromptTurnInput {
   model: string;
   permissions: PromptPermissions;
   timeoutSeconds: number;
+  slashCommands?: readonly string[];
   prompt: PromptSource;
   triggerCommandXml?: string;
 }
@@ -887,6 +888,7 @@ const runPipelinePromptTurn = async (
     model: input.model,
     permissions: input.permissions,
     timeoutSeconds: input.timeoutSeconds,
+    slashCommands: input.slashCommands,
     promptText: assembledPrompt,
     conversationId,
     cwd: ctx.options.executionCwd ?? ctx.options.projectRoot,
@@ -970,6 +972,7 @@ const executePromptStep = async (
       model: step.model,
       permissions: step.permissions,
       timeoutSeconds: step.timeoutSeconds,
+      slashCommands: step.slashCommands,
       prompt: step.prompt,
     });
 
@@ -1256,6 +1259,7 @@ const resolveOutcomeHandler = async (
         model: handler.model,
         permissions: handler.permissions,
         timeoutSeconds: handler.timeoutSeconds,
+        slashCommands: handler.slashCommands,
         prompt: handler.prompt,
         triggerCommandXml,
       });
