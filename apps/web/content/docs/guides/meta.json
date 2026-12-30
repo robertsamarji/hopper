@@ -4,6 +4,7 @@
     "configure-non-js-stacks",
     "run-overnight-flows-safely",
     "customize-starter-config",
+    "use-slash-commands-and-skills",
     "headless-and-ci-setup",
     "debug-failed-runs"
   ]

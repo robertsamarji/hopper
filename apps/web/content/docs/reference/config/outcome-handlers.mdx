@@ -122,11 +122,12 @@ Runs an `agy acp` agent turn with the triggering command's redacted, tail-trunca
 | `model` | `string` | Required | Exact case-sensitive `agy models` slug. |
 | `permissions` | `PromptPermissions` | Required | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) (`"plan"`, `"accept-edits"`, `"auto"`, or `"dangerously-skip"`). |
 | `timeoutSeconds` | `integer >= 1` | Required | Active execution timeout in seconds (pauses while waiting for an attended [Agent Question](/docs/learn/steps-and-control-flow#agent-question)). |
+| `slashCommands` | `string[]` | Optional | Ordered list of opted-in `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) activated for this turn (see [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands)). |
 | `prompt` | `PromptSource` | Required | Inline prompt or workspace-relative file ([`prompt`](/docs/reference/config/pipelines-and-steps#prompt)). |
 | `maxOutputChars` | `integer >= 1` | Required | Maximum tail characters of triggering command output injected into `<hopper-trigger-command>`. |
 | `then` | `OnSuccessThen \| OnFailThen` | Required | Continuation action executed after the prompt turn succeeds. |
 
-Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler), [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
+Concept: [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler), [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), [Slash Command](/docs/learn/steps-and-control-flow#slash-command), [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
 
 ### `command` [#handler-command]
 

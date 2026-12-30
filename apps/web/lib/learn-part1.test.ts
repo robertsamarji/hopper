@@ -43,6 +43,7 @@ const EXPECTED_HOMES: Record<
   "hopper-config-and-preflight": ["hopper-config", "preflight"],
   "steps-and-control-flow": [
     "permission-mode",
+    "slash-command",
     "outcome-handler",
     "agent-question",
   ],
@@ -55,7 +56,7 @@ const EXPECTED_ACCORDION_COUNTS: Record<
 > = {
   "context-and-conversations": 2,
   "hopper-config-and-preflight": 4,
-  "steps-and-control-flow": 3,
+  "steps-and-control-flow": 4,
   "why-hopper": 0,
 };
 

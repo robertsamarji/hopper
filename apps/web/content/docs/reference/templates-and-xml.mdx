@@ -44,7 +44,7 @@ Exact literal token replaced with the target GitHub issue's positive integer num
 | [`<hopper-run-context>`](#hopper-run-context) | One or more `<step-context>` entries are due for the turn | Ordered handoff summaries, **Agent Question** exchanges, and command outcomes. |
 | [`<step-context>`](#step-context) | Inside `<hopper-run-context>` | Individual prompt or command **Step** visit record. |
 | [`<hopper-trigger-command>`](#hopper-trigger-command) | Prompt **Outcome Handlers** (`onSuccess` / `onFail` with `action: "prompt"`) | Triggering command status, command line, and redacted tail output. |
-| [`<hopper-prompt>`](#hopper-prompt) | Final assembled payload's `trimStart()` text begins with `/` | Prevents leading slashes from invoking `agy` slash commands. |
+| [`<hopper-turn />`](#hopper-turn) | ACP `prompt[0]` when `slashCommands` is omitted or `[]` | Non-slash sentinel block that shields `prompt[1]` from unintended `agy` slash-command expansion. |
 
 ### `<hopper-issue>` [#hopper-issue]
 
@@ -194,25 +194,31 @@ FAIL packages/core/src/retry.test.ts > backs off exponentially
 | `<stdout>` / `<stderr>` | Required | Redacted, tail-truncated output streams (or self-closing `<stdout />` / `<stderr />` when empty). |
 | Concept | — | [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) |
 
-### `<hopper-prompt>` [#hopper-prompt]
+### `<hopper-turn />` [#hopper-turn]
 
-Automatic safety wrapper applied by the `agy acp` transport across all [Permission Modes](/docs/learn/steps-and-control-flow#permission-mode) whenever the final assembled prompt payload's `trimStart()` text begins with `/`. Wrapping prevents leading slashes from being interpreted as interactive `agy` slash commands.
+Non-whitespace, non-slash sentinel placed in ACP `prompt[0]` whenever a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) omits [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) or declares `slashCommands: []`. Because `agy acp` scans `prompt[0]` for built-in slash commands on any whitespace boundary, placing `<hopper-turn />` in `prompt[0]` and the assembled payload in `prompt[1]` shields every turn across all [Permission Modes](/docs/learn/steps-and-control-flow#permission-mode) from unintended slash-command expansion.
 
 ```xml not-checked
-<hopper-prompt>
-/review the diff for issue #42
-</hopper-prompt>
+<hopper-turn />
 ```
 
 | Rule | Value |
 | --- | --- |
-| Trigger | `assembledPrompt.trimStart().startsWith("/")` |
-| Scope | All prompt **Steps** and prompt **Outcome Handlers** across all **Permission Modes** |
-| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), [Step](/docs/learn/why-hopper#step) |
+| Placement | ACP `session/prompt` `prompt[0]` text `ContentBlock` when `slashCommands` is omitted or `[]` |
+| Replaced by | `slashCommands.join(" ")` (preserving declared order) when one or more [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) are declared |
+| Scope | All prompt **Steps** and prompt **Outcome Handlers** across all **Permission Modes** (not used on `isolated` summarization turns, which pass `--disable-slash-commands`) |
+| Concept | [Slash Command](/docs/learn/steps-and-control-flow#slash-command), [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), [Step](/docs/learn/why-hopper#step) |
 
 ## Assembly order
 
-Before every prompt **Step** or prompt **Outcome Handler** turn, Hopper assembles the payload in this exact order (joining present sections with `\n\n`):
+Before every prompt **Step** or prompt **Outcome Handler** turn, Hopper unconditionally sends a two-block `ContentBlock[]` array in ACP `session/prompt`:
+
+| Block | Contents | Notes |
+| --- | --- | --- |
+| `prompt[0]` | `slashCommands.join(" ")` (if non-empty) or [`<hopper-turn />`](#hopper-turn) | Scoped strictly to this turn; never persisted across `session/resume` in `shared` **Conversation Mode**. |
+| `prompt[1]` | Full assembled payload (positions 1–5 below, joined with `\n\n`) | 100% shielded from built-in and skill slash-command expansion across all **Permission Modes**. |
+
+Within `prompt[1]`, Hopper joins present sections with `\n\n` in this exact order:
 
 | Position | Section | Included when |
 | --- | --- | --- |
@@ -221,8 +227,6 @@ Before every prompt **Step** or prompt **Outcome Handler** turn, Hopper assemble
 | 3 | [`<hopper-run-context>`](#hopper-run-context) | At least one [`<step-context>`](#step-context) entry is queued for the turn. |
 | 4 | [`<hopper-trigger-command>`](#hopper-trigger-command) | Prompt **Outcome Handlers** (`onSuccess` / `onFail` with `action: "prompt"`) only. |
 | 5 | Resolved prompt text | Always included after [`{{issue.number}}`](#issue-number) substitution on the inline text or preloaded prompt file. |
-
-After joining positions 1–5, if the resulting payload's `trimStart()` text starts with `/`, the `agy` transport wraps the entire payload in [`<hopper-prompt>`](#hopper-prompt) before sending it over ACP.
 
 ## Redaction and truncation
 

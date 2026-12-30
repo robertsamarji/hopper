@@ -52,8 +52,11 @@ bun run build:binary
 # Run unit and integration tests
 bun run test
 
-# Run live Antigravity end-to-end tests (requires authenticated `agy >= 1.6.4`)
+# Run unattended live Antigravity end-to-end tests (Agent Questions, Slash Commands & local skills; requires authenticated `agy >= 1.6.4`)
 bun run test:e2e:live
+
+# Run attended `/browser` live smoke test (requires local Chrome v144+ with remote debugging and `npx`)
+bun run test:e2e:live:browser
 
 # Type-check all packages
 bun run typecheck
@@ -90,7 +93,8 @@ If you also have a standalone binary installed at `~/.local/bin/hopper`, run `wh
 | `link` | Link `packages/cli` globally via `bun link` |
 | `unlink` | Unlink `packages/cli` via `bun unlink` |
 | `test` | Run all tests via Turborepo |
-| `test:e2e:live` | Run live end-to-end Agent Question tests (`HOPPER_LIVE_E2E=1`) |
+| `test:e2e:live` | Run unattended Chrome-free live E2E suites — Agent Questions, Slash Commands, and local skills (`HOPPER_LIVE_E2E=1`) |
+| `test:e2e:live:browser` | Run attended `/browser` live smoke test against a local sentinel page (`HOPPER_LIVE_E2E=1 HOPPER_LIVE_BROWSER_E2E=1`; requires local Chrome `v144+` with remote debugging) |
 | `typecheck` | Type-check all packages |
 | `check` | Check formatting and linting with Ultracite |
 | `fix` | Auto-fix formatting and linting with Ultracite |

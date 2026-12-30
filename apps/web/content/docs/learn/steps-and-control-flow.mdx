@@ -1,9 +1,9 @@
 ---
 title: Steps and control flow
-description: Control what an agent may touch with Permission Modes, branch on shell command results with Outcome Handlers, and handle mid-turn Agent Questions safely.
+description: Control what an agent may touch with Permission Modes, opt into Slash Commands safely, branch on shell command results with Outcome Handlers, and handle mid-turn Agent Questions.
 ---
 
-A [Pipeline](/docs/learn/why-hopper#pipeline) of prompt and command [Steps](/docs/learn/why-hopper#step) needs three execution guardrails to run reliably without human babysitting: explicit per-turn permissions, deterministic branching when shell checks fail, and safe handling when an agent stops to ask a question.
+A [Pipeline](/docs/learn/why-hopper#pipeline) of prompt and command [Steps](/docs/learn/why-hopper#step) needs four execution guardrails to run reliably without human babysitting: explicit per-turn permissions, deterministic branching when shell checks fail, opt-in **Slash Command** activation, and safe handling when an agent stops to ask a question.
 
 ## Permission Mode [#permission-mode]
 
@@ -88,6 +88,33 @@ When a command failure needs no AI intervention—for example, re-running a flak
   </Accordion>
 </Accordions>
 
+## Slash Command [#slash-command]
+
+Prompt bodies and GitHub issue descriptions frequently mention slash-prefixed words (such as `/plan`, `/browser`, or `/compact`). Letting `agy` expand arbitrary slash tokens from prompt text risks triggering unintended capabilities mid-turn, while blocking all slash commands makes it impossible to activate legitimate capabilities such as `/browser` or a local skill configured with `disable-model-invocation: true`.
+
+A **Slash Command** is an opted-in `agy` command declared on [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) for a prompt [Step](/docs/learn/why-hopper#step) or prompt **Outcome Handler** ([`action: "prompt"`](/docs/reference/config/outcome-handlers#handler-prompt)) to activate a specific agent capability for that turn. When [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) is omitted or `[]`, Hopper shields the entire turn payload so no **Slash Command** can expand accidentally.
+
+```json schema="SharedPromptStepSchema"
+{
+  "name": "verify-browser",
+  "type": "prompt",
+  "model": "<primary-model-slug>",
+  "permissions": "auto",
+  "timeoutSeconds": 600,
+  "slashCommands": ["/browser"],
+  "prompt": {
+    "source": "inline",
+    "text": "Verify the rendered web routes for issue #{{issue.number}}."
+  }
+}
+```
+
+<Accordions>
+  <Accordion title="Per-turn scoping, disallowed built-ins, and summarization turns">
+    Declared [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) apply strictly to that single prompt turn in declared order—they never persist across turns in a [`"shared"`](/docs/reference/config/pipelines-and-steps#conversation-shared) conversation, and [`"isolated"`](/docs/reference/config/pipelines-and-steps#conversation-isolated) summarization turns always run with `--disable-slash-commands`. Interactive or meta `agy` built-ins are rejected statically; see [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) for the full syntax and validation rules.
+  </Accordion>
+</Accordions>
+
 ## Agent Question [#agent-question]
 
 Sometimes an agent encounters a genuine ambiguity mid-turn—such as two valid API designs not resolved by the issue description. Silently guessing risks shipping the wrong behavior. Hanging indefinitely stalls an unattended [Run](/docs/learn/why-hopper#run).
@@ -103,4 +130,4 @@ An **Agent Question** is a structured interactive question raised mid-turn by an
   </Accordion>
 </Accordions>
 
-With **Permission Modes**, **Outcome Handlers**, and **Agent Questions** governing how each **Step** executes, the next question is how information flows from the GitHub issue and earlier **Steps** into every prompt turn.
+With **Permission Modes**, **Outcome Handlers**, **Slash Commands**, and **Agent Questions** governing how each **Step** executes, the next question is how information flows from the GitHub issue and earlier **Steps** into every prompt turn.

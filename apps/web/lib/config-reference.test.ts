@@ -85,6 +85,7 @@ const EXPECTED_ENTRY_ANCHORS: Record<
     "model",
     "permissions",
     "timeoutseconds",
+    "slashcommands",
     "prompt",
     "addtocontext",
     "command",
@@ -138,7 +139,7 @@ describe("hopper.json Config Reference pages", () => {
     });
   });
 
-  it("covers all 66 deduplicated entries with explicit anchors, allowlisted H2 headings, and Learn links", async () => {
+  it("covers all 67 deduplicated entries with explicit anchors, allowlisted H2 headings, and Learn links", async () => {
     const pages = await Promise.all(
       EXPECTED_CONFIG_SLUGS.map(async (slug) => ({
         mdx: await readFile(path.join(CONFIG_REF_DIR, `${slug}.mdx`), "utf-8"),
@@ -172,7 +173,7 @@ describe("hopper.json Config Reference pages", () => {
       }
     }
 
-    expect(totalEntries).toBe(66);
+    expect(totalEntries).toBe(67);
   });
 
   it("tags every fenced code block explicitly and validates all schema and hopper-config blocks", async () => {

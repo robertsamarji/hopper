@@ -18,6 +18,7 @@ const EXPECTED_GUIDE_SLUGS = [
   "configure-non-js-stacks",
   "run-overnight-flows-safely",
   "customize-starter-config",
+  "use-slash-commands-and-skills",
   "headless-and-ci-setup",
   "debug-failed-runs",
 ] as const;
@@ -75,7 +76,7 @@ describe("stack guide hopper.json fixtures", () => {
 });
 
 describe("guides navigation, schema snippets, and fenced code block meta tags", () => {
-  it("registers all 5 guides in docs and guides meta.json", async () => {
+  it("registers all 6 guides in docs and guides meta.json", async () => {
     const [rootMetaRaw, guidesMetaRaw] = await Promise.all([
       readFile(path.join(CONTENT_DIR, "docs/meta.json"), "utf-8"),
       readFile(path.join(GUIDES_DIR, "meta.json"), "utf-8"),
@@ -120,6 +121,6 @@ describe("guides navigation, schema snippets, and fenced code block meta tags", 
       }
     }
 
-    expect(validatedSchemaSnippets).toBe(10);
+    expect(validatedSchemaSnippets).toBe(13);
   });
 });

@@ -38,7 +38,7 @@ const EXPECTED_ENTRY_ANCHORS: Record<
     "hopper-run-context",
     "step-context",
     "hopper-trigger-command",
-    "hopper-prompt",
+    "hopper-turn",
   ],
 };
 

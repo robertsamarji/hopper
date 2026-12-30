@@ -1,0 +1,122 @@
+---
+title: Use Slash Commands and local skills
+description: Opt into agy slashCommands on prompt Steps and Outcome Handlers, configure /browser prerequisites, and keep repo-local and user-global skills reliable in worktree Workspaces.
+---
+
+Opt into specific `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) (such as `/browser` or a local skill with `disable-model-invocation: true`), prepare `/browser` prerequisites, and keep locally installed skills working cleanly across [`"in-place"`](/docs/reference/config/workspace#mode-in-place) and [`"worktree"`](/docs/reference/config/workspace#mode-worktree) **Workspaces**.
+
+## What this assumes
+
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+- [Workspace reference](/docs/reference/config/workspace)
+
+## 1. Opt into `slashCommands` on prompt Steps and Outcome Handlers
+
+By default, Hopper sends every prompt turn as two ACP text blocks (`prompt[0]` = [`<hopper-turn />`](/docs/reference/templates-and-xml#hopper-turn), `prompt[1]` = assembled payload) so slash-prefixed words in your issue body or prompt text never trigger an `agy` slash command accidentally.
+
+To activate one or more **Slash Commands** for a specific turn, declare [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) on that prompt [Step](/docs/learn/why-hopper#step):
+
+```json schema="IsolatedPromptStepSchema"
+{
+  "name": "verify-browser",
+  "type": "prompt",
+  "model": "<primary-model-slug>",
+  "permissions": "auto",
+  "timeoutSeconds": 600,
+  "slashCommands": ["/browser"],
+  "prompt": {
+    "source": "file",
+    "path": ".hopper/prompts/verify-browser.md"
+  },
+  "addToContext": {
+    "mode": "summarize",
+    "model": "<summarizer-model-slug>",
+    "timeoutSeconds": 120
+  }
+}
+```
+
+Prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) (`onSuccess` or `onFail` with [`action: "prompt"`](/docs/reference/config/outcome-handlers#handler-prompt)) accept the same optional [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) field:
+
+```json schema="OnFailPromptHandlerSchema"
+{
+  "action": "prompt",
+  "model": "<primary-model-slug>",
+  "permissions": "auto",
+  "timeoutSeconds": 300,
+  "slashCommands": ["/fix-ui"],
+  "prompt": {
+    "source": "inline",
+    "text": "Inspect the failing UI check for issue #{{issue.number}} and fix it."
+  },
+  "maxOutputChars": 12000,
+  "then": {
+    "action": "retry",
+    "maxRetries": 1
+  }
+}
+```
+
+- Declared commands run strictly for that turn in declared order—they never persist across `session/resume` in [`"shared"`](/docs/reference/config/pipelines-and-steps#conversation-shared) [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), and [`"isolated"`](/docs/reference/config/pipelines-and-steps#conversation-isolated) summarization turns always run with `--disable-slash-commands`.
+- Phase 3 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) validates entry syntax, uniqueness, and disallowed built-ins (see [Referential rules](/docs/reference/config/hopper-json#referential-rules)).
+- Phase 5 **Preflight** verifies each declared command against live `agy acp` and adds zero startup overhead when [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) is unused (see [Preflight phases](/docs/reference/config/hopper-json#preflight-phases)).
+
+## 2. Configure `/browser` prerequisites
+
+When a **Pipeline** declares `"/browser"` in [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands), complete these three host prerequisites before running [`hopper issue`](/docs/reference/cli/issue) or [`hopper flow`](/docs/reference/cli/flow):
+
+1. **Ensure `npx` is on `PATH`**: `agy` spawns `chrome-devtools-mcp` through `npx`. Phase 5 **Preflight** fails hard if `npx` is missing from `PATH`.
+2. **Allow local URLs in `~/.gemini/antigravity-cli/settings.json`**: Under [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), and [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) [Permission Modes](/docs/learn/steps-and-control-flow#permission-mode), Hopper auto-rejects interactive `session/request_permission` prompts. Add `"execute_url(localhost)"` and `"execute_url(127.0.0.1)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (or switch the turn to [`permissions: "dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip)):
+
+```json not-checked
+{
+  "permissions": {
+    "allow": [
+      "execute_url(localhost)",
+      "execute_url(127.0.0.1)"
+    ]
+  }
+}
+```
+
+   Without an `execute_url(...)` rule under [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), or [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto), Phase 5 **Preflight** prints a non-blocking warning before the **Run** starts.
+3. **Pre-launch local Chrome `v144+` with remote debugging**: Start Google Chrome `v144+` with remote debugging enabled before starting the **Run** (`chrome://inspect/#remote-debugging` or `--remote-debugging-port`). When `chrome-devtools-mcp` connects for the first time, Chrome shows a 60-second **Allow** dialog—approve it so the turn can drive the browser.
+
+## 3. Keep locally installed skills reliable across Workspaces
+
+Locally installed skills require zero **Hopper Config** declarations—`agy` discovers them automatically—but path placement matters under stricter **Permission Modes** and [`workspace.mode: "worktree"`](/docs/reference/config/workspace#mode-worktree):
+
+- **User-global skills**: Install shared personal skills under `~/.gemini/config/skills/` (the Antigravity-recommended shared path), which `agy` can read across [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto), and [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip). Skills placed under `~/.agents/skills/` or `~/.gemini/skills/` can fail with `permission-denied` under [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan) or [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits) unless you allow them explicitly or switch to [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto).
+- **Git-tracked repo-local skills**: Committed skills under `.agents/skills/` (and `.agents/skills.json`) are checked out into every linked worktree automatically.
+- **Gitignored repo-local skills and `.agents/skills.json`**: List their relative paths in [`workspace.copyFiles`](/docs/reference/config/workspace#copyfiles) so Hopper copies them from the main checkout into each fresh worktree before [`setup`](/docs/reference/config/workspace#setup):
+
+```json schema="WorkspaceWorktreeSchema"
+{
+  "mode": "worktree",
+  "baseBranch": {
+    "mode": "auto"
+  },
+  "copyFiles": [
+    ".agents/skills.json",
+    ".agents/skills/local-only"
+  ],
+  "setup": {
+    "mode": "command",
+    "command": "bun install --frozen-lockfile",
+    "timeoutSeconds": 300
+  },
+  "cleanup": "on-success",
+  "requireCleanExit": true
+}
+```
+
+- **Avoid symlinks that escape the repository root**: Both Phase 4 prompt verification and worktree [`copyFiles`](/docs/reference/config/workspace#copyfiles) reject symlinks whose real target resolves outside the repository root. Keep skill files self-contained inside the repo or install them under `~/.gemini/config/skills/`.
+- **`worktree` + `"auto"` shadowing caveat (`agy 1.6.5`)**: Hopper scopes `--add-dir <gitCommonDir>` strictly to [`permissions: "auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) turns. Because `agy 1.6.5` walks upward from `<main-repo>/.git` into `<main-repo>` during [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) turns, main-checkout customization differences shadow the worktree's copies and trigger a non-blocking startup notice (see [Worktree lifecycle](/docs/reference/config/workspace#worktree-lifecycle) for the exact watched paths). Keep those customization paths clean on your main checkout or synced with `origin/<base>` to avoid unexpected shadowing.
+
+## Related
+
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Pipelines and Steps reference](/docs/reference/config/pipelines-and-steps#slashcommands)
+- [Workspace reference](/docs/reference/config/workspace#worktree-lifecycle)
+- [Debug failed Runs](/docs/guides/debug-failed-runs#permission-denied)
