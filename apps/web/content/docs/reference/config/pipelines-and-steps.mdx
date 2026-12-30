@@ -110,10 +110,10 @@ Concept: [Step](/docs/learn/why-hopper#step), [Agent Question](/docs/learn/steps
 
 ### `slashCommands` [#slashcommands]
 
-Optional ordered array of `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) (such as `["/browser"]` or a local skill command) activated for a single prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) turn. Omitting `slashCommands` or passing `[]` disables **Slash Commands** for the turn.
+Optional ordered array of `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) (such as a local skill command like `["/tdd"]`, or `["/browser"]` for attended **Runs**) activated for a single prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) turn. Omitting `slashCommands` or passing `[]` disables **Slash Commands** for the turn.
 
 ```json schema="SlashCommandsSchema"
-["/browser"]
+["/tdd"]
 ```
 
 When declared with one or more entries, Hopper sends `slashCommands.join(" ")` in ACP `prompt[0]` (preserving declared order) while keeping the full assembled payload shielded in `prompt[1]` (see [Assembly order](/docs/reference/templates-and-xml#assembly-order)). Declared commands apply strictly to that turn—they never persist across `session/resume` in `"shared"` **Pipelines**, and `isolated` summarization turns always run with `--disable-slash-commands`.

@@ -1,9 +1,9 @@
 ---
 title: Use Slash Commands and local skills
-description: Opt into agy slashCommands on prompt Steps and Outcome Handlers, configure /browser prerequisites, and keep repo-local and user-global skills reliable in worktree Workspaces.
+description: Opt into agy slashCommands on prompt Steps and Outcome Handlers, configure /browser for attended Runs, and keep repo-local and user-global skills reliable in worktree Workspaces.
 ---
 
-Opt into specific `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) (such as `/browser` or a local skill with `disable-model-invocation: true`), prepare `/browser` prerequisites, and keep locally installed skills working cleanly across [`"in-place"`](/docs/reference/config/workspace#mode-in-place) and [`"worktree"`](/docs/reference/config/workspace#mode-worktree) **Workspaces**.
+Opt into specific `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) (such as a local skill with `disable-model-invocation: true` or `/browser` for attended **Runs**), prepare attended `/browser` prerequisites, and keep locally installed skills working cleanly across [`"in-place"`](/docs/reference/config/workspace#mode-in-place) and [`"worktree"`](/docs/reference/config/workspace#mode-worktree) **Workspaces**.
 
 ## What this assumes
 
@@ -19,15 +19,15 @@ To activate one or more **Slash Commands** for a specific turn, declare [`slashC
 
 ```json schema="IsolatedPromptStepSchema"
 {
-  "name": "verify-browser",
+  "name": "implement",
   "type": "prompt",
   "model": "<primary-model-slug>",
   "permissions": "auto",
-  "timeoutSeconds": 600,
-  "slashCommands": ["/browser"],
+  "timeoutSeconds": 1200,
+  "slashCommands": ["/tdd"],
   "prompt": {
     "source": "file",
-    "path": ".hopper/prompts/verify-browser.md"
+    "path": ".hopper/prompts/implement.md"
   },
   "addToContext": {
     "mode": "summarize",
@@ -62,9 +62,15 @@ Prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) (`
 - Phase 3 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) validates entry syntax, uniqueness, and disallowed built-ins (see [Referential rules](/docs/reference/config/hopper-json#referential-rules)).
 - Phase 5 **Preflight** verifies each declared command against live `agy acp` and adds zero startup overhead when [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) is unused (see [Preflight phases](/docs/reference/config/hopper-json#preflight-phases)).
 
-## 2. Configure `/browser` prerequisites
+## 2. Configure `/browser` for attended runs
 
-When a **Pipeline** declares `"/browser"` in [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands), complete these three host prerequisites before running [`hopper issue`](/docs/reference/cli/issue) or [`hopper flow`](/docs/reference/cli/flow):
+<AnchorAlias id="2-configure-browser-prerequisites" />
+
+`agy`'s built-in `/browser` **Slash Command** attaches to your running local Chrome session and shows Chrome's 60-second **Allow** dialog on connection. That makes `/browser` suited for **attended** [`hopper issue`](/docs/reference/cli/issue) **Runs** (for example, inspecting pages with an existing authenticated profile) rather than unattended [`hopper flow`](/docs/reference/cli/flow) **Runs**.
+
+For unattended [`hopper flow`](/docs/reference/cli/flow) browser verification, configure a project-scoped, headless, isolated `chrome-devtools-mcp` stdio MCP server (`--headless --isolated`) instead of `["/browser"]` in [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands).
+
+When an attended **Pipeline** declares `"/browser"` in [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands), complete these three host prerequisites before running [`hopper issue`](/docs/reference/cli/issue):
 
 1. **Ensure `npx` is on `PATH`**: `agy` spawns `chrome-devtools-mcp` through `npx`. Phase 5 **Preflight** fails hard if `npx` is missing from `PATH`.
 2. **Allow local URLs in `~/.gemini/antigravity-cli/settings.json`**: Under [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), and [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) [Permission Modes](/docs/learn/steps-and-control-flow#permission-mode), Hopper auto-rejects interactive `session/request_permission` prompts. Add `"execute_url(localhost)"` and `"execute_url(127.0.0.1)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (or switch the turn to [`permissions: "dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip)):

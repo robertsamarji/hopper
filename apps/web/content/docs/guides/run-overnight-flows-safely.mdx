@@ -99,6 +99,7 @@ hopper flow --limit 3 --continue-on-error --yes
 - [`--limit`](/docs/reference/cli/flow#--limit) caps the total number of [Runs](/docs/learn/why-hopper#run) executed in the **Flow**.
 - [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) advances past non-systemic issue failures while still stopping on GitHub auth or rate-limit errors.
 - [`--yes`](/docs/reference/cli/flow#--yes) skips the start confirmation prompt. Mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) still fail cleanly with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds).
+- Avoid `["/browser"]` in [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) during unattended overnight **Flows** because Chrome prompts with an interactive 60-second **Allow** dialog on connection; see [Use Slash Commands and local skills](/docs/guides/use-slash-commands-and-skills) for attended vs. headless MCP guidance.
 
 ## 6. Triage results and preserved worktrees in the morning
 

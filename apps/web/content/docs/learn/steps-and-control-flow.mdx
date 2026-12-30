@@ -90,21 +90,21 @@ When a command failure needs no AI intervention—for example, re-running a flak
 
 ## Slash Command [#slash-command]
 
-Prompt bodies and GitHub issue descriptions frequently mention slash-prefixed words (such as `/plan`, `/browser`, or `/compact`). Letting `agy` expand arbitrary slash tokens from prompt text risks triggering unintended capabilities mid-turn, while blocking all slash commands makes it impossible to activate legitimate capabilities such as `/browser` or a local skill configured with `disable-model-invocation: true`.
+Prompt bodies and GitHub issue descriptions frequently mention slash-prefixed words (such as `/plan`, `/browser`, or `/compact`). Letting `agy` expand arbitrary slash tokens from prompt text risks triggering unintended capabilities mid-turn, while blocking all slash commands makes it impossible to activate legitimate capabilities such as a local skill configured with `disable-model-invocation: true` or `/browser`.
 
 A **Slash Command** is an opted-in `agy` command declared on [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) for a prompt [Step](/docs/learn/why-hopper#step) or prompt **Outcome Handler** ([`action: "prompt"`](/docs/reference/config/outcome-handlers#handler-prompt)) to activate a specific agent capability for that turn. When [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) is omitted or `[]`, Hopper shields the entire turn payload so no **Slash Command** can expand accidentally.
 
 ```json schema="SharedPromptStepSchema"
 {
-  "name": "verify-browser",
+  "name": "implement",
   "type": "prompt",
   "model": "<primary-model-slug>",
   "permissions": "auto",
-  "timeoutSeconds": 600,
-  "slashCommands": ["/browser"],
+  "timeoutSeconds": 1200,
+  "slashCommands": ["/tdd"],
   "prompt": {
     "source": "inline",
-    "text": "Verify the rendered web routes for issue #{{issue.number}}."
+    "text": "Implement issue #{{issue.number}} test-first."
   }
 }
 ```
