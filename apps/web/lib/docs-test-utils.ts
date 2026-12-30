@@ -69,6 +69,61 @@ export const EXPECTED_REFERENCE_DOCS_PAGES = [
   "templates-and-xml",
 ] as const;
 
+export const FULL_LEARN_ORDER = [
+  "why-hopper",
+  "steps-and-control-flow",
+  "context-and-conversations",
+  "hopper-config-and-preflight",
+  "flows-and-filtering",
+  "run-store",
+  "environment-and-starter-config",
+] as const;
+
+export const LEARN_ORDER_INDEX = new Map<string, number>(
+  FULL_LEARN_ORDER.map((slug, index) => [slug, index])
+);
+
+const LEARN_SLUG_LINK_PATTERN =
+  /\]\(\/docs\/learn\/(?<slug>[a-z0-9-]+)(?:#[^)]+)?\)/gu;
+
+const HEADING_ANCHOR_PATTERN = /^#{2,3}\s+.+\s+\[#(?<anchor>[a-z0-9-]+)\]$/gmu;
+const ACCORDION_OPEN_PATTERN = /<Accordion\b/gu;
+
+export const extractLearnHeadingAnchors = (mdx: string): string[] =>
+  Array.from(
+    mdx.matchAll(HEADING_ANCHOR_PATTERN),
+    (match) => match.groups?.anchor ?? ""
+  );
+
+export const extractLearnLinkSlugs = (mdx: string): string[] =>
+  Array.from(
+    mdx.matchAll(LEARN_SLUG_LINK_PATTERN),
+    (match) => match.groups?.slug ?? ""
+  );
+
+export const countLearnAccordions = (mdx: string): number =>
+  [...mdx.matchAll(ACCORDION_OPEN_PATTERN)].length;
+
+export const isAllowedLearnBlockHeader = (header: string): boolean => {
+  if (header === "mermaid" || header === "json hopper-config") {
+    return true;
+  }
+
+  if (SCHEMA_META_PATTERN.test(header)) {
+    return true;
+  }
+
+  const parts = header.split(/\s+/u).filter(Boolean);
+
+  if (parts.length < 2) {
+    return false;
+  }
+
+  const [, metaTag] = parts;
+
+  return metaTag === "cli" || metaTag === "output" || metaTag === "not-checked";
+};
+
 const DOCS_SUB_SCHEMAS = {
   CommandAddToContextSchema,
   CommandStepSchema,

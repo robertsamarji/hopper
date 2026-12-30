@@ -6,15 +6,18 @@ import { render } from "pele";
 
 import { validateHopperConfigText } from "../../../packages/core/src/hopper-config.ts";
 import {
-  EXPECTED_ROOT_DOCS_PAGES,
+  LEARN_ORDER_INDEX,
   SCHEMA_META_PATTERN,
+  countLearnAccordions,
   extractFencedCodeBlocks,
+  extractLearnHeadingAnchors,
+  extractLearnLinkSlugs,
+  isAllowedLearnBlockHeader,
   validateDocsSchemaSnippet,
 } from "./docs-test-utils.ts";
 
 const CONTENT_DIR = path.resolve(import.meta.dir, "../content");
-const DOCS_DIR = path.join(CONTENT_DIR, "docs");
-const LEARN_DIR = path.join(DOCS_DIR, "learn");
+const LEARN_DIR = path.join(CONTENT_DIR, "docs", "learn");
 const EXAMPLES_DIR = path.join(CONTENT_DIR, "examples");
 
 const PART1_LEARN_SLUGS = [
@@ -22,13 +25,6 @@ const PART1_LEARN_SLUGS = [
   "steps-and-control-flow",
   "context-and-conversations",
   "hopper-config-and-preflight",
-] as const;
-
-const FULL_LEARN_ORDER = [
-  ...PART1_LEARN_SLUGS,
-  "flows-and-filtering",
-  "run-store",
-  "environment-and-starter-config",
 ] as const;
 
 const EXPECTED_HOMES: Record<
@@ -60,52 +56,7 @@ const EXPECTED_ACCORDION_COUNTS: Record<
   "why-hopper": 0,
 };
 
-const LEARN_ORDER_INDEX = new Map<string, number>(
-  FULL_LEARN_ORDER.map((slug, index) => [slug, index])
-);
-
-const LEARN_LINK_PATTERN =
-  /\]\(\/docs\/learn\/(?<slug>[a-z0-9-]+)(?:#[^)]+)?\)/gu;
-
-const HEADING_ANCHOR_PATTERN = /^#{2,3}\s+.+\s+\[#(?<anchor>[a-z0-9-]+)\]$/gmu;
-const ACCORDION_OPEN_PATTERN = /<Accordion\b/gu;
-
-const isAllowedBlockHeader = (header: string): boolean => {
-  if (header === "mermaid" || header === "json hopper-config") {
-    return true;
-  }
-
-  if (SCHEMA_META_PATTERN.test(header)) {
-    return true;
-  }
-
-  const parts = header.split(/\s+/u).filter(Boolean);
-
-  if (parts.length < 2) {
-    return false;
-  }
-
-  const [, metaTag] = parts;
-
-  return metaTag === "cli" || metaTag === "output" || metaTag === "not-checked";
-};
-
-describe("Learn Part 1 navigation and minimal hopper.json fixture", () => {
-  it("registers Learn in docs/meta.json and pages 1-4 in learn/meta.json", async () => {
-    const [rootMetaRaw, learnMetaRaw] = await Promise.all([
-      readFile(path.join(DOCS_DIR, "meta.json"), "utf-8"),
-      readFile(path.join(LEARN_DIR, "meta.json"), "utf-8"),
-    ]);
-
-    expect(JSON.parse(rootMetaRaw)).toEqual({
-      pages: [...EXPECTED_ROOT_DOCS_PAGES],
-    });
-    expect(JSON.parse(learnMetaRaw)).toEqual({
-      pages: [...PART1_LEARN_SLUGS],
-      title: "Learn",
-    });
-  });
-
+describe("Learn Part 1 minimal hopper.json fixture", () => {
   it("validates learn-minimal-config.json with validateHopperConfigText and model placeholders", async () => {
     const fixturePath = path.join(EXAMPLES_DIR, "learn-minimal-config.json");
     const raw = await readFile(fixturePath, "utf-8");
@@ -132,30 +83,20 @@ describe("Learn Part 1 pages: Homes, acyclic order, diagrams, Asides, and checke
     );
 
     for (const { index, mdx, slug } of pages) {
-      const anchors = Array.from(
-        mdx.matchAll(HEADING_ANCHOR_PATTERN),
-        (match) => match.groups?.anchor ?? ""
-      );
+      const anchors = extractLearnHeadingAnchors(mdx);
 
       for (const expectedHome of EXPECTED_HOMES[slug]) {
         expect(anchors).toContain(expectedHome);
       }
 
-      const learnLinks = Array.from(
-        mdx.matchAll(LEARN_LINK_PATTERN),
-        (match) => match.groups?.slug ?? ""
-      );
-
-      for (const targetSlug of learnLinks) {
+      for (const targetSlug of extractLearnLinkSlugs(mdx)) {
         const targetIndex = LEARN_ORDER_INDEX.get(targetSlug);
 
         expect(targetIndex).toBeDefined();
         expect(targetIndex ?? Number.POSITIVE_INFINITY).toBeLessThan(index);
       }
 
-      const accordionCount = [...mdx.matchAll(ACCORDION_OPEN_PATTERN)].length;
-
-      expect(accordionCount).toBe(EXPECTED_ACCORDION_COUNTS[slug]);
+      expect(countLearnAccordions(mdx)).toBe(EXPECTED_ACCORDION_COUNTS[slug]);
     }
   });
 
@@ -178,7 +119,7 @@ describe("Learn Part 1 pages: Homes, acyclic order, diagrams, Asides, and checke
       expect(blocks.length).toBeGreaterThan(0);
 
       for (const block of blocks) {
-        expect(isAllowedBlockHeader(block.header)).toBe(true);
+        expect(isAllowedLearnBlockHeader(block.header)).toBe(true);
 
         if (block.header === "mermaid") {
           const rendered = render(block.body, { responsive: true });

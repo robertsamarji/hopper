@@ -1,0 +1,61 @@
+---
+title: Run Store
+description: Persist every Run locally in SQLite so you can inspect Step attempts, retries, Agent Questions, and failures interactively or as structured data.
+---
+
+Terminal scrollback disappears when a window closes or an overnight [Flow](/docs/learn/flows-and-filtering#flow) executes five [Runs](/docs/learn/why-hopper#run) in a row. Without durable local records, figuring out why a command [Step](/docs/learn/why-hopper#step) exhausted its retries or which [Agent Question](/docs/learn/steps-and-control-flow#agent-question) halted a **Run** means guessing or re-running from scratch.
+
+## Run Store [#run-store]
+
+The **Run Store** is the persisted local SQLite store where Hopper records **Runs** for later inspection and deletion.
+
+For every **Run**, the **Run Store** captures both the top-level **Run** header—issue snapshot, [Pipeline](/docs/learn/why-hopper#pipeline) name, [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), trigger (`issue` or `flow`), **Flow** ID, workspace metadata, resume lineage, timing, and terminal status—and every ordered **Step** execution, including command attempts, [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler), captured `stdout`/`stderr`, prompt summaries, responses, **Agent Questions**, and structured [Failure kinds](/docs/reference/cli/overview#failure-kinds).
+
+### Inspecting Runs interactively and from the CLI
+
+In an interactive terminal, run [`hopper runs`](/docs/reference/cli/runs) to open the full-screen OpenTUI viewer scoped to the current repository's `origin`:
+
+```bash cli
+hopper runs
+```
+
+Filter the list by status, issue number, **Flow** ID, or across all repositories using [`--status`](/docs/reference/cli/runs#--status), [`--limit`](/docs/reference/cli/runs#--limit), [`--issue`](/docs/reference/cli/runs#--issue), [`--flow`](/docs/reference/cli/runs#--flow), and [`--all`](/docs/reference/cli/runs#--all):
+
+```bash cli
+hopper runs --status failed --limit 10
+hopper runs --issue 42
+hopper runs --flow flow_01js9f4k
+hopper runs --all --limit 20
+```
+
+To inspect a single **Run** directly—or pipe deterministic output into scripts or an agent prompt—use [`hopper runs show`](/docs/reference/cli/runs#runs-show) and [`--format`](/docs/reference/cli/overview#--format) (`json`, `yaml`, `toon`, or `md`):
+
+```bash cli
+hopper runs show run_01js9f4k
+hopper runs show run_01js9f4k --format json
+```
+
+### Resuming and cleaning up recorded Runs
+
+Because the **Run Store** persists completed **Steps**, [Run Context](/docs/learn/context-and-conversations#run-context), and workspace paths, you can resume an incomplete **Run** with [`hopper issue --resume`](/docs/reference/cli/issue#--resume) or an incomplete **Flow** with [`hopper flow --resume`](/docs/reference/cli/flow#--resume) without re-running finished work.
+
+When you no longer need old records, remove individual **Runs** or an entire **Flow** with [`hopper runs delete`](/docs/reference/cli/runs#runs-delete), [`--flow`](/docs/reference/cli/runs#runs-delete-flow), and [`--yes`](/docs/reference/cli/runs#runs-delete-yes):
+
+```bash cli
+hopper runs delete run_01js9f4k --yes
+hopper runs delete --flow flow_01js9f4k --yes
+```
+
+<Accordions>
+  <Accordion title="SQLite WAL storage, file permissions, and XDG_STATE_HOME">
+    Hopper stores the **Run Store** in `$XDG_STATE_HOME/hopper/runs.db` (default `~/.local/state/hopper/runs.db`) on both macOS and glibc Linux. The directory is created with mode `0700`, the database file with mode `0600`, and SQLite runs in WAL mode with a 5-second busy timeout so inspection commands can read safely while a **Run** is active. Override the storage root with [`XDG_STATE_HOME`](/docs/reference/environment-and-paths#xdg-state-home), disable ANSI colors with [`NO_COLOR`](/docs/reference/environment-and-paths#no-color), or run under [`CI`](/docs/reference/environment-and-paths#ci) to bypass the interactive OpenTUI automatically.
+  </Accordion>
+  <Accordion title="Secret redaction and 65,536-character capture truncation">
+    Before writing any **Step** payload to `runs.db`, Hopper redacts known GitHub tokens and secret patterns to `[REDACTED]`. Large text captures (`stdout`, `stderr`, prompt responses, and summaries) are bounded to 65,536 characters with explicit truncation metadata so verbose test output stays inspectable without bloating the SQLite file.
+  </Accordion>
+  <Accordion title="Degraded mode when the Run Store is unavailable">
+    Recording **Runs** never blocks shipping code. If Hopper cannot open or write `runs.db` (for example, due to directory permissions, a full disk, or an external lock), it writes a degradation warning to `stderr`, notes the degraded state in progress output, and finishes the **Run** or **Flow** normally.
+  </Accordion>
+</Accordions>
+
+With the **Run Store** recording every execution locally, the final layer is how Hopper is installed, authenticated, and scaffolded on your machine.

@@ -1,0 +1,71 @@
+---
+title: Environment and Starter Config
+description: Understand how Hopper handles local Installation, the Credentials Store, Setup readiness checks, and scaffolding a Starter Config.
+---
+
+Running automated [Pipelines](/docs/learn/why-hopper#pipeline) across repositories depends on four local foundations: a standalone executable on your machine, a user-scoped place for secrets that never leaks into Git, a repeatable readiness check for external tools (`gh` and `agy`), and a working project configuration you do not have to write by hand.
+
+## Installation [#installation]
+
+Cloning a repository and maintaining a runtime toolchain manually slows down local installation and makes upgrades inconsistent across machines.
+
+**Installation** is putting the standalone `hopper` executable onto a developer's machine (macOS `darwin-arm64`/`darwin-x64` or glibc Linux `linux-x64`/`linux-arm64`):
+
+```sh cli
+curl -fsSL https://raw.githubusercontent.com/robertsamarji/hopper/main/install.sh | sh
+```
+
+Confirm the executable is on your `PATH` with [`hopper --version`](/docs/reference/cli/overview#--version). Once installed, manage the binary lifecycle directly with [`hopper upgrade`](/docs/reference/cli/upgrade) and [`hopper uninstall`](/docs/reference/cli/uninstall).
+
+<Accordions>
+  <Accordion title="Checksum verification, installer env vars, and lifecycle commands">
+    `install.sh` downloads the platform archive and `checksums.txt` from GitHub Releases, verifies the SHA-256 checksum, and atomically installs `hopper` with mode `0755` into `~/.local/bin/hopper`. Customize installations with [`HOPPER_VERSION`](/docs/reference/environment-and-paths#hopper-version), [`HOPPER_INSTALL_DIR`](/docs/reference/environment-and-paths#hopper-install-dir), and [`HOPPER_RELEASES_URL`](/docs/reference/environment-and-paths#hopper-releases-url). Standalone binaries run a non-blocking 24-hour update check cached under [`XDG_CACHE_HOME`](/docs/reference/environment-and-paths#xdg-cache-home), which you can disable with [`HOPPER_NO_UPDATE_CHECK`](/docs/reference/environment-and-paths#hopper-no-update-check). Running [`hopper uninstall`](/docs/reference/cli/uninstall) removes the binary and update cache while preserving local state; pass [`--purge`](/docs/reference/cli/uninstall#--purge) to also remove your local credentials, [Run Store](/docs/learn/run-store#run-store), and preserved worktrees.
+  </Accordion>
+</Accordions>
+
+## Credentials Store [#credentials-store]
+
+Putting a personal GitHub token inside a project's [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) risks committing secrets to version control, while exporting a token in every new shell is easy to forget.
+
+The **Credentials Store** is the user-level store (`$XDG_DATA_HOME/hopper/credentials.json`, default `~/.local/share/hopper/credentials.json`) where Hopper persists local secrets across projects. Unlike `hopper.json`, which is project-scoped and committed to Git, the **Credentials Store** lives outside any repository with private file permissions and applies across every project on your machine.
+
+<Accordions>
+  <Accordion title="File permissions, 6-step GitHub auth precedence, and child GH_TOKEN injection">
+    Hopper creates the **Credentials Store** directory with mode `0700` and `credentials.json` with mode `0600` (overridable via [`XDG_DATA_HOME`](/docs/reference/environment-and-paths#xdg-data-home)). When authenticating with `github.com`, Hopper follows a strict 6-step [GitHub auth precedence](/docs/reference/environment-and-paths#github-auth-precedence): [`HOPPER_GH_TOKEN`](/docs/reference/environment-and-paths#hopper-gh-token) in the shell environment, `HOPPER_GH_TOKEN` in project `.env`, the **Credentials Store**, [`GH_TOKEN`](/docs/reference/environment-and-paths#gh-token), [`GITHUB_TOKEN`](/docs/reference/environment-and-paths#github-token), and finally an active `gh auth` session. Whenever a token resolves from sources 1–5, Hopper injects `GH_TOKEN` into child command [Steps](/docs/learn/why-hopper#step) and `agy` turns so `gh` commands share the same identity. Clear the stored token at any time with [`hopper setup --reset`](/docs/reference/cli/setup#--reset).
+  </Accordion>
+</Accordions>
+
+## Setup [#setup]
+
+Even after **Installation**, a missing `gh` executable, an outdated `agy` CLI, or an expired login will cause [Preflight](/docs/learn/hopper-config-and-preflight#preflight) to fail when you start your first [Run](/docs/learn/why-hopper#run).
+
+**Setup** is configuring Hopper's local credentials in the **Credentials Store**, verifying its required external tools (`gh` and `agy >= 1.6.4`), and optionally scaffolding a project configuration via [`hopper setup`](/docs/reference/cli/setup):
+
+```bash cli
+hopper setup
+hopper setup --status
+```
+
+Use [`--status`](/docs/reference/cli/setup#--status) for a read-only readiness check before a [Flow](/docs/learn/flows-and-filtering#flow) or in scripts. On SSH or headless machines, ingest a GitHub token safely without shell history via [`--github-token-stdin`](/docs/reference/cli/setup#--github-token-stdin) and forward browserless login to `agy` via [`--no-browser`](/docs/reference/cli/setup#--no-browser).
+
+## Starter Config [#starter-config]
+
+Authoring a multi-[Step](/docs/learn/why-hopper#step) `hopper.json` and every companion prompt file from scratch takes time and makes it easy to miss [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler), [Flow Filters](/docs/learn/flows-and-filtering#flow-filter), or safe [Permission Modes](/docs/learn/steps-and-control-flow#permission-mode).
+
+A **Starter Config** is a packaged, ready-to-use [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) (`hopper.json`) and its companion prompt files (`.hopper/prompts/*.md`) that Hopper scaffolds into a project via standalone [`hopper init`](/docs/reference/cli/init) (or optionally at the end of interactive **Setup**).
+
+The **Starter Config** declares two complete `implement → check → typecheck → test → review → address-review → verify → final-checks → ship` **Pipelines**—`implement-and-ship-isolated` (the default, using [`"isolated"`](/docs/reference/config/pipelines-and-steps#conversation-isolated) [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode)) and `implement-and-ship-shared` (using [`"shared"`](/docs/reference/config/pipelines-and-steps#conversation-shared) **Conversation Mode**). Expand the fold below to inspect the canonical generated `hopper.json`.
+
+<Accordions>
+  <Accordion title="Full hopper.json">
+    <include lang="json" meta='hopper-config title="hopper.json"'>../../examples/starter-config.json</include>
+  </Accordion>
+</Accordions>
+
+<Accordions>
+  <Accordion title="Package script detection, companion prompts, and hopper init flags">
+    [`hopper init`](/docs/reference/cli/init) inspects `package.json` to populate `check`, `typecheck`, `test`, and `final-checks` (falling back to default Bun commands with actionable warnings when scripts are absent), validates selected model slugs against live `agy models`, and writes nine `.hopper/prompts/*.md` files alongside `hopper.json`. Preview changes without writing using [`--dry-run`](/docs/reference/cli/init#--dry-run), automate scaffolding with [`--yes`](/docs/reference/cli/init#--yes), overwrite existing files with [`--force`](/docs/reference/cli/init#--force), or pin defaults via [`--default-pipeline`](/docs/reference/cli/init#--default-pipeline), [`--model`](/docs/reference/cli/init#--model), and [`--summarizer-model`](/docs/reference/cli/init#--summarizer-model).
+  </Accordion>
+</Accordions>
+
+You have now covered every Hopper concept—from **Pipelines**, **Steps**, and **Runs** through **Flows**, the **Run Store**, and local **Environment** and **Starter Config**. Continue to the [Quick Start](/docs/quick-start) to run your first issue, explore task [Guides](/docs/guides/run-overnight-flows-safely), or look up exact flags and schemas in the [Reference](/docs/reference/cli/overview).
