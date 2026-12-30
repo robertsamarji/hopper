@@ -516,7 +516,7 @@ Replace `<primary-model-slug>` and `<summarizer-model-slug>` with exact model sl
 
 Every `hopper.json` requires a top-level `workspace` object selecting how each **Run** executes:
 
-- **`"mode": "worktree"` (recommended)**: Before executing **Steps**, Hopper resolves the base branch, runs `git fetch origin <base>` and `git worktree prune`, creates a detached linked worktree at `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` pointing at `origin/<base>`, copies any present `copyFiles`, and runs `setup`. Every command **Step** and `agy` turn executes inside the worktree with `HOPPER_WORKSPACE_MODE=worktree` and `HOPPER_BASE_BRANCH=<base>` set, and `agy` receives `--add-dir <gitCommonDir>` so sandboxed `auto` turns can run `git status` and `git diff` without accessing your main checkout.
+- **`"mode": "worktree"` (recommended)**: Before executing **Steps**, Hopper resolves the base branch, runs `git fetch origin <base>` and `git worktree prune`, creates a detached linked worktree at `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` pointing at `origin/<base>`, copies any present `copyFiles`, and runs `setup`. Every command **Step** and `agy` turn executes inside the worktree with `HOPPER_WORKSPACE_MODE=worktree` and `HOPPER_BASE_BRANCH=<base>` set. Hopper passes `agy --add-dir <gitCommonDir>` strictly on `permissions: "auto"` prompt **Steps** and prompt **Outcome Handlers** (omitting it on `plan`, `accept-edits`, `dangerously-skip`, and `isolated` summarization turns) so sandboxed `auto` turns can run `git status` and `git diff` against the shared `.git` directory without triggering upward-walk denials on non-`auto` turns.
 - **`"mode": "in-place"`**: Opt-out mode that executes directly in the main repository checkout with `HOPPER_WORKSPACE_MODE=in-place` (without setting `HOPPER_BASE_BRANCH`), skipping worktree creation and post-**Run** git hygiene checks.
 
 | Field (`worktree` only) | Options | Behavior |
@@ -549,10 +549,11 @@ Each prompt Step requires:
 | `model` | Exact case-sensitive slug from `agy models` (models encode their own reasoning/thinking tier). |
 | `permissions` | `"plan"`, `"accept-edits"`, `"auto"`, or `"dangerously-skip"`. |
 | `timeoutSeconds` | Positive integer (`>= 1`). Active execution time — pauses while awaiting human input on a mid-step Agent Question. |
+| `slashCommands` | Optional ordered array of `agy` **Slash Commands** (for example `["/browser"]` or a local skill command) activated for this turn (`[]` or omitted disables slash commands). |
 | `prompt` | `{ "source": "inline", "text": "..." }` or `{ "source": "file", "path": "relative/path.md" }` (must stay inside the project root). |
 | `addToContext` | Required on `isolated` Pipelines (`none` or `summarize`); forbidden on `shared` Pipelines. |
 
-Payloads whose trimmed text starts with `/` are automatically wrapped in `<hopper-prompt>` so leading slashes never trigger `agy` slash commands unintentionally.
+Every `agy acp` prompt turn is sent unconditionally as two text `ContentBlock`s: `prompt[0]` carries `slashCommands.join(" ")` (preserving declared order, scoped strictly to that turn) or the non-slash `<hopper-turn />` sentinel when `slashCommands` is omitted or `[]`, while `prompt[1]` carries the full assembled payload completely shielded from unintended built-in or skill slash-command expansion. `isolated` summarization turns always run with `--disable-slash-commands`.
 
 ### Command Steps & Outcome Handlers
 
@@ -570,8 +571,17 @@ Each command Step runs via `/bin/sh -c <command>` with a wall-clock `timeoutSeco
 | `{ "action": "stop", "outcome": "success" \| "fail" }` | `onSuccess`, `onFail`, `then` | End the Run immediately with the specified outcome. |
 | `{ "action": "retry", "maxRetries": <n> }` | `onFail`, `onFail.*.then` | Re-run the command Step up to `maxRetries` times. |
 | `{ "action": "jump", "target": "<step-name>", "maxJumps": <n> }` | `onSuccess`, `onFail`, `then` | Jump forward or backward to another Step in the same Pipeline (bounded by `maxJumps`). |
-| `{ "action": "prompt", "model", "permissions", "timeoutSeconds", "prompt", "maxOutputChars", "then" }` | `onSuccess`, `onFail` | Run an agent prompt (with redacted tail output up to `maxOutputChars`), then execute `then`. |
+| `{ "action": "prompt", "model", "permissions", "timeoutSeconds", "slashCommands"?, "prompt", "maxOutputChars", "then" }` | `onSuccess`, `onFail` | Run an agent prompt (with optional per-turn `slashCommands` and redacted tail output up to `maxOutputChars`), then execute `then`. |
 | `{ "action": "command", "command", "timeoutSeconds", "then" }` | `onSuccess`, `onFail` | Run a follow-up shell command (stops the Run if the handler command itself fails), then execute `then`. |
+
+### Slash Commands & Local Skills
+
+- **Opt-in `slashCommands`**: Add optional `slashCommands: string[]` to any prompt **Step** or prompt **Outcome Handler** to activate capabilities such as `"/browser"` or a local skill with `disable-model-invocation: true`. Commands are scoped strictly to that turn (never persisted across `session/resume` in `shared` **Pipelines**). Phase 3 validates each entry against `^/[A-Za-z0-9][A-Za-z0-9._:-]*$`, rejects case-insensitive duplicates, and statically rejects 9 interactive/meta built-ins (`/goal`, `/compact`, `/schedule`, `/swarm`, `/teamwork`, `/learn`, `/usage`, `/plan`, `/grill-me`).
+- **`/browser` prerequisites**: Ensure `npx` is on `PATH` (hard-checked in Phase 5), add `"execute_url(localhost)"` and `"execute_url(127.0.0.1)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` when running `/browser` under `plan`/`accept-edits`/`auto` (or switch the turn to `permissions: "dangerously-skip"`), and pre-launch local Chrome `v144+` with remote debugging enabled (approving its 60-second **Allow** dialog on first connection).
+- **Locally installed skills (zero-config)**:
+  - Install user-global skills under `~/.gemini/config/skills/` so `agy` can read them across all **Permission Modes** (`~/.agents/skills/` and `~/.gemini/skills/` can hit `permission-denied` under `plan`/`accept-edits`).
+  - Git-tracked repo-local skills (`.agents/skills/`, `.agents/skills.json`) are checked out into worktrees automatically; list gitignored local skills or `.agents/skills.json` in `workspace.copyFiles` (avoiding symlinks that escape the repository root).
+  - In `worktree` mode, `agy 1.6.5` walks upward from `<main-repo>/.git` into `<main-repo>` during `permissions: "auto"` turns. Hopper prints a non-blocking startup notice whenever the selected **Pipeline** has an `auto` turn and your main checkout diverges from `origin/<base>` across `.agents/skills`, `.agent/skills`, `_agents/skills`, `_agent/skills`, `.agents/skills.json`, or `AGENTS.md`.
 
 ### Template Variables & Automatic Issue Context
 
@@ -601,9 +611,9 @@ Every `hopper issue` and `hopper flow` invocation validates your configuration b
 
 1. **Discovery & UTF-8 read** — locates `hopper.json` at `<git-root>` (or `<cwd>`).
 2. **Strict JSON parse & `version: 1` gate** — rejects malformed JSON and unsupported versions.
-3. **Static schema & referential integrity** — strict object keys (`additionalProperties: false`), `defaultPipeline` exists, unique Step names, valid non-self `jump.target`, no duplicate or overlapping Flow Filter Labels/Issue Types, lexical prompt path and `workspace.copyFiles` containment.
+3. **Static schema & referential integrity** — strict object keys (`additionalProperties: false`), `defaultPipeline` exists, unique Step names, valid non-self `jump.target`, no duplicate or overlapping Flow Filter Labels/Issue Types, lexical prompt path and `workspace.copyFiles` containment, and `slashCommands` syntax, uniqueness, and disallowed built-in checks.
 4. **Local filesystem preflight** — resolves symlinks to verify every prompt file stays inside the project root, exists, and is non-empty UTF-8.
-5. **Live `agy` preflight** (selected Pipeline only; skipped for command-only Pipelines and `hopper flow --dry-run`) — verifies `agy >= 1.6.4`, active `agy login`, and exact `agy models` slug matches.
+5. **Live `agy` preflight** (selected Pipeline only; skipped for command-only Pipelines and `hopper flow --dry-run`) — verifies `agy >= 1.6.4`, active `agy login`, and exact `agy models` slug matches. When the selected Pipeline declares non-empty `slashCommands` (zero overhead when unused), runs a single `agy acp` `available_commands_update` discovery probe (hard-failing on unadvertised commands), hard-fails if `/browser` is used without `npx` on `PATH`, and emits a non-blocking warning if `/browser` runs under non-bypass permissions without an `execute_url(...)` rule in `~/.gemini/antigravity-cli/settings.json`.
 
 ---
 

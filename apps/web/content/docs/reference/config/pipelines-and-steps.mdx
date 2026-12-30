@@ -16,6 +16,7 @@ Each entry in [`pipelines`](/docs/reference/config/hopper-json#pipelines) declar
 | [`model`](#model) | Prompt **Steps** | `string` | Required | Exact case-sensitive `agy models` slug for the prompt turn. |
 | [`permissions`](#permissions) | Prompt **Steps** | `"plan" \| "accept-edits" \| "auto" \| "dangerously-skip"` | Required | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) applied to the `agy acp` turn. |
 | [`timeoutSeconds`](#timeoutseconds) | All **Steps** | `integer >= 1` | Required | Active execution timeout for prompt **Steps**; wall-clock timeout for command **Steps**. |
+| [`slashCommands`](#slashcommands) | Prompt **Steps** | `string[]` | Optional | Ordered list of opted-in `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) activated for this turn (`[]` or omitted disables **Slash Commands**). |
 | [`prompt`](#prompt) | Prompt **Steps** | `PromptSource` | Required | Inline prompt text or project-relative prompt file reference. |
 | [`addToContext`](#addtocontext) | Isolated prompt **Steps**, all command **Steps** | `object` (`mode` union) | Conditional | Controls what the **Step** appends to [Run Context](/docs/learn/context-and-conversations#run-context). Forbidden on `shared` prompt **Steps**. |
 | [`command`](#command) | Command **Steps** | `string` | Required | Shell command executed via `/bin/sh -c`. |
@@ -107,9 +108,30 @@ Required positive integer (`>= 1`) setting the maximum execution duration in sec
 
 Concept: [Step](/docs/learn/why-hopper#step), [Agent Question](/docs/learn/steps-and-control-flow#agent-question).
 
+### `slashCommands` [#slashcommands]
+
+Optional ordered array of `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) (such as `["/browser"]` or a local skill command) activated for a single prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) turn. Omitting `slashCommands` or passing `[]` disables **Slash Commands** for the turn.
+
+```json schema="SlashCommandsSchema"
+["/browser"]
+```
+
+When declared with one or more entries, Hopper sends `slashCommands.join(" ")` in ACP `prompt[0]` (preserving declared order) while keeping the full assembled payload shielded in `prompt[1]` (see [Assembly order](/docs/reference/templates-and-xml#assembly-order)). Declared commands apply strictly to that turn—they never persist across `session/resume` in `"shared"` **Pipelines**, and `isolated` summarization turns always run with `--disable-slash-commands`.
+
+Phase 3 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) enforces entry syntax, per-turn uniqueness, and disallowed built-ins (see [Referential rules](/docs/reference/config/hopper-json#referential-rules)). Phase 5 verifies live command availability and `/browser` prerequisites (see [Preflight phases](/docs/reference/config/hopper-json#preflight-phases)).
+
+| Rule | Value |
+| --- | --- |
+| Type | `string[]` (`SlashCommandsSchema`, optional; `[]` allowed) |
+| Entry pattern | `^/[A-Za-z0-9][A-Za-z0-9._:-]*$` |
+| Uniqueness | Case-insensitively unique per turn |
+| Disallowed built-ins | `/goal`, `/compact`, `/schedule`, `/swarm`, `/teamwork`, `/learn`, `/usage`, `/plan`, `/grill-me` |
+| Scope | Per-turn only (prompt **Steps** and prompt **Outcome Handlers**; never `isolated` summarization) |
+| Concept | [Slash Command](/docs/learn/steps-and-control-flow#slash-command), [Preflight](/docs/learn/hopper-config-and-preflight#preflight) |
+
 ### `prompt` [#prompt]
 
-Required discriminated union on `source` providing the prompt text for a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Supports [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) substitution. Payloads whose trimmed text starts with `/` are automatically wrapped in [`<hopper-prompt>`](/docs/reference/templates-and-xml#hopper-prompt) so leading slashes do not invoke `agy` slash commands. Supported variants: [`"inline"`](#prompt-inline) and [`"file"`](#prompt-file).
+Required discriminated union on `source` providing the prompt text for a prompt **Step** or prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Supports [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) substitution. Every `agy acp` prompt turn is unconditionally assembled as two text `ContentBlock`s: `prompt[0]` carries opted-in [`slashCommands`](#slashcommands) (or the [`<hopper-turn />`](/docs/reference/templates-and-xml#hopper-turn) sentinel when omitted or `[]`), and `prompt[1]` carries the full assembled payload completely shielded from unintended slash-command expansion. Supported variants: [`"inline"`](#prompt-inline) and [`"file"`](#prompt-file).
 
 | Rule | Value |
 | --- | --- |

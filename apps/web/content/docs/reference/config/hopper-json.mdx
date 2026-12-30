@@ -173,7 +173,7 @@ Every [`hopper issue`](/docs/reference/cli/issue) and [`hopper flow`](/docs/refe
 | Phase 2 | JSON Parse & Version Gate | Parses strict JSON (no comments or trailing commas), verifies the root is a plain object, and requires `"version": 1`. |
 | Phase 3 | Static Schema & Referential Integrity | Validates the full Zod schema (`additionalProperties: false`) and checks all cross-field [Referential rules](#referential-rules). |
 | Phase 4 | Local Filesystem Preflight | Resolves symlinks for every `prompt` file path across all **Pipelines**, verifies each target stays strictly inside the project root, is a regular file, and is non-empty valid UTF-8. |
-| Phase 5 | Live `agy` Preflight | Runs for the selected **Pipeline** only. Skipped for command-only **Pipelines** and `hopper flow --dry-run`. Verifies `agy >= 1.6.4`, active `agy login`, and exact case-sensitive `agy models` slug matches. |
+| Phase 5 | Live `agy` Preflight | Runs for the selected **Pipeline** only (skipped for command-only **Pipelines** and `hopper flow --dry-run`). Verifies `agy >= 1.6.4`, active `agy login`, and exact case-sensitive `agy models` slug matches. When non-empty [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) are declared (zero overhead when unused), runs a single `agy acp` `available_commands_update` probe (hard-failing on unadvertised commands), hard-fails if `/browser` lacks `npx` on `PATH`, and warns if `/browser` runs under non-bypass permissions without an `execute_url(...)` rule in `~/.gemini/antigravity-cli/settings.json`. |
 
 Between Phase 3 and Phase 4, Hopper enforces the **Pipeline Selection Gate**, confirming that `--pipeline <name>` (when provided) matches a declared case-sensitive key in [`pipelines`](#pipelines).
 
@@ -191,6 +191,9 @@ Phase 3 enforces these cross-field rules in addition to structural JSON Schema c
 | No duplicate **Labels** | `flow.includeLabels.labels`, `flow.excludeLabels.labels` | Rejects case-insensitive duplicates within either list. |
 | No overlapping **Labels** | `flow.includeLabels.labels` vs `flow.excludeLabels.labels` | Rejects any **Label** appearing in both lists (case-insensitive). |
 | No duplicate **Issue Types** | `flow.excludeIssueTypes.types` | Rejects case-insensitive duplicates in `types`. |
+| Valid **Slash Command** syntax | `slashCommands[]` (prompt **Steps** & prompt **Outcome Handlers**) | Every entry must match `^/[A-Za-z0-9][A-Za-z0-9._:-]*$` (leading `/`, ASCII alphanumeric start, no whitespace or nested slashes); `[]` is allowed. |
+| No duplicate **Slash Commands** | `slashCommands[]` | Rejects case-insensitive duplicates within the same turn's `slashCommands` array. |
+| Disallowed built-in **Slash Commands** | `slashCommands[]` | Statically rejects 9 meta/interactive/redundant built-ins (case-insensitive): `/goal`, `/compact`, `/schedule`, `/swarm`, `/teamwork`, `/learn`, `/usage`, `/plan`, and `/grill-me`. |
 
 ## Examples
 
