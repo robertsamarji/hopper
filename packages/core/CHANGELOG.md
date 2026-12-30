@@ -1,5 +1,11 @@
 # @hopper/core
 
+## 0.5.0
+
+### Minor Changes
+
+- Add slash commands support (`slashCommands` schema, two-block ACP prompts, Phase 5 slash-command and `/browser` preflight, run/TUI persistence and display, live E2E suites, and docs) and scope worktree `--add-dir` to auto turns.
+
 ## 0.4.1
 
 ### Patch Changes
