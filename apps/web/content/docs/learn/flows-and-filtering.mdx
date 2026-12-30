@@ -1,0 +1,104 @@
+---
+title: Flows and filtering
+description: Classify GitHub issues with Labels and Issue Types, define eligibility rules in a Flow Filter, and orchestrate sequential unattended Runs with a Flow.
+---
+
+Running [`hopper issue`](/docs/reference/cli/issue) by hand works for a single ticket, but a real backlog mixes ready engineering tasks with untriaged bugs, epics, human-only decisions, and blocked sub-issues. Pointing automation blindly at every open issue wastes compute and produces pull requests for work that is not ready. Hopper solves backlog selection with explicit GitHub issue metadata rules and sequential multi-issue orchestration.
+
+## Label [#label]
+
+Without an explicit triage signal on each ticket, automation cannot tell whether an open issue is ready for an agent, waiting on product clarification, or reserved for a human maintainer.
+
+A **Label** is a GitHub repository label attached to an issue. Hopper matches **Labels** case-insensitively to include ready tickets and exclude untriaged or human-owned work. For example, a repository can mark agent-ready tickets with `ready-for-agent` while keeping `needs-triage`, `needs-info`, `ready-for-human`, and `wontfix` out of automated queues.
+
+## Issue Type [#issue-type]
+
+Teams often track high-level epics, bugs, and tasks with GitHub's native issue classification rather than duplicating those classifications as **Labels**. Relying on **Labels** alone leaves high-level planning issues exposed to automated execution if someone forgets an exclusion **Label**.
+
+An **Issue Type** is a native GitHub classification assigned to an issue—such as `Bug`, `Task`, `Feature`, or `Epic`—distinct from **Labels**. Hopper matches **Issue Types** case-insensitively so you can exclude broad planning classifications like `Epic` without touching your **Label** taxonomy. Issues with no assigned **Issue Type** are never excluded by **Issue Type** rules.
+
+## Flow Filter [#flow-filter]
+
+Encoding issue selection rules in ad-hoc shell scripts or `gh issue list` queries drifts across teammates and makes it easy to accidentally run an agent against a parent spec or a blocked sub-issue.
+
+A **Flow Filter** is the project-wide set of rules declared under [`flow`](/docs/reference/config/hopper-json#flow) in [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) that determines which open GitHub issues are eligible for automated execution and triggers exclusion warnings on [`hopper issue`](/docs/reference/cli/issue).
+
+A **Flow Filter** combines five required rules:
+
+- [`includeLabels`](/docs/reference/config/flow-filter#includelabels): requires [`"all"`](/docs/reference/config/flow-filter#includelabels-all) open issues, [`"match-all"`](/docs/reference/config/flow-filter#includelabels-match-all) listed **Labels**, or [`"match-any"`](/docs/reference/config/flow-filter#includelabels-match-any) listed **Label**.
+- [`excludeLabels`](/docs/reference/config/flow-filter#excludelabels): disables **Label** exclusions with [`"none"`](/docs/reference/config/flow-filter#excludelabels-none) or excludes issues carrying [`"any"`](/docs/reference/config/flow-filter#excludelabels-any) listed **Label**.
+- [`skipParentIssues`](/docs/reference/config/flow-filter#skipparentissues): when `true`, skips any issue that has one or more native GitHub sub-issues so automation works leaf tickets instead of parent epics.
+- [`skipBlockedIssues`](/docs/reference/config/flow-filter#skipblockedissues): when `true`, skips any issue with open native GitHub `blockedBy` dependencies.
+- [`excludeIssueTypes`](/docs/reference/config/flow-filter#excludeissuetypes): disables **Issue Type** exclusions with [`"none"`](/docs/reference/config/flow-filter#excludeissuetypes-none) or excludes issues matching [`"any"`](/docs/reference/config/flow-filter#excludeissuetypes-any) listed **Issue Type**.
+
+Here is a complete `flow` block that selects `ready-for-agent` tickets, excludes triage and human-only **Labels**, skips parent and blocked issues, and excludes `Epic` **Issue Types**:
+
+```json schema="FlowFilterSchema"
+{
+  "includeLabels": {
+    "mode": "match-any",
+    "labels": ["ready-for-agent"]
+  },
+  "excludeLabels": {
+    "mode": "any",
+    "labels": ["needs-triage", "needs-info", "ready-for-human", "wontfix"]
+  },
+  "skipParentIssues": true,
+  "skipBlockedIssues": true,
+  "excludeIssueTypes": {
+    "mode": "any",
+    "types": ["Epic"]
+  }
+}
+```
+
+Expand the fold below to inspect a complete, validated `hopper.json` pairing this **Flow Filter** with a [Pipeline](/docs/learn/why-hopper#pipeline).
+
+<Accordions>
+  <Accordion title="Full hopper.json">
+    <include lang="json" meta='hopper-config title="hopper.json"'>../../examples/learn-flow-filter.json</include>
+  </Accordion>
+</Accordions>
+
+<Accordions>
+  <Accordion title="How Flow Filter precedence and single-issue warnings work">
+    All **Label** and **Issue Type** comparisons are case-insensitive, and exclusion rules always take precedence over [`includeLabels`](/docs/reference/config/flow-filter#includelabels). During [Preflight](/docs/learn/hopper-config-and-preflight#preflight), Hopper rejects duplicate entries inside `includeLabels.labels`, `excludeLabels.labels`, or `excludeIssueTypes.types`, as well as any **Label** that appears in both `includeLabels` and `excludeLabels`. When you run [`hopper issue`](/docs/reference/cli/issue) directly against a single issue that fails the **Flow Filter**, Hopper prints an exclusion warning and asks for confirmation rather than silently blocking your manual override.
+  </Accordion>
+</Accordions>
+
+## Flow [#flow]
+
+Even with a crisp **Flow Filter**, chaining multiple [Runs](/docs/learn/why-hopper#run) in a shell loop leaves you without dry-run previews, bounded execution limits, unattended [Agent Question](/docs/learn/steps-and-control-flow#agent-question) guards, or queue re-evaluation as sub-issues finish and unblock downstream work.
+
+A **Flow** is a single execution of [`hopper flow`](/docs/reference/cli/flow) that orchestrates sequential **Runs** of a [Pipeline](/docs/learn/why-hopper#pipeline) across eligible open GitHub issues matched by the **Flow Filter**:
+
+```mermaid
+flowchart TD
+  open["Open GitHub issues"] --> filter["Evaluate Flow Filter"]
+  filter -->|"Excluded by Label, Issue Type, parent, or blocker"| skip["Skip issue"]
+  filter -->|"Eligible (oldest issue first)"| run["Execute Pipeline Run"]
+  run --> next{"More eligible issues and below --limit?"}
+  next -->|"Yes (re-query open issues)"| filter
+  next -->|"No or stop condition"| done["Finish Flow summary"]
+```
+
+Always preview the eligible queue first with [`--dry-run`](/docs/reference/cli/flow#--dry-run), then bound your first **Flow** with [`--limit`](/docs/reference/cli/flow#--limit):
+
+```bash cli
+hopper flow --dry-run
+hopper flow --limit 3
+```
+
+Pass [`--pipeline`](/docs/reference/cli/flow#--pipeline) to execute a non-default **Pipeline**, [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) to move on after an individual issue or **Run** failure, and [`--yes`](/docs/reference/cli/flow#--yes) to skip interactive confirmation in non-interactive shells or cron jobs:
+
+```bash cli
+hopper flow --limit 5 --continue-on-error --yes
+```
+
+<Accordions>
+  <Accordion title="Queue ordering, re-querying between Runs, and stop conditions">
+    A **Flow** processes eligible issues in ascending issue-number order (oldest first) and re-queries GitHub between **Runs** so tickets unblocked by a finished **Run** become eligible automatically without running the same issue twice. Every **Run** inside a **Flow** runs unattended for mid-turn [Agent Questions](/docs/learn/steps-and-control-flow#agent-question), failing cleanly with [`unattended-agent-question`](/docs/reference/cli/overview#failure-kinds) instead of blocking overnight. By default a **Flow** halts immediately on the first failed **Run** or issue fetch (`fail-fast-run-failed` or `fail-fast-fetch-error`); systemic GitHub errors (`systemic-fetch-error`), queue refresh errors (`refresh-failed`), and signals (`interrupted`) halt even when [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) is set. See [Flow stop kinds](/docs/reference/cli/overview#flow-stop-kinds) for all six stop reasons.
+  </Accordion>
+</Accordions>
+
+With **Labels**, **Issue Types**, **Flow Filters**, and **Flows** orchestrating multi-issue execution, you need a durable local record to inspect what happened while you were away.

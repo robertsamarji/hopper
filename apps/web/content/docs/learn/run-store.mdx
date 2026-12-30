@@ -1,0 +1,50 @@
+---
+title: Run Store
+description: Persist every Pipeline Run locally in Hopper's SQLite Run Store for OpenTUI inspection, structured JSON queries, cleanup, and resume.
+---
+
+Unattended [Flows](/docs/learn/flows-and-filtering#flow) and multi-[Step](/docs/learn/why-hopper#step) [Runs](/docs/learn/why-hopper#run) produce far more detail than a terminal scrollback buffer can hold. When a **Run** fails overnight—whether from a retried test command, a denied permission, or an unattended [Agent Question](/docs/learn/steps-and-control-flow#agent-question)—you need a structured local record of every **Step**, attempt, [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler), and failure reason.
+
+## Run Store [#run-store]
+
+The **Run Store** is the local SQLite database (`runs.db`) where Hopper records every **Run** for later inspection, resume, and deletion. Each recorded **Run** captures:
+
+- **Run metadata**: unique **Run** ID, repository, [Pipeline](/docs/learn/why-hopper#pipeline) name, [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), workspace mode and path, trigger (`issue` or `flow`), optional **Flow** ID, GitHub issue metadata, timing, and terminal status (`running`, `succeeded`, `failed`, or `interrupted`).
+- **Per-Step traces**: ordered prompt **Step** responses, summaries, resolved or rejected **Agent Questions**, and per-attempt command **Step** exit codes, captured `stdout`/`stderr`, **Outcome Handlers**, and transitions.
+- **Structured failures**: top-level and per-turn [Failure kinds](/docs/reference/cli/overview#failure-kinds) so you can triage failures without grepping raw logs.
+
+Run [`hopper runs`](/docs/reference/cli/runs) in an interactive terminal to launch the full-screen OpenTUI viewer (a list view with a quick preview drawer and a collapsible detail accordion for every **Step** and attempt):
+
+```bash cli
+hopper runs
+```
+
+Filter recorded **Runs** by [`--status`](/docs/reference/cli/runs#--status), [`--issue`](/docs/reference/cli/runs#--issue), [`--pipeline`](/docs/reference/cli/runs#--pipeline), [`--flow`](/docs/reference/cli/runs#--flow), [`--trigger`](/docs/reference/cli/runs#--trigger), [`--limit`](/docs/reference/cli/runs#--limit), [`--repo`](/docs/reference/cli/runs#--repo), or [`--all`](/docs/reference/cli/runs#--all), or pass [`--format`](/docs/reference/cli/overview#--format) (`json`, `yaml`, `toon`, or `md`) for scripts and agent prompts:
+
+```bash cli
+hopper runs --status failed --limit 10
+hopper runs show run_01js9f4k --format json
+```
+
+When a **Run** or **Flow** fails or is interrupted, the **Run Store** also powers [`hopper issue --resume`](/docs/reference/cli/issue#--resume) and [`hopper flow --resume`](/docs/reference/cli/flow#--resume) so you can replay from the failed **Step** without repeating earlier finished work.
+
+Remove old records individually or by **Flow** ID with [`hopper runs delete`](/docs/reference/cli/runs#runs-delete) (passing [`--yes`](/docs/reference/cli/runs#runs-delete-yes) in non-interactive shells):
+
+```bash cli
+hopper runs delete run_01js9f4k --yes
+hopper runs delete --flow flow_01js9f4k --yes
+```
+
+<Accordions>
+  <Accordion title="Storage location, SQLite WAL mode, and permissions">
+    Hopper stores `runs.db` at `$XDG_STATE_HOME/hopper/runs.db` (default `~/.local/state/hopper/runs.db` on both macOS and glibc Linux; override with [`XDG_STATE_HOME`](/docs/reference/environment-and-paths#xdg-state-home)). The directory is created with mode `0700` and the database file with mode `0600`. Hopper opens `runs.db` in SQLite WAL mode with a 5-second busy timeout so concurrent inspection does not block active **Runs**. By default [`hopper runs`](/docs/reference/cli/runs) scopes results to the current directory's GitHub `origin` repository; pass [`--all`](/docs/reference/cli/runs#--all) or [`--repo`](/docs/reference/cli/runs#--repo) to inspect other repositories. Outside an interactive TTY or when [`CI`](/docs/reference/environment-and-paths#ci) is active, [`hopper runs`](/docs/reference/cli/runs) prints a plain-text table instead of launching the OpenTUI (and respects [`NO_COLOR`](/docs/reference/environment-and-paths#no-color)).
+  </Accordion>
+  <Accordion title="Secret redaction and output truncation limits">
+    Before persisting prompt responses, summaries, or command `stdout`/`stderr` to the **Run Store**, Hopper collects active GitHub tokens from the environment and replaces every occurrence with `[REDACTED]`. To prevent runaway test or build logs from bloating `runs.db`, captured text fields are capped at 65,536 characters and record explicit `truncated` and `omittedChars` metadata. See [Redaction and truncation](/docs/reference/templates-and-xml#redaction-and-truncation) for exact rules.
+  </Accordion>
+  <Accordion title="Degraded persistence mode when runs.db is unavailable">
+    If Hopper cannot open or write `runs.db` (for example, due to directory permissions, a read-only filesystem, or an exclusive lock), it logs a warning to `stderr` and continues executing the **Run** or **Flow** in degraded mode rather than aborting your work. Resuming an incomplete **Run** or **Flow** requires an available **Run Store**.
+  </Accordion>
+</Accordions>
+
+With the **Run Store** recording every **Run** locally, the final piece is how Hopper is installed, authenticated, and scaffolded into a repository.
