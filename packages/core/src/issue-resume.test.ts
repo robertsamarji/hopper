@@ -1326,6 +1326,9 @@ describe("hopper issue --resume — worktree reuse, hygiene errors, and legacy v
     const first = makeHost();
     const firstRes = await executeIssue(["55"], {}, first.host);
     expect(firstRes.exitCode).toBe(1);
+    expect(first.stdoutLines).toContain(
+      "Replay final step with: hopper issue 55 --resume --from-step ship"
+    );
 
     const [failedRun] = store.listRuns({ repo: "acme/widgets" });
     expect(failedRun?.failure?.kind).toBe("workspace-failed");

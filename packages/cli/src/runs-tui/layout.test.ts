@@ -9,6 +9,7 @@ import {
   computeListWindow,
   computeRunsTableColumns,
   formatActiveFiltersSummary,
+  formatDetailHeaderContextLines,
   formatDetailHeaderMetaLine,
   formatPipelineStepStrip,
   formatPreviewMetadataLine,
@@ -16,6 +17,7 @@ import {
   formatScopeLabel,
   formatShortLocalTimestamp,
   statusGlyph,
+  truncateLine,
   wrapTextLines,
 } from "./layout.ts";
 
@@ -247,6 +249,26 @@ describe("formatScopeLabel and formatActiveFiltersSummary", () => {
     ).toBe(
       "pipeline: implement · conv: shared (conv-1) · duration: 1m00s (45s wait) · started: 2026-12-23T10:15:00.000Z · flow: flow-20261224-100000-abc123"
     );
+
+    expect(formatDetailHeaderContextLines(baseRun)).toEqual([]);
+
+    const resumedWorktreeLines = formatDetailHeaderContextLines({
+      ...baseRun,
+      resumedFromRunId: "20261223-100000-prev01",
+      resumedFromStep: "ship",
+      workspaceMode: "worktree",
+      worktreePath: "/state/hopper/worktrees/acme-hopper/issue-42-prev01",
+      baseBranch: "main",
+    });
+
+    expect(resumedWorktreeLines).toEqual([
+      "Resumed from: 20261223-100000-prev01 (step: ship)",
+      "Worktree: /state/hopper/worktrees/acme-hopper/issue-42-prev01",
+    ]);
+
+    for (const line of resumedWorktreeLines) {
+      expect(truncateLine(line, 36).length).toBeLessThanOrEqual(36);
+    }
   });
 });
 

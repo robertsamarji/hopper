@@ -515,6 +515,7 @@ describe("createRunProgressView", () => {
       "Duration: 12.3s",
       "Run ID: run_fail1",
       "Inspect with: hopper runs show run_fail1",
+      "Resume with: hopper issue 42 --resume",
       "Note: Run Store persistence was degraded for this Run; saved Run Store records may be incomplete or unavailable.",
     ]);
 
@@ -604,6 +605,7 @@ describe("createRunProgressView", () => {
       "  | stderr line 2",
       "",
       "✗ Run failed at check (1.5s) [run_cmdfail]",
+      "Resume with: hopper issue 42 --resume",
     ]);
 
     const agyErrorLines: string[] = [];
@@ -659,5 +661,131 @@ describe("createRunProgressView", () => {
       "Step: check",
       "Duration: 2.0s",
     ]);
+  });
+
+  it("renders copy-pasteable recovery hints for interrupted Runs, pre-step workspace failures, and post-Run worktree hygiene failures", () => {
+    const interruptedLines: string[] = [];
+
+    const interruptedView = createRunProgressView({
+      stdout: (line) => {
+        interruptedLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    interruptedView.renderCompletionFooter(
+      {
+        ok: false,
+        kind: "interrupted",
+        stepName: "implement",
+        message: "Interrupted by SIGINT",
+        issueContext: TEST_ISSUE_CONTEXT,
+        completedSteps: [],
+        runContext: [],
+        sharedConversationId: null,
+      },
+      {
+        totalDurationMs: 4200,
+        runId: "run_int1",
+        isDegraded: false,
+      }
+    );
+
+    expect(interruptedLines).toContain("Resume with: hopper issue 42 --resume");
+
+    const hygieneLines: string[] = [];
+
+    const hygieneView = createRunProgressView({
+      stdout: (line) => {
+        hygieneLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    hygieneView.renderCompletionFooter(
+      {
+        ok: false,
+        kind: "workspace-failed",
+        message: "Worktree hygiene check failed: uncommitted changes.",
+        excerpt: " M src/app.ts",
+        issueContext: TEST_ISSUE_CONTEXT,
+        completedSteps: [
+          {
+            stepName: "implement",
+            type: "prompt",
+            conversationId: "conv-1",
+            response: "done",
+            stderr: "",
+            includedPreamble: true,
+          },
+          {
+            stepName: "ship",
+            type: "prompt",
+            conversationId: "conv-2",
+            response: "done",
+            stderr: "",
+            includedPreamble: false,
+          },
+        ],
+        runContext: [],
+        sharedConversationId: null,
+      },
+      {
+        totalDurationMs: 9100,
+        runId: "run_hygiene1",
+        isDegraded: false,
+      }
+    );
+
+    expect(hygieneLines).toContain(
+      "Replay final step with: hopper issue 42 --resume --from-step ship"
+    );
+
+    const preStepWorkspaceLines: string[] = [];
+
+    const preStepView = createRunProgressView({
+      stdout: (line) => {
+        preStepWorkspaceLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    preStepView.renderCompletionFooter(
+      {
+        ok: false,
+        kind: "workspace-failed",
+        message: "Failed to provision worktree.",
+        issueContext: TEST_ISSUE_CONTEXT,
+        completedSteps: [],
+        runContext: [],
+        sharedConversationId: null,
+      },
+      {
+        totalDurationMs: 300,
+        runId: "run_prov1",
+        isDegraded: false,
+      }
+    );
+
+    expect(preStepWorkspaceLines).toContain(
+      "Resume with: hopper issue 42 --resume"
+    );
+
+    const successLines: string[] = [];
+
+    const successView = createRunProgressView({
+      stdout: (line) => {
+        successLines.push(line);
+      },
+      isTTY: false,
+    });
+
+    successView.renderCompletionFooter(makeSuccessResult(), {
+      totalDurationMs: 1000,
+      runId: "run_ok2",
+      isDegraded: false,
+    });
+
+    expect(successLines.join("\n")).not.toContain("--resume");
   });
 });

@@ -984,4 +984,121 @@ describe("createRunsTuiController", () => {
 
     expect(snap.confirmDeleteId).toBeNull();
   });
+
+  test("accounts for resume lineage and worktree header lines in detail viewport height", () => {
+    const store = makeTempStore();
+
+    const plainRun = seedRun(store, {
+      issueNumber: 20,
+      startedAt: "2026-12-23T11:00:00.000Z",
+      status: "succeeded",
+    });
+
+    const resumedWorktreeRun = store.createRun({
+      repo: "Acme/Hopper",
+      projectRoot: "/workspace/hopper",
+      pipelineName: "implement",
+      conversation: "isolated",
+      trigger: "issue",
+      startedAt: "2026-12-23T12:00:00.000Z",
+      resumedFrom: {
+        runId: plainRun.id,
+        stepName: "ship",
+      },
+      workspace: {
+        mode: "worktree",
+        attached: {
+          worktreePath: "/state/hopper/worktrees/acme-hopper/issue-20-orig",
+          baseBranch: "main",
+        },
+      },
+      issue: {
+        number: 20,
+        title: "Issue 20 resumed",
+        url: "https://github.com/Acme/Hopper/issues/20",
+        labels: ["cli"],
+        issueType: "Feature",
+        parentNumber: null,
+      },
+    });
+
+    store.completeRun(resumedWorktreeRun.id, {
+      status: "succeeded",
+      finishedAt: "2026-12-23T12:01:00.000Z",
+      durationMs: 60_000,
+    });
+
+    const stepInput = {
+      sequence: 1,
+      stepName: "ship",
+      stepType: "prompt" as const,
+      visit: 1,
+      status: "succeeded" as const,
+      startedAt: "2026-12-23T12:00:00.000Z",
+      finishedAt: "2026-12-23T12:01:00.000Z",
+      durationMs: 60_000,
+      detail: {
+        stepType: "prompt" as const,
+        model: "gemini-2.5-pro",
+        permissions: "plan" as const,
+        promptSource: { source: "inline" as const },
+        includedPreamble: true,
+        conversationId: null,
+        response: {
+          text: "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10",
+          truncated: false,
+          omittedChars: 0,
+        },
+        stderr: null,
+        humanWaitMs: 0,
+        activeExecutionMs: 60_000,
+        agentQuestions: [],
+        failure: null,
+        summarization: null,
+      },
+    };
+
+    store.upsertRunStep(plainRun.id, stepInput);
+    store.upsertRunStep(resumedWorktreeRun.id, stepInput);
+
+    const controller = createRunsTuiController({
+      store,
+      scope: defaultScope,
+      query: defaultQuery,
+      initialRuns: store.listRuns({}),
+      initialViewport: { width: 80, height: 14 },
+      onExit: () => {},
+    });
+
+    // Index 0 is resumedWorktreeRun (newer startedAt)
+    controller.handleKey({ name: "return" });
+    controller.handleKey({ name: "e" });
+    controller.handleKey({ sequence: "G" });
+    const resumedSnap = controller.getSnapshot();
+
+    if (resumedSnap.screen !== "detail") {
+      throw new Error("expected detail screen for resumed run");
+    }
+
+    expect(resumedSnap.detail.run.resumedFromRunId).toBe(plainRun.id);
+    expect(resumedSnap.detail.run.resumedFromStep).toBe("ship");
+    expect(resumedSnap.detail.run.worktreePath).toBe(
+      "/state/hopper/worktrees/acme-hopper/issue-20-orig"
+    );
+
+    // Go back, open plainRun (index 1), expand all, jump to bottom
+    controller.handleKey({ name: "escape" });
+    controller.handleKey({ name: "j" });
+    controller.handleKey({ name: "return" });
+    controller.handleKey({ name: "e" });
+    controller.handleKey({ sequence: "G" });
+    const plainSnap = controller.getSnapshot();
+
+    if (plainSnap.screen !== "detail") {
+      throw new Error("expected detail screen for plain run");
+    }
+
+    // Two extra header lines reduce detail viewport height by 2, so bottom scrollTop is 2 lines higher.
+    expect(resumedSnap.detail.scrollTop).toBe(plainSnap.detail.scrollTop + 2);
+  });
 });

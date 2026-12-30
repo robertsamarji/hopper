@@ -73,6 +73,8 @@ export {
   formatAgentQuestionRoundsLines,
   formatDurationWithWait,
   formatOptionalDurationMs,
+  formatRunResumedFromLine,
+  formatRunWorktreeLine,
   presentRunDetail,
 } from "./run-presentation.ts";
 

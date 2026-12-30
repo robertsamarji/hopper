@@ -1,4 +1,9 @@
-import { formatDurationWithWait, formatOptionalDurationMs } from "@hopper/core";
+import {
+  formatDurationWithWait,
+  formatOptionalDurationMs,
+  formatRunResumedFromLine,
+  formatRunWorktreeLine,
+} from "@hopper/core";
 import type {
   DurationFormatOptions,
   ParsedRunsListQuery,
@@ -387,6 +392,23 @@ export const formatDetailHeaderMetaLine = (run: RunHeader): string => {
   }
 
   return parts.join(" · ");
+};
+
+export const formatDetailHeaderContextLines = (run: RunHeader): string[] => {
+  const lines: string[] = [];
+  const resumedFromLine = formatRunResumedFromLine(run);
+
+  if (resumedFromLine !== null) {
+    lines.push(resumedFromLine);
+  }
+
+  const worktreeLine = formatRunWorktreeLine(run);
+
+  if (worktreeLine !== null) {
+    lines.push(worktreeLine);
+  }
+
+  return lines;
 };
 
 export interface ComputeListWindowInput {
