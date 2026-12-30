@@ -215,11 +215,10 @@ describe("Bidirectional Reference Coverage validator", () => {
     }
   });
 
-  test("validates existing Config, Environment, and Templates Reference pages in apps/web/content/docs/reference", () => {
+  test("validates all CLI, Config, Environment, and Templates Reference pages in apps/web/content/docs/reference", () => {
     const issues = validateReferenceCoverage({
       referenceDir: REAL_REFERENCE_DIR,
       schemaPath: SCHEMA_PATH,
-      includeCategories: ["config", "environment", "templates"],
     });
 
     expect(issues).toEqual([]);

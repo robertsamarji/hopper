@@ -1,0 +1,76 @@
+---
+title: hopper uninstall
+description: Reference for hopper uninstall, including removing the standalone binary, update cache, and optional user state purge.
+---
+
+`hopper uninstall` removes the standalone `hopper` [Installation](/docs/learn/environment-and-starter-config#installation) binary (plus any invoking symlink pointing to it) and the update-check cache (`$XDG_CACHE_HOME/hopper/`). By default it preserves your [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Run Store](/docs/learn/run-store#run-store), and preserved worktrees unless `--purge` is passed.
+
+## Synopsis
+
+```text not-checked
+hopper uninstall [--purge] [-y|--yes]
+```
+
+## Flags
+
+| Flag | Short | Default | Description |
+| --- | --- | --- | --- |
+| [`--purge`](#--purge) | — | `false` | Also remove Hopper's **Credentials Store** (`$XDG_DATA_HOME/hopper`), **Run Store** (`$XDG_STATE_HOME/hopper`), and preserved worktrees (`$XDG_STATE_HOME/hopper/worktrees`). |
+| [`--yes`](#--yes) | `-y` | `false` | Skip interactive confirmation prompts. |
+
+### `--purge` [#--purge]
+
+Removes Hopper's local user-level data and state directories in addition to the standalone binary and update cache:
+
+- [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store): `$XDG_DATA_HOME/hopper/` (`~/.local/share/hopper/`)
+- [Run Store](/docs/learn/run-store#run-store) and preserved worktrees: `$XDG_STATE_HOME/hopper/` (`~/.local/state/hopper/`)
+
+Does not modify project-scoped files (`hopper.json`, `.hopper/prompts/*.md`, or `.env`).
+
+```bash cli
+hopper uninstall --purge
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` (binary and `$XDG_CACHE_HOME/hopper/` removed; data and state preserved) |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation), [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--yes` [#--yes]
+
+Skips the interactive confirmation prompt before removing the standalone [Installation](/docs/learn/environment-and-starter-config#installation) binary (and local user state when combined with [`--purge`](#--purge)). Required in non-interactive shells or scripts.
+
+```bash cli
+hopper uninstall --yes
+hopper uninstall --purge --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-y` |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Uninstall completed or interactive confirmation was declined cleanly. |
+| `1` | Running from source instead of a standalone binary, non-interactive invocation without `--yes`, or filesystem permission error. |
+| `130` | Cancelled with `SIGINT` (`Ctrl+C`). |
+
+## Examples
+
+```bash cli
+hopper uninstall
+hopper uninstall --yes
+hopper uninstall --purge --yes
+```
+
+## Related
+
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+- [Environment and Paths reference](/docs/reference/environment-and-paths)
+- [`hopper upgrade`](/docs/reference/cli/upgrade)

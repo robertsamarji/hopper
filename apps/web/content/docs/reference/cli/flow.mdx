@@ -1,0 +1,212 @@
+---
+title: hopper flow
+description: Reference for hopper flow, including dry-run previews, bounded Run limits, error handling, Flow resume options, and Workspace overrides.
+---
+
+`hopper flow` executes a [Flow](/docs/learn/flows-and-filtering#flow) that runs a [Pipeline](/docs/learn/why-hopper#pipeline) sequentially across eligible open GitHub issues matched by the project's [Flow Filter](/docs/learn/flows-and-filtering#flow-filter). Every **Run** inside a **Flow** executes unattended for mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) (rejecting them cleanly with `unattended-agent-question` instead of blocking overnight).
+
+## Synopsis
+
+```text not-checked
+hopper flow [options]
+hopper flow --resume [--flow <flow-id>] [--run <run-id>] [--from-step <step-name>] [options]
+```
+
+## Options
+
+| Flag | Short | Default | Description |
+| --- | --- | --- | --- |
+| [`--pipeline`](#--pipeline) | `-p` | `config.defaultPipeline` | **Pipeline** name declared in `hopper.json`. |
+| [`--dry-run`](#--dry-run) | — | `false` | Preview eligible issues matched by the **Flow Filter** without executing **Runs**. |
+| [`--limit`](#--limit) | — | Unlimited | Maximum number of **Pipeline** **Runs** to execute (`>= 1`). |
+| [`--yes`](#--yes) | `-y` | `false` | Skip the interactive confirmation prompt (required in non-interactive mode). |
+| [`--continue-on-error`](#--continue-on-error) | — | `false` | Continue processing remaining issues after a non-systemic issue or **Run** failure. |
+| [`--resume`](#--resume) | — | `false` | Resume an incomplete **Flow** from its unresolved failed or interrupted **Runs**. |
+| [`--flow`](#--flow) | — | Latest incomplete **Flow** | Target a specific **Flow** ID to resume (requires `--resume`). |
+| [`--run`](#--run) | — | All unresolved **Runs** | Target a specific **Run** ID within the resumed **Flow** (requires `--resume`). |
+| [`--from-step`](#--from-step) | — | Stopped **Step** | Replay the targeted resumed **Run** starting from a specific **Step** onward (requires `--resume`). |
+| [`--in-place`](#--in-place) | — | `false` | Run directly in the main repository checkout instead of an isolated `git worktree`. |
+| [`--keep-worktree`](#--keep-worktree) | — | `false` | Preserve each **Run**'s worktree after completion regardless of `workspace.cleanup`. |
+
+### `--pipeline` [#--pipeline]
+
+Selects a named [Pipeline](/docs/learn/why-hopper#pipeline) declared in [`pipelines`](/docs/reference/config/hopper-json#pipelines) for every **Run** in the **Flow** instead of [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline). Cannot override the original **Pipeline** when resuming with [`--resume`](#--resume).
+
+```bash cli
+hopper flow --dry-run --pipeline implement-and-ship-shared
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-p` |
+| Takes value | Yes (exact case-sensitive **Pipeline** key in `hopper.json`) |
+| Default | `config.defaultPipeline` |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--dry-run` [#--dry-run]
+
+Evaluates the [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) against open GitHub issues, prints the eligible queue and exclusion breakdown (and any queued resume items when combined with [`--resume`](#--resume)), and exits `0` without executing any **Runs** or running Phase 5 live `agy` [Preflight](/docs/learn/hopper-config-and-preflight#preflight).
+
+```bash cli
+hopper flow --dry-run
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Executes **Runs** | No |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow), [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) |
+
+### `--limit` [#--limit]
+
+Caps the maximum number of [Runs](/docs/learn/why-hopper#run) executed during this **Flow** invocation. Once the limit is reached, the **Flow** stops cleanly with [`limit-reached`](/docs/reference/cli/overview#flow-stop-kinds).
+
+```bash cli
+hopper flow --limit 3
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (positive integer `>= 1`) |
+| Default | Unlimited (drains the eligible queue) |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--yes` [#--yes]
+
+Skips the interactive confirmation preview before starting the [Flow](/docs/learn/flows-and-filtering#flow). Required whenever running `hopper flow` in non-interactive terminals (such as CI, cron, or redirected `stdin`).
+
+```bash cli
+hopper flow --limit 5 --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-y` |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--continue-on-error` [#--continue-on-error]
+
+Continues processing subsequent eligible issues in the queue when an individual issue fetch or [Run](/docs/learn/why-hopper#run) fails, rather than halting immediately with `fail-fast-run-failed` or `fail-fast-fetch-error`. Systemic GitHub errors (`systemic-fetch-error`), queue refresh errors (`refresh-failed`), and signals (`interrupted`) still halt the **Flow** immediately.
+
+```bash cli
+hopper flow --limit 5 --continue-on-error --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` (fail-fast on first failed **Run** or issue fetch) |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--resume` [#--resume]
+
+Resumes an incomplete [Flow](/docs/learn/flows-and-filtering#flow) from the [Run Store](/docs/learn/run-store#run-store), re-queuing unresolved failed or interrupted **Runs** before continuing through newly eligible open issues while skipping issues that already succeeded in that **Flow**.
+
+```bash cli
+hopper flow --resume
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Requires | Available **Run Store** (`runs.db`) and matching repository `origin` |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--flow` [#--flow]
+
+Targets a specific recorded **Flow** ID to resume instead of automatically selecting the latest incomplete **Flow** for the current repository.
+
+```bash cli
+hopper flow --resume --flow flow_01js9f4k
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (non-empty **Flow** ID from `hopper runs`) |
+| Requires | [`--resume`](#--resume) |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--run` [#--run]
+
+Targets a specific recorded **Run** ID belonging to the resumed [Flow](/docs/learn/flows-and-filtering#flow). Useful when combining with [`--from-step`](#--from-step) to disambiguate among multiple unresolved **Runs** or to replay a specific **Run** in the **Flow**.
+
+```bash cli
+hopper flow --resume --flow flow_01js9f4k --run run_01js9g1m
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (non-empty **Run** ID belonging to the resumed **Flow**) |
+| Requires | [`--resume`](#--resume) |
+| Concept | [Run](/docs/learn/why-hopper#run), [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--from-step` [#--from-step]
+
+Replays the targeted resumed [Run](/docs/learn/why-hopper#run) inside the resumed **Flow** starting from a specific [Step](/docs/learn/why-hopper#step) onward. If the **Flow** has more than one unresolved **Run**, pass [`--run`](#--run) to specify which **Run** receives `--from-step`.
+
+```bash cli
+hopper flow --resume --run run_01js9g1m --from-step verify
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (exact case-sensitive **Step** `name` in the **Pipeline**) |
+| Requires | [`--resume`](#--resume) |
+| Concept | [Step](/docs/learn/why-hopper#step), [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--in-place` [#--in-place]
+
+Forces `"in-place"` **Workspace** execution in the main repository checkout for every [Run](/docs/learn/why-hopper#run) in this **Flow**, overriding `workspace.mode: "worktree"` in [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config).
+
+```bash cli
+hopper flow --limit 1 --in-place
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--keep-worktree`](#--keep-worktree) (and resuming a `"worktree"` **Flow**) |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `--keep-worktree` [#--keep-worktree]
+
+Preserves each [Run](/docs/learn/why-hopper#run)'s ephemeral linked `git worktree` after completion regardless of [`workspace.cleanup`](/docs/reference/config/workspace#cleanup).
+
+```bash cli
+hopper flow --limit 2 --keep-worktree
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--in-place`](#--in-place) (and `"in-place"` **Workspace** mode) |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | **Flow** completed with zero failed or interrupted **Runs**, dry run succeeded, eligible queue was empty, or confirmation was declined cleanly. |
+| `1` | Invalid arguments or flag combinations, **Preflight** failure, non-interactive confirmation guard without `--yes`, or one or more **Runs** / fetches failed. |
+| `130` | Interrupted by `SIGINT` (`Ctrl+C`). |
+| `143` | Terminated by `SIGTERM`. |
+
+## Examples
+
+```bash cli
+hopper flow --dry-run
+hopper flow --limit 3
+hopper flow --limit 5 --continue-on-error --yes
+hopper flow --resume --dry-run
+```
+
+## Related
+
+- [Flows and Filtering](/docs/learn/flows-and-filtering)
+- [Run overnight Flows safely](/docs/guides/run-overnight-flows-safely)
+- [Flow Filter reference](/docs/reference/config/flow-filter)
+- [CLI Overview (Flow stop kinds)](/docs/reference/cli/overview#flow-stop-kinds)

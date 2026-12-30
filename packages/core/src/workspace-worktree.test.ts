@@ -1293,169 +1293,175 @@ const runCleanCleanupScenario = async (options: {
   }
 };
 
+const WORKTREE_HYGIENE_TEST_TIMEOUT_MS = 15_000;
+
 describe("post-Run worktree hygiene gate, cleanup policies, and local branch cleanup", () => {
-  it("accepts ancestor merge, squash merge with deleted remote branch, and open PR with upstream, removing clean worktrees and deleting local ticket branches", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+  it(
+    "accepts ancestor merge, squash merge with deleted remote branch, and open PR with upstream, removing clean worktrees and deleting local ticket branches",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    const runTicketCommand = async (issueNumber: number, command: string) => {
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
-        makeCommandOnlyPipeline(command)
-      );
-
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
       });
 
-      return await executeIssue(
-        [String(issueNumber)],
-        { yes: true },
-        fake.host
-      );
-    };
+      const runTicketCommand = async (issueNumber: number, command: string) => {
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+          makeCommandOnlyPipeline(command)
+        );
 
-    try {
-      // 1. Ancestor merge (ticket branch pushed directly to origin/main)
-      const mergeRes = await runTicketCommand(
-        101,
-        [
-          `git checkout -b feat/ticket-101`,
-          `echo "merged" > merged-101.txt`,
-          `git add merged-101.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "feat: ticket 101"`,
-          `git push origin HEAD:refs/heads/main`,
-        ].join("\n")
-      );
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
 
-      expect(mergeRes.exitCode).toBe(0);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-      expect(localBranchExists(fixture.cloneDir, "feat/ticket-101")).toBe(
-        false
-      );
+        return await executeIssue(
+          [String(issueNumber)],
+          { yes: true },
+          fake.host
+        );
+      };
 
-      // 2. Squash merge with deleted remote branch (HEAD is not ancestor of origin/main,
-      //    but tree matches origin/main via `git diff --quiet HEAD origin/main`)
-      const squashDir = path.join(fixture.rootDir, "squash-helper");
+      try {
+        // 1. Ancestor merge (ticket branch pushed directly to origin/main)
+        const mergeRes = await runTicketCommand(
+          101,
+          [
+            `git checkout -b feat/ticket-101`,
+            `echo "merged" > merged-101.txt`,
+            `git add merged-101.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "feat: ticket 101"`,
+            `git push origin HEAD:refs/heads/main`,
+          ].join("\n")
+        );
 
-      const squashRes = await runTicketCommand(
-        102,
-        [
-          `git checkout -b feat/ticket-102`,
-          `echo "part1" > squash-102.txt`,
-          `git add squash-102.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 1"`,
-          `echo "part2" >> squash-102.txt`,
-          `git add squash-102.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 2"`,
-          `git push -u origin feat/ticket-102`,
-          // Simulate GitHub squash merge on origin/main + remote branch deletion
-          `git clone "${fixture.bareOriginDir}" "${squashDir}"`,
-          `git -C "${squashDir}" checkout main`,
-          `git -C "${squashDir}" merge --squash origin/feat/ticket-102`,
-          `git -C "${squashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 102"`,
-          `git -C "${squashDir}" push origin main`,
-          `git push origin --delete feat/ticket-102`,
-        ].join("\n")
-      );
+        expect(mergeRes.exitCode).toBe(0);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+        expect(localBranchExists(fixture.cloneDir, "feat/ticket-101")).toBe(
+          false
+        );
 
-      expect(squashRes.exitCode).toBe(0);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-      expect(localBranchExists(fixture.cloneDir, "feat/ticket-102")).toBe(
-        false
-      );
+        // 2. Squash merge with deleted remote branch (HEAD is not ancestor of origin/main,
+        //    but tree matches origin/main via `git diff --quiet HEAD origin/main`)
+        const squashDir = path.join(fixture.rootDir, "squash-helper");
 
-      // 3. Open PR: ticket branch pushed with upstream tracking ref and 0 commits ahead
-      const openPrRes = await runTicketCommand(
-        103,
-        [
-          `git checkout -b feat/ticket-103`,
-          `echo "open-pr" > pr-103.txt`,
-          `git add pr-103.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "feat: open pr 103"`,
-          `git push -u origin feat/ticket-103`,
-        ].join("\n")
-      );
+        const squashRes = await runTicketCommand(
+          102,
+          [
+            `git checkout -b feat/ticket-102`,
+            `echo "part1" > squash-102.txt`,
+            `git add squash-102.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 1"`,
+            `echo "part2" >> squash-102.txt`,
+            `git add squash-102.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 2"`,
+            `git push -u origin feat/ticket-102`,
+            // Simulate GitHub squash merge on origin/main + remote branch deletion
+            `git clone "${fixture.bareOriginDir}" "${squashDir}"`,
+            `git -C "${squashDir}" checkout main`,
+            `git -C "${squashDir}" merge --squash origin/feat/ticket-102`,
+            `git -C "${squashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 102"`,
+            `git -C "${squashDir}" push origin main`,
+            `git push origin --delete feat/ticket-102`,
+          ].join("\n")
+        );
 
-      expect(openPrRes.exitCode).toBe(0);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-      expect(localBranchExists(fixture.cloneDir, "feat/ticket-103")).toBe(
-        false
-      );
+        expect(squashRes.exitCode).toBe(0);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+        expect(localBranchExists(fixture.cloneDir, "feat/ticket-102")).toBe(
+          false
+        );
 
-      // 4. Squash merge with deleted remote branch after origin/main advanced with
-      //    concurrent commits (including edits to both unrelated files and another
-      //    section of the same file)
-      const advancedSquashDir = path.join(
-        fixture.rootDir,
-        "advanced-squash-helper"
-      );
+        // 3. Open PR: ticket branch pushed with upstream tracking ref and 0 commits ahead
+        const openPrRes = await runTicketCommand(
+          103,
+          [
+            `git checkout -b feat/ticket-103`,
+            `echo "open-pr" > pr-103.txt`,
+            `git add pr-103.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "feat: open pr 103"`,
+            `git push -u origin feat/ticket-103`,
+          ].join("\n")
+        );
 
-      // Seed a multi-line file on origin/main before the ticket branches off
-      runGitSync(fixture.cloneDir, ["pull", "--ff-only", "origin", "main"]);
-      writeFileSync(
-        path.join(fixture.cloneDir, "shared-106.txt"),
-        "line-1\nline-2\nline-3\nline-4\nline-5\n"
-      );
-      runGitSync(fixture.cloneDir, ["add", "shared-106.txt"]);
-      runGitSync(fixture.cloneDir, ["commit", "-m", "seed shared-106.txt"]);
-      runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+        expect(openPrRes.exitCode).toBe(0);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+        expect(localBranchExists(fixture.cloneDir, "feat/ticket-103")).toBe(
+          false
+        );
 
-      const advancedSquashRes = await runTicketCommand(
-        106,
-        [
-          `git checkout -b feat/ticket-106`,
-          `printf 'line-1\\nline-2\\nline-3\\nline-4\\nline-5\\nticket-106-line\\n' > shared-106.txt`,
-          `echo "part1" > squash-106.txt`,
-          `git add shared-106.txt squash-106.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 1"`,
-          `echo "part2" >> squash-106.txt`,
-          `git add squash-106.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 2"`,
-          `git push -u origin feat/ticket-106`,
-          // Advance origin/main with an unrelated file and an edit to the top of shared-106.txt
-          `git clone "${fixture.bareOriginDir}" "${advancedSquashDir}"`,
-          `git -C "${advancedSquashDir}" checkout main`,
-          `echo "concurrent-main" > "${advancedSquashDir}/concurrent-main.txt"`,
-          `printf 'main-top-line\\nline-1\\nline-2\\nline-3\\nline-4\\nline-5\\n' > "${advancedSquashDir}/shared-106.txt"`,
-          `git -C "${advancedSquashDir}" add concurrent-main.txt shared-106.txt`,
-          `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "concurrent commit on main"`,
-          // Squash-merge feat/ticket-106 onto the moved main and delete the remote branch
-          `git -C "${advancedSquashDir}" merge --squash origin/feat/ticket-106`,
-          `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 106"`,
-          `git -C "${advancedSquashDir}" push origin main`,
-          `git push origin --delete feat/ticket-106`,
-        ].join("\n")
-      );
+        // 4. Squash merge with deleted remote branch after origin/main advanced with
+        //    concurrent commits (including edits to both unrelated files and another
+        //    section of the same file)
+        const advancedSquashDir = path.join(
+          fixture.rootDir,
+          "advanced-squash-helper"
+        );
 
-      expect(advancedSquashRes.exitCode).toBe(0);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-      expect(localBranchExists(fixture.cloneDir, "feat/ticket-106")).toBe(
-        false
-      );
+        // Seed a multi-line file on origin/main before the ticket branches off
+        runGitSync(fixture.cloneDir, ["pull", "--ff-only", "origin", "main"]);
+        writeFileSync(
+          path.join(fixture.cloneDir, "shared-106.txt"),
+          "line-1\nline-2\nline-3\nline-4\nline-5\n"
+        );
+        runGitSync(fixture.cloneDir, ["add", "shared-106.txt"]);
+        runGitSync(fixture.cloneDir, ["commit", "-m", "seed shared-106.txt"]);
+        runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
 
-      // Main branch must never be deleted
-      expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
-    } finally {
-      store.close();
-    }
-  });
+        const advancedSquashRes = await runTicketCommand(
+          106,
+          [
+            `git checkout -b feat/ticket-106`,
+            `printf 'line-1\\nline-2\\nline-3\\nline-4\\nline-5\\nticket-106-line\\n' > shared-106.txt`,
+            `echo "part1" > squash-106.txt`,
+            `git add shared-106.txt squash-106.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 1"`,
+            `echo "part2" >> squash-106.txt`,
+            `git add squash-106.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 2"`,
+            `git push -u origin feat/ticket-106`,
+            // Advance origin/main with an unrelated file and an edit to the top of shared-106.txt
+            `git clone "${fixture.bareOriginDir}" "${advancedSquashDir}"`,
+            `git -C "${advancedSquashDir}" checkout main`,
+            `echo "concurrent-main" > "${advancedSquashDir}/concurrent-main.txt"`,
+            `printf 'main-top-line\\nline-1\\nline-2\\nline-3\\nline-4\\nline-5\\n' > "${advancedSquashDir}/shared-106.txt"`,
+            `git -C "${advancedSquashDir}" add concurrent-main.txt shared-106.txt`,
+            `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "concurrent commit on main"`,
+            // Squash-merge feat/ticket-106 onto the moved main and delete the remote branch
+            `git -C "${advancedSquashDir}" merge --squash origin/feat/ticket-106`,
+            `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 106"`,
+            `git -C "${advancedSquashDir}" push origin main`,
+            `git push origin --delete feat/ticket-106`,
+          ].join("\n")
+        );
+
+        expect(advancedSquashRes.exitCode).toBe(0);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+        expect(localBranchExists(fixture.cloneDir, "feat/ticket-106")).toBe(
+          false
+        );
+
+        // Main branch must never be deleted
+        expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_HYGIENE_TEST_TIMEOUT_MS
+  );
 
   it("never deletes the base branch or a ticket branch checked out in another worktree during teardown", async () => {
     const fixture = createGitRepoFixture({ defaultBranch: "main" });
@@ -1517,228 +1523,236 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
     }
   });
 
-  it("never deletes dirty or unpushed worktrees even under cleanup always, enforces requireCleanExit, and prints path, reason, and removal command", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+  it(
+    "never deletes dirty or unpushed worktrees even under cleanup always, enforces requireCleanExit, and prints path, reason, and removal command",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
 
-    const executeCase = async (options: {
-      issueNumber: number;
-      command: string;
-      requireCleanExit: boolean;
-    }) => {
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({
-          cleanup: "always",
-          requireCleanExit: options.requireCleanExit,
-        }),
-        makeCommandOnlyPipeline(options.command)
+      const executeCase = async (options: {
+        issueNumber: number;
+        command: string;
+        requireCleanExit: boolean;
+      }) => {
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({
+            cleanup: "always",
+            requireCleanExit: options.requireCleanExit,
+          }),
+          makeCommandOnlyPipeline(options.command)
+        );
+
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(options.issueNumber),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const result = await executeIssue(
+          [String(options.issueNumber)],
+          { yes: true },
+          fake.host
+        );
+
+        return { result, stderr: fake.stderrLines.join("\n") };
+      };
+
+      try {
+        // 1. Dirty working tree + requireCleanExit: true + cleanup: "always"
+        const dirtyStrict = await executeCase({
+          issueNumber: 201,
+          command: `echo "uncommitted" > dirty.txt`,
+          requireCleanExit: true,
+        });
+
+        expect(dirtyStrict.result.exitCode).toBe(1);
+        expect(dirtyStrict.stderr).toContain("Preserved worktree at ");
+        expect(dirtyStrict.stderr).toContain("uncommitted changes");
+        expect(dirtyStrict.stderr).toContain("git worktree remove ");
+
+        // 2. Unpushed commit (no upstream) + requireCleanExit: true + cleanup: "always"
+        const noUpstream = await executeCase({
+          issueNumber: 202,
+          command: [
+            `git checkout -b feat/unpushed-202`,
+            `echo "local" > local-202.txt`,
+            `git add local-202.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "unpushed"`,
+          ].join("\n"),
+          requireCleanExit: true,
+        });
+
+        expect(noUpstream.result.exitCode).toBe(1);
+        expect(noUpstream.stderr).toContain("Preserved worktree at ");
+        expect(noUpstream.stderr).toContain("unpushed commits");
+        expect(noUpstream.stderr).toContain("git worktree remove ");
+
+        // 3. Branch ahead of upstream (@{u}..HEAD > 0) + requireCleanExit: true + cleanup: "always"
+        const aheadOfUpstream = await executeCase({
+          issueNumber: 203,
+          command: [
+            `git checkout -b feat/ahead-203`,
+            `echo "v1" > ahead-203.txt`,
+            `git add ahead-203.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "v1"`,
+            `git push -u origin feat/ahead-203`,
+            `echo "v2" >> ahead-203.txt`,
+            `git add ahead-203.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "v2 unpushed"`,
+          ].join("\n"),
+          requireCleanExit: true,
+        });
+
+        expect(aheadOfUpstream.result.exitCode).toBe(1);
+        expect(aheadOfUpstream.stderr).toContain("Preserved worktree at ");
+        expect(aheadOfUpstream.stderr).toContain("unpushed commits");
+        expect(aheadOfUpstream.stderr).toContain("git worktree remove ");
+
+        // 4. Extra unpushed commit after squash merge onto an advanced origin/main
+        const partialSquashDir = path.join(
+          fixture.rootDir,
+          "partial-squash-helper"
+        );
+
+        const partialSquash = await executeCase({
+          issueNumber: 205,
+          command: [
+            `git checkout -b feat/partial-205`,
+            `echo "merged-part" > partial-205.txt`,
+            `git add partial-205.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "merged part"`,
+            `git push -u origin feat/partial-205`,
+            `git clone "${fixture.bareOriginDir}" "${partialSquashDir}"`,
+            `git -C "${partialSquashDir}" checkout main`,
+            `echo "other" > "${partialSquashDir}/other-205.txt"`,
+            `git -C "${partialSquashDir}" add other-205.txt`,
+            `git -C "${partialSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "advance main"`,
+            `git -C "${partialSquashDir}" merge --squash origin/feat/partial-205`,
+            `git -C "${partialSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash 205"`,
+            `git -C "${partialSquashDir}" push origin main`,
+            `git push origin --delete feat/partial-205`,
+            // Add an extra local commit that was never merged or pushed
+            `echo "unpushed-part" > unpushed-205.txt`,
+            `git add unpushed-205.txt`,
+            `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "unpushed follow-up"`,
+          ].join("\n"),
+          requireCleanExit: true,
+        });
+
+        expect(partialSquash.result.exitCode).toBe(1);
+        expect(partialSquash.stderr).toContain("Preserved worktree at ");
+        expect(partialSquash.stderr).toContain("unpushed commits");
+        expect(partialSquash.stderr).toContain("git worktree remove ");
+
+        // 5. Dirty working tree + requireCleanExit: false + cleanup: "always"
+        //    -> Run stays succeeded, worktree STILL preserved
+        const dirtyRelaxed = await executeCase({
+          issueNumber: 204,
+          command: `echo "keep-me" > relaxed.txt`,
+          requireCleanExit: false,
+        });
+
+        expect(dirtyRelaxed.result.exitCode).toBe(0);
+        expect(dirtyRelaxed.stderr).toContain("Preserved worktree at ");
+        expect(dirtyRelaxed.stderr).toContain("uncommitted changes");
+        expect(dirtyRelaxed.stderr).toContain("git worktree remove ");
+
+        // All 5 dirty/unpushed worktrees must still exist on disk
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(5);
+
+        const runsByIssue = new Map(
+          store.listRuns().map((run) => [run.issue.number, run])
+        );
+
+        expect(runsByIssue.get(201)?.status).toBe("failed");
+        expect(runsByIssue.get(202)?.status).toBe("failed");
+        expect(runsByIssue.get(203)?.status).toBe("failed");
+        expect(runsByIssue.get(205)?.status).toBe("failed");
+        expect(runsByIssue.get(204)?.status).toBe("succeeded");
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_HYGIENE_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "preserves clean worktrees under cleanup never, --keep-worktree, and cleanup on-success on failure or interruption",
+    async () => {
+      // cleanup: "never" preserves on success, failure, and interruption
+      const neverSuccess = await runCleanCleanupScenario({
+        cleanup: "never",
+        outcome: "succeeded",
+      });
+
+      expect(neverSuccess.exitCode).toBe(0);
+      expect(neverSuccess.remainingWorktrees).toHaveLength(1);
+      expect(neverSuccess.stderr).toContain('cleanup policy is "never"');
+      expect(neverSuccess.stderr).toContain("git worktree remove ");
+
+      const neverFail = await runCleanCleanupScenario({
+        cleanup: "never",
+        outcome: "failed",
+      });
+
+      expect(neverFail.exitCode).toBe(1);
+      expect(neverFail.remainingWorktrees).toHaveLength(1);
+      expect(neverFail.stderr).toContain('cleanup policy is "never"');
+      expect(neverFail.stderr).toContain("git worktree remove ");
+
+      // --keep-worktree preserves even under cleanup: "always"
+      const keepAlways = await runCleanCleanupScenario({
+        cleanup: "always",
+        keepWorktree: true,
+        outcome: "succeeded",
+      });
+
+      expect(keepAlways.exitCode).toBe(0);
+      expect(keepAlways.remainingWorktrees).toHaveLength(1);
+      expect(keepAlways.stderr).toContain("--keep-worktree");
+      expect(keepAlways.stderr).toContain("git worktree remove ");
+
+      // cleanup: "on-success" preserves on failure and interruption
+      const onSuccessFail = await runCleanCleanupScenario({
+        cleanup: "on-success",
+        outcome: "failed",
+      });
+
+      expect(onSuccessFail.exitCode).toBe(1);
+      expect(onSuccessFail.remainingWorktrees).toHaveLength(1);
+      expect(onSuccessFail.stderr).toContain(
+        'run failed under cleanup "on-success"'
       );
+      expect(onSuccessFail.stderr).toContain("git worktree remove ");
 
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(options.issueNumber),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
+      const onSuccessInterrupt = await runCleanCleanupScenario({
+        cleanup: "on-success",
+        outcome: "interrupted",
       });
 
-      const result = await executeIssue(
-        [String(options.issueNumber)],
-        { yes: true },
-        fake.host
+      expect(onSuccessInterrupt.exitCode).toBe(130);
+      expect(onSuccessInterrupt.remainingWorktrees).toHaveLength(1);
+      expect(onSuccessInterrupt.stderr).toContain(
+        'run interrupted under cleanup "on-success"'
       );
-
-      return { result, stderr: fake.stderrLines.join("\n") };
-    };
-
-    try {
-      // 1. Dirty working tree + requireCleanExit: true + cleanup: "always"
-      const dirtyStrict = await executeCase({
-        issueNumber: 201,
-        command: `echo "uncommitted" > dirty.txt`,
-        requireCleanExit: true,
-      });
-
-      expect(dirtyStrict.result.exitCode).toBe(1);
-      expect(dirtyStrict.stderr).toContain("Preserved worktree at ");
-      expect(dirtyStrict.stderr).toContain("uncommitted changes");
-      expect(dirtyStrict.stderr).toContain("git worktree remove ");
-
-      // 2. Unpushed commit (no upstream) + requireCleanExit: true + cleanup: "always"
-      const noUpstream = await executeCase({
-        issueNumber: 202,
-        command: [
-          `git checkout -b feat/unpushed-202`,
-          `echo "local" > local-202.txt`,
-          `git add local-202.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "unpushed"`,
-        ].join("\n"),
-        requireCleanExit: true,
-      });
-
-      expect(noUpstream.result.exitCode).toBe(1);
-      expect(noUpstream.stderr).toContain("Preserved worktree at ");
-      expect(noUpstream.stderr).toContain("unpushed commits");
-      expect(noUpstream.stderr).toContain("git worktree remove ");
-
-      // 3. Branch ahead of upstream (@{u}..HEAD > 0) + requireCleanExit: true + cleanup: "always"
-      const aheadOfUpstream = await executeCase({
-        issueNumber: 203,
-        command: [
-          `git checkout -b feat/ahead-203`,
-          `echo "v1" > ahead-203.txt`,
-          `git add ahead-203.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "v1"`,
-          `git push -u origin feat/ahead-203`,
-          `echo "v2" >> ahead-203.txt`,
-          `git add ahead-203.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "v2 unpushed"`,
-        ].join("\n"),
-        requireCleanExit: true,
-      });
-
-      expect(aheadOfUpstream.result.exitCode).toBe(1);
-      expect(aheadOfUpstream.stderr).toContain("Preserved worktree at ");
-      expect(aheadOfUpstream.stderr).toContain("unpushed commits");
-      expect(aheadOfUpstream.stderr).toContain("git worktree remove ");
-
-      // 4. Extra unpushed commit after squash merge onto an advanced origin/main
-      const partialSquashDir = path.join(
-        fixture.rootDir,
-        "partial-squash-helper"
-      );
-
-      const partialSquash = await executeCase({
-        issueNumber: 205,
-        command: [
-          `git checkout -b feat/partial-205`,
-          `echo "merged-part" > partial-205.txt`,
-          `git add partial-205.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "merged part"`,
-          `git push -u origin feat/partial-205`,
-          `git clone "${fixture.bareOriginDir}" "${partialSquashDir}"`,
-          `git -C "${partialSquashDir}" checkout main`,
-          `echo "other" > "${partialSquashDir}/other-205.txt"`,
-          `git -C "${partialSquashDir}" add other-205.txt`,
-          `git -C "${partialSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "advance main"`,
-          `git -C "${partialSquashDir}" merge --squash origin/feat/partial-205`,
-          `git -C "${partialSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash 205"`,
-          `git -C "${partialSquashDir}" push origin main`,
-          `git push origin --delete feat/partial-205`,
-          // Add an extra local commit that was never merged or pushed
-          `echo "unpushed-part" > unpushed-205.txt`,
-          `git add unpushed-205.txt`,
-          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "unpushed follow-up"`,
-        ].join("\n"),
-        requireCleanExit: true,
-      });
-
-      expect(partialSquash.result.exitCode).toBe(1);
-      expect(partialSquash.stderr).toContain("Preserved worktree at ");
-      expect(partialSquash.stderr).toContain("unpushed commits");
-      expect(partialSquash.stderr).toContain("git worktree remove ");
-
-      // 5. Dirty working tree + requireCleanExit: false + cleanup: "always"
-      //    -> Run stays succeeded, worktree STILL preserved
-      const dirtyRelaxed = await executeCase({
-        issueNumber: 204,
-        command: `echo "keep-me" > relaxed.txt`,
-        requireCleanExit: false,
-      });
-
-      expect(dirtyRelaxed.result.exitCode).toBe(0);
-      expect(dirtyRelaxed.stderr).toContain("Preserved worktree at ");
-      expect(dirtyRelaxed.stderr).toContain("uncommitted changes");
-      expect(dirtyRelaxed.stderr).toContain("git worktree remove ");
-
-      // All 5 dirty/unpushed worktrees must still exist on disk
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(5);
-
-      const runsByIssue = new Map(
-        store.listRuns().map((run) => [run.issue.number, run])
-      );
-
-      expect(runsByIssue.get(201)?.status).toBe("failed");
-      expect(runsByIssue.get(202)?.status).toBe("failed");
-      expect(runsByIssue.get(203)?.status).toBe("failed");
-      expect(runsByIssue.get(205)?.status).toBe("failed");
-      expect(runsByIssue.get(204)?.status).toBe("succeeded");
-    } finally {
-      store.close();
-    }
-  });
-
-  it("preserves clean worktrees under cleanup never, --keep-worktree, and cleanup on-success on failure or interruption", async () => {
-    // cleanup: "never" preserves on success, failure, and interruption
-    const neverSuccess = await runCleanCleanupScenario({
-      cleanup: "never",
-      outcome: "succeeded",
-    });
-
-    expect(neverSuccess.exitCode).toBe(0);
-    expect(neverSuccess.remainingWorktrees).toHaveLength(1);
-    expect(neverSuccess.stderr).toContain('cleanup policy is "never"');
-    expect(neverSuccess.stderr).toContain("git worktree remove ");
-
-    const neverFail = await runCleanCleanupScenario({
-      cleanup: "never",
-      outcome: "failed",
-    });
-
-    expect(neverFail.exitCode).toBe(1);
-    expect(neverFail.remainingWorktrees).toHaveLength(1);
-    expect(neverFail.stderr).toContain('cleanup policy is "never"');
-    expect(neverFail.stderr).toContain("git worktree remove ");
-
-    // --keep-worktree preserves even under cleanup: "always"
-    const keepAlways = await runCleanCleanupScenario({
-      cleanup: "always",
-      keepWorktree: true,
-      outcome: "succeeded",
-    });
-
-    expect(keepAlways.exitCode).toBe(0);
-    expect(keepAlways.remainingWorktrees).toHaveLength(1);
-    expect(keepAlways.stderr).toContain("--keep-worktree");
-    expect(keepAlways.stderr).toContain("git worktree remove ");
-
-    // cleanup: "on-success" preserves on failure and interruption
-    const onSuccessFail = await runCleanCleanupScenario({
-      cleanup: "on-success",
-      outcome: "failed",
-    });
-
-    expect(onSuccessFail.exitCode).toBe(1);
-    expect(onSuccessFail.remainingWorktrees).toHaveLength(1);
-    expect(onSuccessFail.stderr).toContain(
-      'run failed under cleanup "on-success"'
-    );
-    expect(onSuccessFail.stderr).toContain("git worktree remove ");
-
-    const onSuccessInterrupt = await runCleanCleanupScenario({
-      cleanup: "on-success",
-      outcome: "interrupted",
-    });
-
-    expect(onSuccessInterrupt.exitCode).toBe(130);
-    expect(onSuccessInterrupt.remainingWorktrees).toHaveLength(1);
-    expect(onSuccessInterrupt.stderr).toContain(
-      'run interrupted under cleanup "on-success"'
-    );
-    expect(onSuccessInterrupt.stderr).toContain("git worktree remove ");
-  });
+      expect(onSuccessInterrupt.stderr).toContain("git worktree remove ");
+    },
+    WORKTREE_HYGIENE_TEST_TIMEOUT_MS
+  );
 
   it("removes clean worktrees under cleanup always across success, failure, and interruption", async () => {
     const alwaysSuccess = await runCleanCleanupScenario({

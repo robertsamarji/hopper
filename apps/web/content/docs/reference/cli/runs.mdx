@@ -1,0 +1,296 @@
+---
+title: hopper runs
+description: Reference for hopper runs, runs show, runs delete, filtering flags, structured output shapes, and interactive OpenTUI keybindings.
+---
+
+`hopper runs` lists, inspects, and deletes recorded [Runs](/docs/learn/why-hopper#run) stored in the local SQLite [Run Store](/docs/learn/run-store#run-store) (`$XDG_STATE_HOME/hopper/runs.db`). When invoked in an interactive TTY outside CI without `--format`, `hopper runs` launches the full-screen OpenTUI viewer; otherwise it writes a plain-text table or structured output to `stdout`.
+
+## Synopsis
+
+```text not-checked
+hopper runs [options] [--format <json|yaml|toon|md>]
+hopper runs show <run-id> [--format <json|yaml|toon|md>]
+hopper runs delete <run-id...> [-y|--yes] [--format <json|yaml|toon|md>]
+hopper runs delete --flow <flow-id> [-y|--yes] [--format <json|yaml|toon|md>]
+```
+
+## Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| [`--all`](#--all) | `false` | Show **Runs** across all repositories (mutually exclusive with `--repo`). |
+| [`--repo`](#--repo) | Current GitHub `origin` repo | Filter **Runs** by GitHub repository (`<owner>/<repo>`, mutually exclusive with `--all`). |
+| [`--status`](#--status) | All statuses | Filter **Runs** by status (`running`, `succeeded`, `failed`, or `interrupted`). |
+| [`--issue`](#--issue) | All issues | Filter **Runs** by GitHub issue number (`<n>` or `#<n>`). |
+| [`--pipeline`](#--pipeline) | All **Pipelines** | Filter **Runs** by exact **Pipeline** name. |
+| [`--flow`](#--flow) | All **Flows** | Filter **Runs** by exact **Flow** ID (mutually exclusive with `--trigger issue`). |
+| [`--trigger`](#--trigger) | All triggers | Filter **Runs** by trigger (`issue` or `flow`). |
+| [`--limit`](#--limit) | Unlimited | Maximum number of **Runs** to return (`>= 1`). |
+
+For structured output formatting (`--format json|yaml|toon|md`), see [`--format`](/docs/reference/cli/overview#--format) and [Output shapes](#output-shapes).
+
+### `--all` [#--all]
+
+Lists [Runs](/docs/learn/why-hopper#run) across every repository recorded in the [Run Store](/docs/learn/run-store#run-store) instead of scoping to the current directory's GitHub `origin` repository.
+
+```bash cli
+hopper runs --all --limit 10
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--repo`](#--repo) |
+| Default behavior when omitted | Scopes to current GitHub `origin` repo (falls back to all repos with a notice outside a GitHub checkout) |
+| Concept | [Run Store](/docs/learn/run-store#run-store) |
+
+### `--repo` [#--repo]
+
+Filters [Runs](/docs/learn/why-hopper#run) to a specific GitHub repository (`<owner>/<repo>`, matched case-insensitively) regardless of the current working directory.
+
+```bash cli
+hopper runs --repo acme/checkout
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (`<owner>/<repo>`) |
+| Mutually exclusive with | [`--all`](#--all) |
+| Concept | [Run Store](/docs/learn/run-store#run-store) |
+
+### `--status` [#--status]
+
+Filters [Runs](/docs/learn/why-hopper#run) by recorded status in the [Run Store](/docs/learn/run-store#run-store).
+
+```bash cli
+hopper runs --status failed
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (`running`, `succeeded`, `failed`, or `interrupted`) |
+| Default | Unset (all statuses included) |
+| Concept | [Run](/docs/learn/why-hopper#run), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--issue` [#--issue]
+
+Filters [Runs](/docs/learn/why-hopper#run) by GitHub issue number. Accepts either bare digits (`42`) or a leading `#` (`#42`).
+
+```bash cli
+hopper runs --issue 42
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (positive integer `<n>` or `#<n>`) |
+| Default | Unset (all issues included) |
+| Concept | [Run](/docs/learn/why-hopper#run), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--pipeline` [#--pipeline]
+
+Filters [Runs](/docs/learn/why-hopper#run) by exact [Pipeline](/docs/learn/why-hopper#pipeline) name.
+
+```bash cli
+hopper runs --pipeline implement-and-ship-isolated
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (non-empty **Pipeline** name) |
+| Default | Unset (all **Pipelines** included) |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--flow` [#--flow]
+
+Filters [Runs](/docs/learn/why-hopper#run) belonging to a specific [Flow](/docs/learn/flows-and-filtering#flow) ID (exact match).
+
+```bash cli
+hopper runs --flow flow_01js9f4k
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (non-empty **Flow** ID) |
+| Mutually exclusive with | `--trigger issue` |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--trigger` [#--trigger]
+
+Filters [Runs](/docs/learn/why-hopper#run) by how they were started: single-issue `hopper issue` (`issue`) or multi-issue `hopper flow` (`flow`).
+
+```bash cli
+hopper runs --trigger flow
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (`issue` or `flow`) |
+| Mutually exclusive with | `--trigger issue` combined with [`--flow`](#--flow) |
+| Concept | [Run](/docs/learn/why-hopper#run), [Flow](/docs/learn/flows-and-filtering#flow) |
+
+### `--limit` [#--limit]
+
+Limits the maximum number of [Runs](/docs/learn/why-hopper#run) returned (most recent first). When omitted, returns all matching **Runs**.
+
+```bash cli
+hopper runs --limit 20
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (positive integer `>= 1`) |
+| Default | Unlimited |
+| Concept | [Run Store](/docs/learn/run-store#run-store) |
+
+## Subcommands
+
+### `hopper runs show` [#runs-show]
+
+Displays the full recorded details of a single [Run](/docs/learn/why-hopper#run) by ID, including issue metadata, **Workspace** and resume lineage, per-[Step](/docs/learn/why-hopper#step) attempts, [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler), [Agent Questions](/docs/learn/steps-and-control-flow#agent-question), captured `stdout`/`stderr`, summaries, responses, and failure details.
+
+```bash cli
+hopper runs show run_01js9f4k
+hopper runs show run_01js9f4k --format json
+```
+
+| Rule | Value |
+| --- | --- |
+| Arguments | Exactly one `<run-id>` |
+| Supports `--format` | Yes (`json`, `yaml`, `toon`, or `md`) |
+| Concept | [Run](/docs/learn/why-hopper#run), [Run Store](/docs/learn/run-store#run-store) |
+
+### `hopper runs delete` [#runs-delete]
+
+Deletes one or more recorded [Runs](/docs/learn/why-hopper#run) from the [Run Store](/docs/learn/run-store#run-store) either by explicit `<run-id...>` positional arguments or by [`--flow`](#runs-delete-flow). Prompts for confirmation in interactive TTYs unless [`--yes`](#runs-delete-yes) is passed, and warns before deleting any **Run** currently marked `running`.
+
+```bash cli
+hopper runs delete run_01js9f4k
+hopper runs delete run_01js9f4k run_01js9g1m --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Target modes | Positional `<run-id...>` **or** `--flow <flow-id>` (mutually exclusive) |
+| Non-interactive guard | Fails with exit code `1` without `-y` / `--yes` |
+| Supports `--format` | Yes (`json`, `yaml`, `toon`, or `md`) |
+| Concept | [Run Store](/docs/learn/run-store#run-store) |
+
+### `hopper runs delete --flow` [#runs-delete-flow]
+
+Deletes every recorded [Run](/docs/learn/why-hopper#run) belonging to the specified [Flow](/docs/learn/flows-and-filtering#flow) ID in a single operation. Mutually exclusive with positional `<run-id...>` arguments.
+
+```bash cli
+hopper runs delete --flow flow_01js9f4k --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (non-empty **Flow** ID) |
+| Mutually exclusive with | Positional `<run-id...>` |
+| Concept | [Flow](/docs/learn/flows-and-filtering#flow), [Run Store](/docs/learn/run-store#run-store) |
+
+### `hopper runs delete --yes` [#runs-delete-yes]
+
+Skips the interactive deletion confirmation prompt on [`hopper runs delete`](#runs-delete). Required when deleting **Runs** in non-interactive shells, scripts, or CI.
+
+```bash cli
+hopper runs delete run_01js9f4k --yes --format json
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-y` |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Concept | [Run Store](/docs/learn/run-store#run-store) |
+
+## Output shapes
+
+<AnchorAlias id="--format" />
+
+Passing [`--format`](/docs/reference/cli/overview#--format) (`json`, `yaml`, `toon`, or `md`) emits deterministic structured payloads to `stdout` and suppresses interactive OpenTUI rendering:
+
+| Command | Payload type | Key fields |
+| --- | --- | --- |
+| `hopper runs --format json` | `RunHeader[]` | Array of **Run** headers: `id`, `repo`, `repoKey`, `projectRoot`, `pipelineName`, `conversation`, `sharedConversationId`, `resumedFromRunId`, `resumedFromStep`, `workspaceMode`, `worktreePath`, `baseBranch`, `trigger`, `flowId`, `issue`, `status`, `startedAt`, `finishedAt`, `durationMs`, `humanWaitMs`, `failure`. |
+| `hopper runs show <run-id> --format json` | `RunWithSteps` | All `RunHeader` fields plus `steps[]` containing per-**Step** metadata, `detail` (prompt response/summary/agentQuestions/failure with `deniedActions`, or command `attempts[]` with `outcome` and `handler`), and timing. |
+| `hopper runs delete ... --format json` | `RunsDeleteOutputPayload` | `{ "deletedIds": string[], "deletedCount": number }`. |
+
+Example `hopper runs delete` JSON output:
+
+```json output
+{
+  "deletedIds": ["run_01js9f4k"],
+  "deletedCount": 1
+}
+```
+
+## Keybindings
+
+When `hopper runs` launches the interactive OpenTUI viewer (TTY `stdout` and `stdin`, non-CI, no `--format`, and at least one matching **Run**), the following exact keybindings are active:
+
+**List View**
+
+| Key | Action |
+| --- | --- |
+| `↑` / `k` | Select previous **Run** |
+| `↓` / `j` | Select next **Run** |
+| `PgUp` / `PgDn` | Jump 8 **Runs** up / down |
+| `Home` / `g` | Jump to first **Run** |
+| `End` / `G` | Jump to last **Run** |
+| `Enter` | Open selected **Run** in Detail Accordion View |
+| `d` / `F4` | Open inline delete confirmation for selected **Run** |
+| `r` | Reload **Runs** from the **Run Store** |
+| `q` | Quit OpenTUI |
+
+**Detail Accordion View**
+
+| Key | Action |
+| --- | --- |
+| `↑` / `k` | Move cursor / scroll up one line |
+| `↓` / `j` | Move cursor / scroll down one line |
+| `PgUp` / `PgDn` | Scroll up / down one viewport height |
+| `Ctrl+u` / `Ctrl+d` | Scroll up / down half a viewport |
+| `Home` / `g` | Jump to top line |
+| `End` / `G` | Jump to bottom line |
+| `Tab` / `]` | Hop cursor to next accordion node |
+| `Shift+Tab` / `[` | Hop cursor to previous accordion node |
+| `Enter` / `Space` | Toggle expand / collapse on current collapsible node |
+| `→` / `l` | Expand current collapsible node |
+| `←` / `h` | Collapse current node (or jump to parent node) |
+| `e` | Expand all accordion nodes |
+| `c` | Collapse all accordion nodes and reset to top |
+| `d` / `F4` | Open inline delete confirmation for current **Run** |
+| `r` | Reload current **Run** and list from the **Run Store** |
+| `Esc` / `Backspace` | Return to List View |
+| `q` | Quit OpenTUI |
+
+**Inline Delete Confirmation (List & Detail Views)**
+
+| Key | Action |
+| --- | --- |
+| `y` / `Y` | Permanently delete the targeted **Run** |
+| `n` / `N` / `Esc` | Cancel deletion and dismiss banner |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Query succeeded, OpenTUI exited cleanly, deletion succeeded, or interactive deletion confirmation was declined (`n`). |
+| `1` | Invalid filter flag or mutually exclusive combination, unknown positional argument, missing **Run** or **Flow** ID, **Run Store** error, or non-interactive `runs delete` without `--yes`. |
+| `130` | Cancelled with `SIGINT` (`Ctrl+C`). |
+
+## Examples
+
+```bash cli
+hopper runs
+hopper runs --status failed --limit 10 --format json
+hopper runs show run_01js9f4k
+hopper runs delete --flow flow_01js9f4k --yes
+```
+
+## Related
+
+- [Run Store](/docs/learn/run-store)
+- [Debug failed Runs](/docs/guides/debug-failed-runs)
+- [CLI Overview](/docs/reference/cli/overview)
