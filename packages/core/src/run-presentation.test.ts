@@ -43,6 +43,11 @@ const makeRunHeader = (overrides: Partial<RunHeader> = {}): RunHeader => ({
   pipelineName: "implement",
   conversation: "isolated",
   sharedConversationId: null,
+  resumedFromRunId: null,
+  resumedFromStep: null,
+  workspaceMode: null,
+  worktreePath: null,
+  baseBranch: null,
   trigger: "issue",
   flowId: null,
   issue: {

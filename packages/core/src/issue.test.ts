@@ -481,11 +481,16 @@ describe("executeIssue", () => {
         throw new RunStoreError("/tmp/broken-runs.db", "io-error", "disk full");
       },
       setSharedConversationId: () => {},
+      setWorkspaceMetadata: () => {},
       setHumanWaitMs: () => {},
       upsertRunStep: () => {},
       completeRun: () => {},
       listRuns: () => [],
+      listRunsForFlow: () => [],
+      findLatestIncompleteFlowId: () => null,
+      findLatestRunForIssue: () => null,
       getRun: () => null,
+      getRunLineage: () => [],
       getRunHeaders: () => ({ found: [], missingIds: [] }),
       deleteRuns: () => ({ deleted: true, deletedCount: 0 }),
       close: () => {},
@@ -579,11 +584,13 @@ describe("executeIssue", () => {
       expect(sigintRun.exitCode).toBe(130);
       expect(sigintRun.out).toContain("Status: interrupted");
       expect(sigintRun.out).toContain("Inspect with: hopper runs show");
+      expect(sigintRun.out).toContain("Resume with: hopper issue 42 --resume");
 
       const sigtermRun = await runWithSignal("SIGTERM");
       expect(sigtermRun.exitCode).toBe(143);
       expect(sigtermRun.out).toContain("Status: interrupted");
       expect(sigtermRun.out).toContain("Inspect with: hopper runs show");
+      expect(sigtermRun.out).toContain("Resume with: hopper issue 42 --resume");
 
       const runs = store.listRuns();
       expect(runs).toHaveLength(2);

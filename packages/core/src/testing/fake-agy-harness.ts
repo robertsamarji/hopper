@@ -68,12 +68,19 @@ export type FakeAgyAcpStartupMethod =
   | "session/set_config_option"
   | "session/set_mode";
 
+export interface FakeAgyToolCallScript {
+  toolCallId?: string;
+  name?: string;
+  status?: string;
+}
+
 export interface FakeAgyAcpTurnScript {
   sessionId?: string;
   stallOnMethod?: FakeAgyAcpStartupMethod;
   resumeResetsModeToDefault?: boolean;
   unsupportedSetModel?: boolean;
   prePromptChunks?: string[];
+  toolCalls?: FakeAgyToolCallScript[];
   permissionRequests?: FakeAgyPermissionRequestScript[];
   elicitations?: FakeAgyElicitationScript[];
   unknownServerRequests?: FakeAgyUnknownServerRequestScript[];
@@ -81,6 +88,7 @@ export interface FakeAgyAcpTurnScript {
   finalChunks?: string[];
   stderr?: string;
   stopReason?: string;
+  omitStopReason?: boolean;
   delayBeforeFinalMs?: number;
   hangOnPrompt?: boolean;
   hangOnExit?: boolean;

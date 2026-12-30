@@ -25,6 +25,19 @@ export const createIssueCommand = (
           "Proceed without prompting when an issue is closed or excluded by the Flow Filter (does not suppress mid-step Agent Questions)",
         argumentKind: "flag",
       }),
+      resume: option(z.boolean().default(false), {
+        description:
+          "Resume a failed or interrupted Run for this issue from where it stopped",
+        argumentKind: "flag",
+      }),
+      run: option(z.string().optional(), {
+        description:
+          "Target a specific Run ID to resume (requires --resume; allows omitting <target>)",
+      }),
+      "from-step": option(z.string().optional(), {
+        description:
+          "Replay the resumed Run starting from a specific Step onward (requires --resume)",
+      }),
       ...workspaceCommandOptions,
     },
     handler: async ({ positional, flags, cwd, env, signal }) => {
@@ -41,6 +54,9 @@ export const createIssueCommand = (
         {
           pipeline: flags.pipeline,
           yes: flags.yes,
+          resume: flags.resume,
+          run: flags.run,
+          fromStep: flags["from-step"],
           inPlace: flags["in-place"],
           keepWorktree: flags["keep-worktree"],
         },

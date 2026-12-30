@@ -21,6 +21,7 @@ Hopper is a standalone CLI that turns your engineering workflow into an explicit
 - [CLI Reference](#cli-reference)
 - [Configuring `hopper.json`](#configuring-hopperjson)
 - [Agent Questions & Overnight Safety](#agent-questions--overnight-safety)
+- [Resuming Runs & Flows](#resuming-runs--flows)
 - [Local Data & Paths](#local-data--paths)
 - [Current Scope & Limitations (v1)](#current-scope--limitations-v1)
 - [Contributing & License](#contributing--license)
@@ -37,6 +38,7 @@ Hopper splits the work into explicit **Steps** inside a version-controlled **Hop
 - **Self-healing loops**: When a shell check fails, an **Outcome Handler** feeds the failing output directly to a fix prompt and automatically retries the command (or jumps to another Step).
 - **Explicit context control**: Choose between fresh agent conversations with summarized handoffs (`isolated`) or a single shared conversation (`shared`), with GitHub issue metadata, parent issue context, and step outputs injected automatically.
 - **Isolated git worktree Workspaces**: By default, each **Run** executes in an ephemeral linked `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/`, leaving your main checkout untouched while you work and enforcing post-**Run** git hygiene before teardown.
+- **Resumable Runs & Flows**: Pick up failed or interrupted **Runs** from the failing **Step**, replay from any **Step** with `--from-step`, or resume incomplete overnight **Flows** without re-running issues that already succeeded.
 - **Unattended execution**: Queue labeled issues, filter out parent specs and blocked tickets with a **Flow Filter**, run `hopper flow`, step away from your computer and return to reviewed commits, pull requests, and a structured local **Run Store** you can inspect in an interactive terminal UI.
 
 ### Example Workflow: Automating `Implement → Ship`
@@ -263,21 +265,27 @@ Scaffold a Starter Config (`hopper.json` and `.hopper/prompts/*.md`) into `<git-
 | `--model <slug>` | Primary `agy` model slug (validated live against `agy models`). |
 | `--summarizer-model <slug>` | Summarizer `agy` model slug for the `isolated` Pipeline (validated live against `agy models`). |
 
-### `hopper issue <target>`
+### `hopper issue [<target>]`
 
-Execute a Pipeline against a single GitHub issue. `<target>` accepts an issue number (`42`), hash-prefixed number (`#42`), or same-repo GitHub issue URL (`https://github.com/<owner>/<repo>/issues/42`). Pull request URLs and cross-repo URLs are rejected.
+Execute a Pipeline against a single GitHub issue. `<target>` accepts an issue number (`42`), hash-prefixed number (`#42`), or same-repo GitHub issue URL (`https://github.com/<owner>/<repo>/issues/42`). Pull request URLs and cross-repo URLs are rejected. `<target>` is required except when resuming by explicit Run ID (`--resume --run <run-id>`), which infers the issue from the Run Store.
 
 ```bash
 hopper issue 42
 hopper issue #42 --pipeline implement-and-ship-shared
 hopper issue https://github.com/owner/repo/issues/42 --yes
+hopper issue 42 --resume
+hopper issue --resume --run <run-id>
+hopper issue 42 --resume --from-step ship
 ```
 
 | Flag | Description |
 | --- | --- |
-| `-p`, `--pipeline <name>` | Pipeline declared in `hopper.json` (defaults to `defaultPipeline`). |
+| `-p`, `--pipeline <name>` | Pipeline declared in `hopper.json` (defaults to `defaultPipeline`; cannot differ from the original Pipeline when `--resume` is set). |
 | `-y`, `--yes` | Proceed without prompting if the issue is closed or excluded by your Flow Filter. Does **not** suppress mid-step Agent Questions. |
-| `--in-place` | Run directly in the main repository checkout instead of an isolated worktree (cannot be combined with `--keep-worktree`). |
+| `--resume` | Resume the latest failed or interrupted Run for this issue from where it stopped (or include succeeded Runs when combined with `--from-step`). |
+| `--run <run-id>` | Target a specific Run ID in the current repository to resume (requires `--resume`; allows omitting `<target>`). |
+| `--from-step <step>` | Replay the resumed Run starting from a specific Step onward, truncating prior Run Context at or after that Step (requires `--resume`; allowed on succeeded Runs). |
+| `--in-place` | Run directly in the main repository checkout instead of an isolated worktree (cannot be combined with `--keep-worktree`, and cannot flip a worktree Run on `--resume`). |
 | `--keep-worktree` | Preserve the worktree after completion instead of removing it (valid only when the resolved Workspace mode is `worktree`). |
 
 ### `hopper flow`
@@ -290,16 +298,25 @@ hopper flow --dry-run
 
 # Run up to 5 eligible issues overnight, continuing past single-issue failures
 hopper flow --limit 5 --continue-on-error --yes
+
+# Preview and resume the latest incomplete Flow (or target a specific Flow/Run/Step)
+hopper flow --resume --dry-run
+hopper flow --resume
+hopper flow --resume --flow <flow-id> --run <run-id> --from-step ship
 ```
 
 | Flag | Description |
 | --- | --- |
-| `-p`, `--pipeline <name>` | Pipeline declared in `hopper.json` (defaults to `defaultPipeline`). |
-| `--dry-run` | Preview the eligible issue queue and exclusion breakdown without running Steps, `agy` preflight, or writing to the Run Store. |
-| `--limit <n>` | Maximum number of Pipeline Runs to execute (`>= 1`). |
-| `-y`, `--yes` | Skip the interactive start confirmation prompt (required in non-TTY mode). |
+| `-p`, `--pipeline <name>` | Pipeline declared in `hopper.json` (defaults to `defaultPipeline`; cannot differ from the original Flow's Pipeline when `--resume` is set). |
+| `--dry-run` | Preview the eligible issue queue (and Runs to resume under `--resume`) plus the exclusion breakdown without running Steps, `agy` preflight, or writing to the Run Store. |
+| `--limit <n>` | Maximum number of Pipeline Runs to execute (`>= 1`, counting resumed and new Runs combined under `--resume`). |
+| `-y`, `--yes` | Skip the interactive start/resume confirmation prompt (required in non-TTY mode). |
 | `--continue-on-error` | Continue processing remaining issues after a non-systemic issue or Run failure (default is fail-fast; systemic GitHub auth or rate-limit errors still stop the Flow). |
-| `--in-place` | Run directly in the main repository checkout instead of an isolated worktree (cannot be combined with `--keep-worktree`). |
+| `--resume` | Resume an incomplete Flow under its original Flow ID — skipping issues that already succeeded, resuming unresolved failed or interrupted Runs first, then draining remaining eligible open issues. |
+| `--flow <flow-id>` | Target a specific Flow ID to resume instead of the latest incomplete Flow (requires `--resume`). |
+| `--run <run-id>` | Target a specific Run ID within the resumed Flow (requires `--resume`; needed with `--from-step` when 0 or >1 Runs are unresolved). |
+| `--from-step <step>` | Replay the targeted resumed Run starting from a specific Step onward (requires `--resume`). |
+| `--in-place` | Run directly in the main repository checkout instead of an isolated worktree (cannot be combined with `--keep-worktree`, and cannot flip a worktree Flow on `--resume`). |
 | `--keep-worktree` | Preserve each Run's worktree after completion instead of removing it (valid only when the resolved Workspace mode is `worktree`). |
 
 ### `hopper runs`
@@ -307,6 +324,8 @@ hopper flow --limit 5 --continue-on-error --yes
 List, inspect, and delete recorded Runs stored in the local Run Store. By default, `hopper runs` scopes to the current repository's `origin` (`owner/repo`), or shows all repositories when run outside a GitHub git repo.
 
 In an interactive terminal (TTY, non-CI, without an explicit `--format`), `hopper runs` opens a full-screen keyboard-driven **OpenTUI** viewer with a live preview drawer and a collapsible Step/Outcome Handler/Agent Question detail accordion. When piped or given `--format`, it emits plain text or structured output (`--format json|yaml|md|toon`).
+
+Both `hopper runs show` and the OpenTUI detail header display `Resumed from: <run-id> (step: <step>)` lineage and `Worktree: <path>` when present. Structured outputs (`--format json|yaml|md|toon`) include `resumedFromRunId`, `resumedFromStep`, `workspaceMode`, `worktreePath`, and `baseBranch` on each Run record. When a Run fails or is interrupted, the CLI completion footer prints a ready-to-run recovery hint (`hopper issue <n> --resume`, or `--from-step <last-step>` after a post-Run worktree hygiene failure).
 
 ```bash
 hopper runs                                # Launch interactive TUI for current repo
@@ -508,7 +527,7 @@ Every `hopper.json` requires a top-level `workspace` object selecting how each *
 | `cleanup` | `"on-success"` \| `"always"` \| `"never"` | Controls when clean, remote-safe worktrees (and their local ticket branches) are removed. Hopper **never** deletes dirty or unpushed worktrees, even under `"always"`. |
 | `requireCleanExit` | `true` \| `false` | When `true`, marks a **Run** as `failed` if the worktree exits with uncommitted changes or unpushed commits relative to `origin/<base>` or upstream. |
 
-When Hopper preserves a worktree (dirty/unpushed exit, failed **Run** under `"on-success"`, `cleanup: "never"`, or `--keep-worktree`), it prints the exact path and removal command (`git worktree remove <path>`). Inspect or rescue your changes there, then run `git worktree remove <path>` (or `git worktree remove --force <path>` to discard dirty changes).
+When Hopper preserves a worktree (dirty/unpushed exit, failed **Run** under `"on-success"`, `cleanup: "never"`, or `--keep-worktree`), it prints the exact path and removal command (`git worktree remove <path>`). Running `hopper issue --resume` or `hopper flow --resume` automatically re-attaches to that preserved worktree in place (without re-running `copyFiles` or `setup`); see [Resuming Runs & Flows](#resuming-runs--flows). Otherwise, inspect or rescue your changes there and run `git worktree remove <path>` (or `git worktree remove --force <path>` to discard dirty changes).
 
 ### Conversation Modes
 
@@ -595,7 +614,7 @@ Every `hopper issue` and `hopper flow` invocation validates your configuration b
 Sometimes an agent raises a structured **Agent Question** mid-turn to clarify an ambiguity:
 
 - **Attended (`hopper issue <n>` in a local TTY)**: Hopper pauses the active Step timer and renders the question inline in your terminal (single-select, multi-select, optional "Other" free text, Skip, or `Esc`/`Ctrl-C` to cancel). Your answer is delivered back to the agent and recorded in Run Context and the Run Store.
-- **Unattended (`hopper flow`, CI, or non-TTY)**: Hopper never guesses or auto-accepts. It fails that issue's Run cleanly with `unattended-agent-question` and instructs you to inspect or run `hopper issue <n>` interactively.
+- **Unattended (`hopper flow`, CI, or non-TTY)**: Hopper never guesses or auto-accepts. It fails that issue's Run cleanly with `unattended-agent-question` and prints `Resume with: hopper issue <n> --resume` so you can answer interactively and continue from that Step.
 
 ### Permission Modes & Tool Denials
 
@@ -615,6 +634,58 @@ If `agy` requests an interactive tool permission that is not allowed by the conf
 > 3. Protect your default branch (`main`) with required status checks and/or pull request reviews on GitHub.
 > 4. If you want to wake up to **open PRs for human review** instead of auto-merged PRs, edit `.hopper/prompts/ship.md` to remove the merge section (Section 6).
 > 5. Keep secrets out of the repo (the Starter Config's `ship.md` refuses to commit `.env*`, keys, or credentials, and Hopper redacts secrets from Run Context and the Run Store).
+> 6. If an overnight **Flow** stops on a transient failure, `Ctrl-C`, or an `agy` quota/rate-limit warning (which Hopper detects and fails cleanly while preserving the worktree), resume where it left off with `hopper flow --resume` (see [Resuming Runs & Flows](#resuming-runs--flows)).
+
+---
+
+## Resuming Runs & Flows
+
+When a **Run** or **Flow** fails or is interrupted (`Ctrl-C`, timeout, unattended **Agent Question**, quota limit, or post-**Run** worktree hygiene check), you do not have to re-run earlier **Steps** or already-completed issues from scratch. Hopper prints a ready-to-run recovery hint in the completion footer and records resume lineage in the **Run Store**.
+
+### Resuming a Single Issue
+
+```bash
+# Resume the latest failed or interrupted Run for issue #42 from where it stopped
+hopper issue 42 --resume
+
+# Target a specific Run ID directly (no <target> needed)
+hopper issue --resume --run <run-id>
+
+# Replay from a specific Step onward (also works on succeeded Runs and post-Run hygiene failures)
+hopper issue 42 --resume --from-step ship
+```
+
+- **Auto start Step**: Without `--from-step`, Hopper starts at the failing, interrupted, or unfinished **Step** (or the next **Step** if the last recorded **Step** succeeded).
+- **Replaying with `--from-step <step>`**: Starts at `<step>` and truncates prior **Run Context** at or after `<step>` so replayed attempts replace superseded ones. Use `--from-step` to re-run a **Step** on a `succeeded` **Run** or to recover after a post-**Run** worktree hygiene failure (when all **Steps** succeeded but uncommitted changes or unpushed commits remained).
+- **Live GitHub check**: Resumed **Runs** still re-fetch the live GitHub issue and enforce the closed / **Flow Filter** confirmation gate (`-y` / `--yes` skips the prompt).
+
+### Resuming a Flow
+
+```bash
+# Preview which Runs will resume and which open issues remain
+hopper flow --resume --dry-run
+
+# Resume the latest incomplete Flow for this repository
+hopper flow --resume
+
+# Resume a specific Flow ID, or replay a specific Run from a Step
+hopper flow --resume --flow <flow-id>
+hopper flow --resume --flow <flow-id> --run <run-id> --from-step verify
+```
+
+- **Same Flow ID**: All newly executed **Runs** (both resumed and newly discovered issues) are recorded under the original `flowId`, so `hopper runs --flow <flow-id>` shows the complete **Flow**.
+- **Queue order**: Without `--flow`, Hopper picks the latest incomplete **Flow** in the current repository (where at least one issue's latest **Run** is `failed` or `interrupted`). Issues whose latest **Run** in that **Flow** succeeded are skipped; unresolved `failed`/`interrupted` **Runs** resume first (each re-checked against live GitHub open state and your **Flow Filter**), followed by a queue refresh and any remaining eligible open issues.
+- **Targeting a Run or Step**: Pass `--run <run-id>` to target a specific **Run** within the resumed **Flow** (required alongside `--from-step` whenever the **Flow** has `0` or more than `1` unresolved **Runs**; pass `--flow <flow-id>` too if targeting a **Flow** other than the latest incomplete one). `--limit`, `--continue-on-error`, `--dry-run`, and `--yes` work across resumed and remaining issues combined.
+
+### How Resume Works & Constraints
+
+- **Immutable lineage & Run Store requirement**: Every resume creates a new **Run** record linked via `resumedFromRunId` and `resumedFromStep` (surfaced in `hopper runs show`, structured `--format` outputs, and the OpenTUI detail header). Because Hopper reads prior state from SQLite, the **Run Store** must be available to resume.
+- **Conversation Modes**:
+  - In `isolated` mode, Hopper reconstructs **Run Context** from succeeded prior **Steps** across the lineage. If a prompt **Step**'s main turn already succeeded and only `addToContext: summarize` failed or was interrupted, `--resume` (without `--from-step`) preserves the main turn and retries summarization only.
+  - In `shared` mode, Hopper reuses the latest `sharedConversationId` across the lineage and injects only undelivered command outputs since the prior prompt turn. Replaying from the first **Step** starts a fresh conversation.
+- **Worktree re-attachment**: Resuming a `worktree` **Run** re-attaches directly to its preserved worktree without re-running `copyFiles` or `setup`, keeping existing branches and uncommitted edits intact. If the original **Run** failed before any **Step** executed and no worktree exists on disk, Hopper provisions a fresh one; otherwise, a missing preserved worktree fails cleanly so you can start a fresh **Run**. You cannot flip **Workspace** modes on resume (`--in-place` on a `worktree` **Run**, `--keep-worktree` on an `in-place` **Run**, or resuming a `worktree` **Run** while `hopper.json` is set to `"in-place"`).
+- **Config invariants**: You cannot switch to a different `--pipeline` when resuming, and the original **Pipeline**, its **Conversation Mode**, and the target start **Step** must still exist in `hopper.json`.
+- **Quota & rate-limit safety**: Hopper detects `agy acp` soft-error quota and usage-limit warning banners (short warning responses with no tool calls) and fails the turn cleanly instead of advancing, preserving the worktree so you can `--resume` once quota resets.
 
 ---
 
@@ -638,7 +709,7 @@ Hopper follows XDG Base Directory conventions for all machine-local state:
 - **Platforms**: macOS (`darwin-arm64`, `darwin-x64`) and glibc Linux (`linux-x64`, `linux-arm64`) only (no Windows or Alpine/musl).
 - **Template variables**: Only `{{issue.number}}` is expanded; rich issue fields, comments, and parent issues are injected automatically via XML.
 - **Config validation**: No standalone `hopper validate` command — validation runs automatically on `hopper issue` and `hopper flow` (and `hopper flow --dry-run` validates everything except live `agy` preflight).
-- **Unattended Flows**: `hopper flow` always runs unattended for mid-step Agent Questions; use `hopper issue <n>` for interactive turns.
+- **Unattended Flows**: `hopper flow` always runs unattended for mid-step Agent Questions; use `hopper issue <n>` (or `hopper issue <n> --resume`) for interactive turns.
 
 ---
 

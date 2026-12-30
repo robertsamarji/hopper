@@ -19,7 +19,7 @@ const RUN_STORE_FILENAME = "runs.db";
 const RUN_STORE_DIR_MODE = 0o700;
 const RUN_STORE_FILE_MODE = 0o600;
 const RUN_STORE_BUSY_TIMEOUT_MS = 5000;
-const CURRENT_SCHEMA_VERSION = 2;
+const CURRENT_SCHEMA_VERSION = 3;
 const MAX_RUN_ID_COLLISION_RETRIES = 16;
 
 const SqliteErrorCodeSchema = z.object({
@@ -99,6 +99,10 @@ export type RunTrigger = z.infer<typeof RunTriggerSchema>;
 export const RunConversationModeSchema = z.enum(["isolated", "shared"]);
 
 export type RunConversationMode = z.infer<typeof RunConversationModeSchema>;
+
+export const RunWorkspaceModeSchema = z.enum(["worktree", "in-place"]);
+
+export type RunWorkspaceMode = z.infer<typeof RunWorkspaceModeSchema>;
 
 export const RunIssueSnapshotSchema = z.strictObject({
   number: z.number().int().positive(),
@@ -519,6 +523,11 @@ export interface RunHeader {
   pipelineName: string;
   conversation: RunConversationMode;
   sharedConversationId: string | null;
+  resumedFromRunId: string | null;
+  resumedFromStep: string | null;
+  workspaceMode: RunWorkspaceMode | null;
+  worktreePath: string | null;
+  baseBranch: string | null;
   trigger: RunTrigger;
   flowId: string | null;
   issue: RunIssueSnapshot;
@@ -538,6 +547,28 @@ export type RunTriggerInput =
   | { trigger: "issue" }
   | { trigger: "flow"; flowId: string };
 
+export type RunWorkspaceMetadataInput =
+  | { workspaceMode: "in-place" }
+  | { workspaceMode: "worktree"; worktreePath: string; baseBranch: string };
+
+export type RunWorkspaceCreateInput =
+  | { mode: "in-place" }
+  | {
+      mode: "worktree";
+      attached?: { worktreePath: string; baseBranch: string };
+    };
+
+export interface RunResumedFromInput {
+  runId: string;
+  stepName: string;
+}
+
+export interface FindLatestRunForIssueInput {
+  repo: string;
+  issueNumber: number;
+  statuses: readonly RunStatus[];
+}
+
 interface CreateRunBaseInput {
   repo: string;
   projectRoot: string;
@@ -545,6 +576,8 @@ interface CreateRunBaseInput {
   conversation: RunConversationMode;
   issue: RunIssueSnapshot;
   startedAt?: string;
+  resumedFrom?: RunResumedFromInput;
+  workspace?: RunWorkspaceCreateInput;
 }
 
 export type CreateRunInput = CreateRunBaseInput & RunTriggerInput;
@@ -619,11 +652,21 @@ export interface RunStore {
   readonly dbPath: string;
   createRun: (input: CreateRunInput) => RunHeader;
   setSharedConversationId: (runId: string, conversationId: string) => void;
+  setWorkspaceMetadata: (
+    runId: string,
+    metadata: RunWorkspaceMetadataInput
+  ) => void;
   setHumanWaitMs: (runId: string, humanWaitMs: number) => void;
   upsertRunStep: (runId: string, step: UpsertRunStepInput) => void;
   completeRun: (runId: string, input: CompleteRunInput) => void;
   listRuns: (filter?: ListRunsFilter) => RunHeader[];
+  listRunsForFlow: (flowId: string) => RunHeader[];
+  findLatestIncompleteFlowId: (repo: string) => string | null;
+  findLatestRunForIssue: (
+    input: FindLatestRunForIssueInput
+  ) => RunHeader | null;
   getRun: (runId: string) => RunWithSteps | null;
+  getRunLineage: (runId: string) => RunWithSteps[];
   getRunHeaders: (runIds: readonly string[]) => GetRunHeadersResult;
   deleteRuns: (runIds: readonly string[]) => DeleteRunsResult;
   close: () => void;
@@ -638,6 +681,11 @@ interface RunRow {
   pipeline_name: string;
   conversation: string;
   shared_conversation_id: string | null;
+  resumed_from_run_id: string | null;
+  resumed_from_step: string | null;
+  workspace_mode: string | null;
+  worktree_path: string | null;
+  base_branch: string | null;
   trigger: string;
   flow_id: string | null;
   issue_number: number;
@@ -1061,6 +1109,37 @@ const applyMigrationV2 = (db: Database): void => {
   db.run("PRAGMA user_version = 2");
 };
 
+const applyMigrationV3 = (db: Database): void => {
+  if (!hasTableColumn(db, "runs", "resumed_from_run_id")) {
+    db.run("ALTER TABLE runs ADD COLUMN resumed_from_run_id TEXT");
+  }
+
+  if (!hasTableColumn(db, "runs", "resumed_from_step")) {
+    db.run("ALTER TABLE runs ADD COLUMN resumed_from_step TEXT");
+  }
+
+  if (!hasTableColumn(db, "runs", "workspace_mode")) {
+    db.run(
+      "ALTER TABLE runs ADD COLUMN workspace_mode TEXT CHECK (workspace_mode IS NULL OR workspace_mode IN ('worktree', 'in-place'))"
+    );
+  }
+
+  if (!hasTableColumn(db, "runs", "worktree_path")) {
+    db.run("ALTER TABLE runs ADD COLUMN worktree_path TEXT");
+  }
+
+  if (!hasTableColumn(db, "runs", "base_branch")) {
+    db.run("ALTER TABLE runs ADD COLUMN base_branch TEXT");
+  }
+
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_runs_resumed_from_run_id
+    ON runs (resumed_from_run_id)
+  `);
+
+  db.run("PRAGMA user_version = 3");
+};
+
 const runMigrations = (db: Database, currentVersion: number): void => {
   if (currentVersion >= CURRENT_SCHEMA_VERSION) {
     return;
@@ -1073,6 +1152,10 @@ const runMigrations = (db: Database, currentVersion: number): void => {
 
     if (currentVersion < 2) {
       applyMigrationV2(db);
+    }
+
+    if (currentVersion < 3) {
+      applyMigrationV3(db);
     }
   });
 
@@ -1116,6 +1199,24 @@ const mapRunRow = (dbPath: string, row: RunRow): RunHeader => {
   const trigger = RunTriggerSchema.safeParse(row.trigger);
   const status = RunStatusSchema.safeParse(row.status);
 
+  let workspaceMode: RunWorkspaceMode | null = null;
+
+  if (row.workspace_mode !== null) {
+    const parsedWorkspaceMode = RunWorkspaceModeSchema.safeParse(
+      row.workspace_mode
+    );
+
+    if (!parsedWorkspaceMode.success) {
+      throw new RunStoreError(
+        dbPath,
+        "invalid-record",
+        `Run Store at ${dbPath} contains invalid workspace_mode for run ${row.id}.`
+      );
+    }
+
+    workspaceMode = parsedWorkspaceMode.data;
+  }
+
   if (!conversation.success || !trigger.success || !status.success) {
     throw new RunStoreError(
       dbPath,
@@ -1149,6 +1250,11 @@ const mapRunRow = (dbPath: string, row: RunRow): RunHeader => {
     pipelineName: row.pipeline_name,
     conversation: conversation.data,
     sharedConversationId: row.shared_conversation_id,
+    resumedFromRunId: row.resumed_from_run_id,
+    resumedFromStep: row.resumed_from_step,
+    workspaceMode,
+    worktreePath: row.worktree_path,
+    baseBranch: row.base_branch,
     trigger: trigger.data,
     flowId: row.flow_id,
     issue: {
@@ -1297,6 +1403,30 @@ const openAndConfigureDatabase = (
   }
 };
 
+interface WorkspaceCreateColumns {
+  workspaceMode: RunWorkspaceMode | null;
+  worktreePath: string | null;
+  baseBranch: string | null;
+}
+
+const extractWorkspaceCreateColumns = (
+  workspace?: RunWorkspaceCreateInput
+): WorkspaceCreateColumns => {
+  if (workspace === undefined) {
+    return { workspaceMode: null, worktreePath: null, baseBranch: null };
+  }
+
+  if (workspace.mode === "in-place") {
+    return { workspaceMode: "in-place", worktreePath: null, baseBranch: null };
+  }
+
+  return {
+    workspaceMode: "worktree",
+    worktreePath: workspace.attached?.worktreePath ?? null,
+    baseBranch: workspace.attached?.baseBranch ?? null,
+  };
+};
+
 export const createRunStore = (
   options: CreateRunStoreOptions = {}
 ): RunStore => {
@@ -1357,6 +1487,11 @@ export const createRunStore = (
     const repoKey = input.repo.toLowerCase();
     const labelsJson = JSON.stringify(input.issue.labels);
     const flowId = input.trigger === "flow" ? input.flowId : null;
+    const resumedFromRunId = input.resumedFrom?.runId ?? null;
+    const resumedFromStep = input.resumedFrom?.stepName ?? null;
+
+    const { workspaceMode, worktreePath, baseBranch } =
+      extractWorkspaceCreateColumns(input.workspace);
 
     const insertSql = `
       INSERT INTO runs (
@@ -1367,6 +1502,11 @@ export const createRunStore = (
         pipeline_name,
         conversation,
         shared_conversation_id,
+        resumed_from_run_id,
+        resumed_from_step,
+        workspace_mode,
+        worktree_path,
+        base_branch,
         trigger,
         flow_id,
         issue_number,
@@ -1381,7 +1521,7 @@ export const createRunStore = (
         duration_ms,
         human_wait_ms,
         failure_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
     type InsertRunParams = [
@@ -1391,6 +1531,11 @@ export const createRunStore = (
       string,
       string,
       string,
+      string | null,
+      string | null,
+      string | null,
+      string | null,
+      string | null,
       string | null,
       string,
       string | null,
@@ -1436,6 +1581,11 @@ export const createRunStore = (
           input.pipelineName,
           input.conversation,
           null,
+          resumedFromRunId,
+          resumedFromStep,
+          workspaceMode,
+          worktreePath,
+          baseBranch,
           input.trigger,
           flowId,
           input.issue.number,
@@ -1460,6 +1610,11 @@ export const createRunStore = (
           pipelineName: input.pipelineName,
           conversation: input.conversation,
           sharedConversationId: null,
+          resumedFromRunId,
+          resumedFromStep,
+          workspaceMode,
+          worktreePath,
+          baseBranch,
           trigger: input.trigger,
           flowId,
           issue: {
@@ -1519,6 +1674,40 @@ export const createRunStore = (
       throw wrapSqliteError(
         dbPath,
         "setSharedConversationId",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const setWorkspaceMetadata = (
+    runId: string,
+    metadata: RunWorkspaceMetadataInput
+  ): void => {
+    const db = getDbForWrite();
+
+    const worktreePath =
+      metadata.workspaceMode === "worktree" ? metadata.worktreePath : null;
+
+    const baseBranch =
+      metadata.workspaceMode === "worktree" ? metadata.baseBranch : null;
+
+    try {
+      const result = db.run(
+        "UPDATE runs SET workspace_mode = ?, worktree_path = ?, base_branch = ? WHERE id = ?",
+        [metadata.workspaceMode, worktreePath, baseBranch, runId]
+      );
+
+      if (result.changes === 0) {
+        throw new RunStoreError(
+          dbPath,
+          "run-not-found",
+          `Run ${runId} was not found in Run Store at ${dbPath}.`
+        );
+      }
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "setWorkspaceMetadata",
         error instanceof Error ? error : new Error(String(error))
       );
     }
@@ -1734,6 +1923,165 @@ export const createRunStore = (
     }
   };
 
+  const listRunsForFlow = (flowId: string): RunHeader[] => {
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return [];
+    }
+
+    try {
+      const rows = db
+        .query<RunRow, [string]>(
+          `
+          SELECT *
+          FROM runs
+          WHERE flow_id = ?
+          ORDER BY started_at ASC, id ASC
+          `
+        )
+        .all(flowId);
+
+      return rows.map((row) => mapRunRow(dbPath, row));
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "listRunsForFlow",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const findLatestIncompleteFlowId = (repo: string): string | null => {
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return null;
+    }
+
+    interface FlowScanRow {
+      id: string;
+      flow_id: string;
+      issue_number: number;
+      status: string;
+      started_at: string;
+    }
+
+    try {
+      const rows = db
+        .query<FlowScanRow, [string]>(
+          `
+          SELECT id, flow_id, issue_number, status, started_at
+          FROM runs
+          WHERE repo_key = ? AND flow_id IS NOT NULL
+          ORDER BY started_at ASC, id ASC
+          `
+        )
+        .all(repo.toLowerCase());
+
+      interface FlowStateSummary {
+        latestStatusByIssue: Map<number, string>;
+        latestStartedAt: string;
+        latestId: string;
+      }
+
+      const flows = new Map<string, FlowStateSummary>();
+
+      for (const row of rows) {
+        const existing = flows.get(row.flow_id);
+
+        if (existing === undefined) {
+          flows.set(row.flow_id, {
+            latestStatusByIssue: new Map([[row.issue_number, row.status]]),
+            latestStartedAt: row.started_at,
+            latestId: row.id,
+          });
+        } else {
+          existing.latestStatusByIssue.set(row.issue_number, row.status);
+          existing.latestStartedAt = row.started_at;
+          existing.latestId = row.id;
+        }
+      }
+
+      let bestFlowId: string | null = null;
+      let bestStartedAt = "";
+      let bestId = "";
+
+      for (const [flowId, summary] of flows.entries()) {
+        let hasUnresolvedIssue = false;
+
+        for (const status of summary.latestStatusByIssue.values()) {
+          if (status === "failed" || status === "interrupted") {
+            hasUnresolvedIssue = true;
+            break;
+          }
+        }
+
+        if (!hasUnresolvedIssue) {
+          continue;
+        }
+
+        const isNewer =
+          bestFlowId === null ||
+          summary.latestStartedAt > bestStartedAt ||
+          (summary.latestStartedAt === bestStartedAt &&
+            summary.latestId > bestId);
+
+        if (isNewer) {
+          bestFlowId = flowId;
+          bestStartedAt = summary.latestStartedAt;
+          bestId = summary.latestId;
+        }
+      }
+
+      return bestFlowId;
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "findLatestIncompleteFlowId",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const findLatestRunForIssue = (
+    input: FindLatestRunForIssueInput
+  ): RunHeader | null => {
+    if (input.statuses.length === 0) {
+      return null;
+    }
+
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return null;
+    }
+
+    const placeholders = input.statuses.map(() => "?").join(", ");
+
+    const sql = `
+      SELECT *
+      FROM runs
+      WHERE repo_key = ? AND issue_number = ? AND status IN (${placeholders})
+      ORDER BY started_at DESC, id DESC
+      LIMIT 1
+    `;
+
+    try {
+      const row = db
+        .query<RunRow, (string | number)[]>(sql)
+        .get(input.repo.toLowerCase(), input.issueNumber, ...input.statuses);
+
+      return row === null ? null : mapRunRow(dbPath, row);
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "findLatestRunForIssue",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
   const getRun = (runId: string): RunWithSteps | null => {
     const db = getDbForReadOrDelete();
 
@@ -1769,6 +2117,28 @@ export const createRunStore = (
         error instanceof Error ? error : new Error(String(error))
       );
     }
+  };
+
+  const getRunLineage = (runId: string): RunWithSteps[] => {
+    const chain: RunWithSteps[] = [];
+    const visited = new Set<string>();
+    let currentId: string | null = runId;
+
+    while (currentId !== null && !visited.has(currentId)) {
+      visited.add(currentId);
+      const run = getRun(currentId);
+
+      if (run === null) {
+        break;
+      }
+
+      chain.push(run);
+      currentId = run.resumedFromRunId;
+    }
+
+    chain.reverse();
+
+    return chain;
   };
 
   const getRunHeaders = (runIds: readonly string[]): GetRunHeadersResult => {
@@ -1883,11 +2253,16 @@ export const createRunStore = (
     },
     createRun,
     setSharedConversationId,
+    setWorkspaceMetadata,
     setHumanWaitMs,
     upsertRunStep,
     completeRun,
     listRuns,
+    listRunsForFlow,
+    findLatestIncompleteFlowId,
+    findLatestRunForIssue,
     getRun,
+    getRunLineage,
     getRunHeaders,
     deleteRuns,
     close,

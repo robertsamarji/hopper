@@ -1,5 +1,16 @@
 # @hopper/cli
 
+## 0.3.0
+
+### Minor Changes
+
+- Add Run resume support (`hopper issue --resume` and `hopper flow --resume` with `--flow`, `--run`, and `--from-step` replay, summarization-only resume, Run Store v3, resume lineage, worktree path, and recovery hints) and detect `agy acp` soft-error quota responses.
+
+### Patch Changes
+
+- Updated dependencies
+  - @hopper/core@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes

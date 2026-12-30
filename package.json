@@ -14,6 +14,7 @@
     "dev:web": "bun --filter @hopper/web dev",
     "build": "turbo run build",
     "build:binary": "bun packages/cli/scripts/compile.ts",
+    "build:web:changed": "bun scripts/check-web-build.ts",
     "link": "bun link --cwd=packages/cli",
     "unlink": "bun unlink --cwd=packages/cli",
     "test": "turbo run test",

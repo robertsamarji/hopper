@@ -252,6 +252,11 @@ export interface PresentedRunHeader {
   pipelineName: string;
   conversation: RunHeader["conversation"];
   sharedConversationId: string | null;
+  resumedFromRunId: string | null;
+  resumedFromStep: string | null;
+  workspaceMode: RunHeader["workspaceMode"];
+  worktreePath: string | null;
+  baseBranch: string | null;
   projectRoot: string;
   trigger: RunHeader["trigger"];
   flowId: string | null;
@@ -392,6 +397,24 @@ export const formatTruncationBanner = (
 
 export const formatPromptSource = (source: RunPromptSource): string =>
   source.source === "inline" ? "inline" : `file:${source.path}`;
+
+export const formatRunResumedFromLine = (
+  run: Pick<RunHeader, "resumedFromRunId" | "resumedFromStep">
+): string | null => {
+  if (run.resumedFromRunId === null) {
+    return null;
+  }
+
+  const stepSuffix =
+    run.resumedFromStep === null ? "" : ` (step: ${run.resumedFromStep})`;
+
+  return `Resumed from: ${run.resumedFromRunId}${stepSuffix}`;
+};
+
+export const formatRunWorktreeLine = (
+  run: Pick<RunHeader, "worktreePath">
+): string | null =>
+  run.worktreePath === null ? null : `Worktree: ${run.worktreePath}`;
 
 export const formatCommandOutcomeBadge = (
   outcome: RunCommandOutcome
@@ -1091,6 +1114,11 @@ export const presentRunDetail = (run: RunWithSteps): PresentedRunDetail => ({
     pipelineName: run.pipelineName,
     conversation: run.conversation,
     sharedConversationId: run.sharedConversationId,
+    resumedFromRunId: run.resumedFromRunId,
+    resumedFromStep: run.resumedFromStep,
+    workspaceMode: run.workspaceMode,
+    worktreePath: run.worktreePath,
+    baseBranch: run.baseBranch,
     projectRoot: run.projectRoot,
     trigger: run.trigger,
     flowId: run.flowId,
@@ -1479,10 +1507,21 @@ const appendPresentedRunHeader = (
     lines.push(`Shared Conversation: ${header.sharedConversationId}`);
   }
 
-  lines.push(
-    `Project Root: ${header.projectRoot}`,
-    `Trigger: ${header.trigger}`
-  );
+  const resumedFromLine = formatRunResumedFromLine(header);
+
+  if (resumedFromLine !== null) {
+    lines.push(resumedFromLine);
+  }
+
+  lines.push(`Project Root: ${header.projectRoot}`);
+
+  const worktreeLine = formatRunWorktreeLine(header);
+
+  if (worktreeLine !== null) {
+    lines.push(worktreeLine);
+  }
+
+  lines.push(`Trigger: ${header.trigger}`);
 
   if (header.flowId !== null) {
     lines.push(`Flow ID: ${header.flowId}`);
