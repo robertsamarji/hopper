@@ -1,0 +1,5 @@
+{
+  "name": "chrome-devtools",
+  "version": "1.0.0",
+  "description": "Self-managed headless Chrome DevTools MCP server for autonomous web verification"
+}
