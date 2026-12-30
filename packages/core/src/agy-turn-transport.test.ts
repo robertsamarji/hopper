@@ -462,6 +462,352 @@ describe("createAgyTurnTransport.promptTurn (permission denials, Agent Questions
     }
   });
 
+  it('auto-approves session/request_permission with allow_once under permissions: "dangerously-skip" silently without session/set_mode', async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-ds-allow-once",
+          permissionRequests: [
+            {
+              id: "perm-1",
+              name: "write_file",
+              title: "WriteFile",
+              options: [
+                { optionId: "allow-always-1", kind: "allow_always" },
+                { optionId: "allow-once-1", kind: "allow_once" },
+                { optionId: "deny-once-1", kind: "reject_once" },
+              ],
+            },
+          ],
+          finalChunks: ["Wrote file successfully."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "dangerously-skip",
+      timeoutSeconds: 30,
+      promptText: "Write file.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.conversationId).toBe("sess-ds-allow-once");
+      expect(result.response).toBe("Wrote file successfully.");
+      expect(result.stderr).toBe("");
+    }
+
+    const transcript = harness.readTranscript();
+
+    const invocation = transcript.find(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    expect(invocation?.kind === "invocation" ? invocation.args : []).toEqual([
+      "acp",
+      "--dangerously-skip-permissions",
+    ]);
+
+    const setModeCalls = transcript.filter(
+      (entry) =>
+        entry.kind === "wire" &&
+        entry.direction === "in" &&
+        entry.message.method === "session/set_mode"
+    );
+
+    expect(setModeCalls).toHaveLength(0);
+
+    const permissionReplies = transcript
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          entry.message.id === "perm-1"
+      )
+      .map((entry) => (entry.kind === "wire" ? entry.message.result : null));
+
+    expect(permissionReplies).toEqual([
+      { outcome: { outcome: "selected", optionId: "allow-once-1" } },
+    ]);
+  });
+
+  it('falls back to allow_always under permissions: "dangerously-skip" when allow_once is absent or lacks a non-empty optionId', async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-ds-allow-always",
+          permissionRequests: [
+            {
+              id: "perm-absent",
+              name: "write_file",
+              title: "WriteFile",
+              options: [
+                { optionId: "allow-always-1", kind: "allow_always" },
+                { optionId: "deny-once-1", kind: "reject_once" },
+              ],
+            },
+            {
+              id: "perm-empty-id",
+              name: "run_shell_command",
+              title: "Bash",
+              options: [
+                { optionId: "   ", kind: "allow_once" },
+                { optionId: "allow-always-2", kind: "allow_always" },
+                { optionId: "deny-once-2", kind: "reject_once" },
+              ],
+            },
+          ],
+          finalChunks: ["Completed via allow_always fallback."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "dangerously-skip",
+      timeoutSeconds: 30,
+      promptText: "Ship PR.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.response).toBe("Completed via allow_always fallback.");
+      expect(result.stderr).toBe("");
+    }
+
+    const permissionReplies = harness
+      .readTranscript()
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          (entry.message.id === "perm-absent" ||
+            entry.message.id === "perm-empty-id")
+      )
+      .map((entry) => (entry.kind === "wire" ? entry.message.result : null));
+
+    expect(permissionReplies).toEqual([
+      { outcome: { outcome: "selected", optionId: "allow-always-1" } },
+      { outcome: { outcome: "selected", optionId: "allow-always-2" } },
+    ]);
+  });
+
+  it('rejects and fails with permission-denied under permissions: "dangerously-skip" when no valid allow option is offered (including mixed turns and malformed params)', async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-ds-mixed-deny",
+          permissionRequests: [
+            {
+              id: "perm-ok",
+              name: "write_file",
+              title: "WriteFile",
+              options: [
+                { optionId: "allow-once-ok", kind: "allow_once" },
+                { optionId: "deny-once-ok", kind: "reject_once" },
+              ],
+            },
+            {
+              id: "perm-reject-only",
+              name: "run_shell_command",
+              title: `Run gh pr create --token ${TOKEN_AUTH.token}`,
+              options: [{ optionId: "deny-only", kind: "reject_once" }],
+            },
+            {
+              id: "perm-empty-options",
+              name: "delete_file",
+              title: "DeleteFile",
+              options: [],
+            },
+          ],
+          unknownServerRequests: [
+            {
+              id: "perm-omitted-params",
+              method: "session/request_permission",
+            },
+            {
+              id: "perm-null-params",
+              method: "session/request_permission",
+              params: null,
+            },
+            {
+              id: "perm-malformed-params",
+              method: "session/request_permission",
+              params: {
+                toolCall: { name: "bash", title: "Bash" },
+                options: "not-an-array",
+              },
+            },
+          ],
+          finalChunks: ["Blocked by policy."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const result = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "dangerously-skip",
+      timeoutSeconds: 30,
+      promptText: "Ship PR.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.kind).toBe("permission-denied");
+      expect(result.deniedActions).toEqual([
+        {
+          action: "run_shell_command",
+          display_name: "Run gh pr create --token [REDACTED]",
+        },
+        {
+          action: "delete_file",
+          display_name: "DeleteFile",
+        },
+        { action: "unknown", display_name: "unknown" },
+        { action: "unknown", display_name: "unknown" },
+        { action: "unknown", display_name: "unknown" },
+      ]);
+      expect(result.message).toContain('permissions: "dangerously-skip"');
+      expect(result.message).toContain("permissions.deny");
+      expect(result.message).toContain("Workspace/Enterprise Admin Control");
+      expect(result.message).not.toContain(TOKEN_AUTH.token);
+    }
+
+    const replyIds = new Set<unknown>([
+      "perm-ok",
+      "perm-reject-only",
+      "perm-empty-options",
+      "perm-omitted-params",
+      "perm-null-params",
+      "perm-malformed-params",
+    ]);
+
+    const permissionReplies = harness
+      .readTranscript()
+      .filter(
+        (entry) =>
+          entry.kind === "wire" &&
+          entry.direction === "in" &&
+          replyIds.has(entry.message.id)
+      )
+      .map((entry) =>
+        entry.kind === "wire"
+          ? { id: entry.message.id, result: entry.message.result }
+          : null
+      );
+
+    expect(permissionReplies).toEqual([
+      {
+        id: "perm-ok",
+        result: { outcome: { outcome: "selected", optionId: "allow-once-ok" } },
+      },
+      {
+        id: "perm-reject-only",
+        result: { outcome: { outcome: "selected", optionId: "deny-only" } },
+      },
+      {
+        id: "perm-empty-options",
+        result: { outcome: { outcome: "selected", optionId: "deny" } },
+      },
+      {
+        id: "perm-omitted-params",
+        result: { outcome: { outcome: "selected", optionId: "deny" } },
+      },
+      {
+        id: "perm-null-params",
+        result: { outcome: { outcome: "selected", optionId: "deny" } },
+      },
+      {
+        id: "perm-malformed-params",
+        result: { outcome: { outcome: "selected", optionId: "deny" } },
+      },
+    ]);
+  });
+
+  it("continues auto-rejecting session/request_permission under plan, accept-edits, and auto even when allow_once is offered", async () => {
+    const strictModes = ["plan", "accept-edits", "auto"] as const;
+
+    await Promise.all(
+      strictModes.map(async (permissions) => {
+        const harness = useHarness({
+          acpTurns: [
+            {
+              sessionId: `sess-reject-${permissions}`,
+              permissionRequests: [
+                {
+                  id: "perm-1",
+                  name: "write_file",
+                  title: "WriteFile",
+                  options: [
+                    { optionId: "allow-once-1", kind: "allow_once" },
+                    { optionId: "deny-once-1", kind: "reject_once" },
+                  ],
+                },
+              ],
+              finalChunks: ["Rejected."],
+            },
+          ],
+        });
+
+        const transport = createAgyTurnTransport();
+
+        const result = await transport.promptTurn({
+          model: "gemini-4-hydrogen-low",
+          permissions,
+          timeoutSeconds: 30,
+          promptText: "Edit file.",
+          cwd: harness.rootDir,
+          auth: TOKEN_AUTH,
+          env: harness.env(),
+        });
+
+        expect(result.ok).toBe(false);
+
+        if (!result.ok) {
+          expect(result.kind).toBe("permission-denied");
+          expect(result.deniedActions).toEqual([
+            { action: "write_file", display_name: "WriteFile" },
+          ]);
+        }
+
+        const permissionReplies = harness
+          .readTranscript()
+          .filter(
+            (entry) =>
+              entry.kind === "wire" &&
+              entry.direction === "in" &&
+              entry.message.id === "perm-1"
+          )
+          .map((entry) =>
+            entry.kind === "wire" ? entry.message.result : null
+          );
+
+        expect(permissionReplies).toEqual([
+          { outcome: { outcome: "selected", optionId: "deny-once-1" } },
+        ]);
+      })
+    );
+  });
+
   it("handles multi-round semantic Agent Questions (single, multi, Other, all-skipped decline) and hides ACP wire keys", async () => {
     const harness = useHarness({
       acpTurns: [

@@ -626,6 +626,9 @@ describe("HopperConfigSchema", () => {
       expect(description).toContain("agy acp");
       expect(description).toContain("session/set_mode");
       expect(description).toContain("--dangerously-skip-permissions");
+      expect(description).toContain("session/request_permission");
+      expect(description).toContain("allow_once");
+      expect(description).toContain("allow_always");
       expect(description).toContain("<hopper-prompt>");
       expect(description).toContain("plan");
       expect(description).toContain("auto");

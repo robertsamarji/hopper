@@ -42,7 +42,7 @@ export type PromptSource = z.infer<typeof PromptSourceSchema>;
 export const PromptPermissionsSchema = z
   .enum(["plan", "accept-edits", "auto", "dangerously-skip"])
   .describe(
-    'Permission mode for `agy acp` prompt turns. "plan", "accept-edits", and "auto" apply their ACP mode via `session/set_mode`: "plan" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; "accept-edits" auto-accepts file edits; "auto" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. "dangerously-skip" spawns `agy acp --dangerously-skip-permissions`. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands.'
+    'Permission mode for `agy acp` prompt turns. "plan", "accept-edits", and "auto" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: "plan" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; "accept-edits" auto-accepts file edits; "auto" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. "dangerously-skip" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands.'
   );
 
 const PromptTimeoutSecondsSchema = PositiveIntSchema.describe(
