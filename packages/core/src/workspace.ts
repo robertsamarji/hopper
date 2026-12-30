@@ -4,9 +4,12 @@ import {
   copyFile,
   lstat,
   mkdir,
+  mkdtemp,
   readdir,
   realpath,
+  rm,
 } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { runShellCommand } from "./command-runner.ts";
@@ -35,6 +38,7 @@ const WORKTREE_STATE_DIR_MODE = 0o700;
 const GIT_LOCAL_TIMEOUT_MS = 30_000;
 const GIT_FETCH_TIMEOUT_MS = 120_000;
 const GIT_KILL_GRACE_PERIOD_MS = 1000;
+const GIT_USAGE_EXIT_CODE = 129;
 const FALLBACK_BASE_BRANCH = "main";
 const UNSAFE_PATH_SEGMENT_PATTERN = /[^A-Za-z0-9._-]+/gu;
 const ORIGIN_PREFIX = "origin/";
@@ -634,6 +638,7 @@ interface WorktreeRemovalContext {
 
 interface WorktreeLifecycleContext extends WorktreeRemovalContext {
   baseBranch: string;
+  gitCommonDir: string;
 }
 
 const formatPreservedWorktreeNotice = (
@@ -701,8 +706,135 @@ const createProvisioningRollback = (
   };
 };
 
+const checkBranchChangesMatchRemoteBase = async (
+  ctx: Pick<WorktreeLifecycleContext, "worktreePath" | "gitEnv">,
+  remoteRef: string
+): Promise<boolean> => {
+  const mergeBaseResult = await runGit({
+    args: ["merge-base", remoteRef, "HEAD"],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  if (mergeBaseResult.status !== "exited" || mergeBaseResult.exitCode !== 0) {
+    return false;
+  }
+
+  const mergeBase = mergeBaseResult.stdout.trim();
+
+  if (mergeBase.length === 0) {
+    return false;
+  }
+
+  const changedPathsResult = await runGit({
+    args: ["diff", "--name-only", "-z", "--no-renames", mergeBase, "HEAD"],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  if (
+    changedPathsResult.status !== "exited" ||
+    changedPathsResult.exitCode !== 0
+  ) {
+    return false;
+  }
+
+  const changedPaths = changedPathsResult.stdout
+    .split("\0")
+    .filter((entry) => entry.length > 0);
+
+  if (changedPaths.length === 0) {
+    return true;
+  }
+
+  const pathDiffResult = await runGit({
+    args: ["diff", "--quiet", "HEAD", remoteRef, "--", ...changedPaths],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  return pathDiffResult.status === "exited" && pathDiffResult.exitCode === 0;
+};
+
+const checkHeadContainedInRemoteBase = async (
+  ctx: Pick<
+    WorktreeLifecycleContext,
+    "worktreePath" | "gitCommonDir" | "gitEnv"
+  >,
+  remoteRef: string
+): Promise<boolean> => {
+  const remoteTreeResult = await runGit({
+    args: ["rev-parse", `${remoteRef}^{tree}`],
+    cwd: ctx.worktreePath,
+    env: ctx.gitEnv,
+  });
+
+  if (remoteTreeResult.status !== "exited" || remoteTreeResult.exitCode !== 0) {
+    return false;
+  }
+
+  const remoteTree = remoteTreeResult.stdout.trim();
+
+  if (remoteTree.length === 0) {
+    return false;
+  }
+
+  const tempObjectDir = await mkdtemp(
+    path.join(os.tmpdir(), "hopper-merge-tree-")
+  );
+
+  try {
+    const rawExistingObjectDir = ctx.gitEnv.GIT_OBJECT_DIRECTORY;
+
+    const existingObjectDir =
+      rawExistingObjectDir !== undefined && rawExistingObjectDir.length > 0
+        ? path.resolve(ctx.worktreePath, rawExistingObjectDir)
+        : path.join(ctx.gitCommonDir, "objects");
+
+    const existingAlternates = ctx.gitEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+
+    const alternateObjectDirs =
+      existingAlternates !== undefined && existingAlternates.length > 0
+        ? `${existingObjectDir}${path.delimiter}${existingAlternates}`
+        : existingObjectDir;
+
+    const mergeTreeResult = await runGit({
+      args: ["merge-tree", "--write-tree", "--no-messages", remoteRef, "HEAD"],
+      cwd: ctx.worktreePath,
+      env: {
+        ...ctx.gitEnv,
+        GIT_OBJECT_DIRECTORY: tempObjectDir,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: alternateObjectDirs,
+      },
+    });
+
+    if (mergeTreeResult.status === "exited" && mergeTreeResult.exitCode === 0) {
+      const mergedTree = mergeTreeResult.stdout
+        .trim()
+        .split(/\r?\n/u)[0]
+        ?.trim();
+
+      return mergedTree !== undefined && mergedTree === remoteTree;
+    }
+
+    if (
+      mergeTreeResult.status === "exited" &&
+      mergeTreeResult.exitCode === GIT_USAGE_EXIT_CODE
+    ) {
+      return await checkBranchChangesMatchRemoteBase(ctx, remoteRef);
+    }
+
+    return false;
+  } finally {
+    await rm(tempObjectDir, { recursive: true, force: true });
+  }
+};
+
 const checkWorktreeRemoteSafety = async (
-  ctx: Pick<WorktreeLifecycleContext, "worktreePath" | "baseBranch" | "gitEnv">
+  ctx: Pick<
+    WorktreeLifecycleContext,
+    "worktreePath" | "baseBranch" | "gitCommonDir" | "gitEnv"
+  >
 ): Promise<boolean> => {
   const remoteRef = `origin/${ctx.baseBranch}`;
 
@@ -732,11 +864,15 @@ const checkWorktreeRemoteSafety = async (
     env: ctx.gitEnv,
   });
 
-  return (
+  if (
     aheadResult.status === "exited" &&
     aheadResult.exitCode === 0 &&
     aheadResult.stdout.trim() === "0"
-  );
+  ) {
+    return true;
+  }
+
+  return await checkHeadContainedInRemoteBase(ctx, remoteRef);
 };
 
 const formatHygieneFailureReason = (input: {
@@ -1222,19 +1358,15 @@ export const provisionWorktree = async (
 
   const worktreePath = await realpath(targetWorktreePath);
 
-  const lifecycleCtx: WorktreeLifecycleContext = {
+  const removalCtx: WorktreeRemovalContext = {
     projectRoot: options.projectRoot,
     worktreePath,
-    baseBranch,
     gitEnv,
     redactor: options.redactor,
     onNotice: options.onNotice,
   };
 
-  const rollback = createProvisioningRollback(
-    lifecycleCtx,
-    options.keepWorktree
-  );
+  const rollback = createProvisioningRollback(removalCtx, options.keepWorktree);
 
   const commonDirStep = await runCheckedGitStep({
     args: ["rev-parse", "--git-common-dir"],
@@ -1267,6 +1399,12 @@ export const provisionWorktree = async (
   }
 
   const gitCommonDir = await realpath(path.resolve(worktreePath, rawCommonDir));
+
+  const lifecycleCtx: WorktreeLifecycleContext = {
+    ...removalCtx,
+    baseBranch,
+    gitCommonDir,
+  };
 
   const copyResult = await copyWorkspaceFiles({
     projectRoot: options.projectRoot,
@@ -1493,6 +1631,7 @@ export const attachWorktree = async (
     projectRoot: options.projectRoot,
     worktreePath: realWorktreePath,
     baseBranch,
+    gitCommonDir,
     gitEnv,
     redactor: options.redactor,
     onNotice: options.onNotice,

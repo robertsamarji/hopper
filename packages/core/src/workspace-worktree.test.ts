@@ -1394,6 +1394,57 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
         false
       );
 
+      // 4. Squash merge with deleted remote branch after origin/main advanced with
+      //    concurrent commits (including edits to both unrelated files and another
+      //    section of the same file)
+      const advancedSquashDir = path.join(
+        fixture.rootDir,
+        "advanced-squash-helper"
+      );
+
+      // Seed a multi-line file on origin/main before the ticket branches off
+      runGitSync(fixture.cloneDir, ["pull", "--ff-only", "origin", "main"]);
+      writeFileSync(
+        path.join(fixture.cloneDir, "shared-106.txt"),
+        "line-1\nline-2\nline-3\nline-4\nline-5\n"
+      );
+      runGitSync(fixture.cloneDir, ["add", "shared-106.txt"]);
+      runGitSync(fixture.cloneDir, ["commit", "-m", "seed shared-106.txt"]);
+      runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+
+      const advancedSquashRes = await runTicketCommand(
+        106,
+        [
+          `git checkout -b feat/ticket-106`,
+          `printf 'line-1\\nline-2\\nline-3\\nline-4\\nline-5\\nticket-106-line\\n' > shared-106.txt`,
+          `echo "part1" > squash-106.txt`,
+          `git add shared-106.txt squash-106.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 1"`,
+          `echo "part2" >> squash-106.txt`,
+          `git add squash-106.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "wip 2"`,
+          `git push -u origin feat/ticket-106`,
+          // Advance origin/main with an unrelated file and an edit to the top of shared-106.txt
+          `git clone "${fixture.bareOriginDir}" "${advancedSquashDir}"`,
+          `git -C "${advancedSquashDir}" checkout main`,
+          `echo "concurrent-main" > "${advancedSquashDir}/concurrent-main.txt"`,
+          `printf 'main-top-line\\nline-1\\nline-2\\nline-3\\nline-4\\nline-5\\n' > "${advancedSquashDir}/shared-106.txt"`,
+          `git -C "${advancedSquashDir}" add concurrent-main.txt shared-106.txt`,
+          `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "concurrent commit on main"`,
+          // Squash-merge feat/ticket-106 onto the moved main and delete the remote branch
+          `git -C "${advancedSquashDir}" merge --squash origin/feat/ticket-106`,
+          `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 106"`,
+          `git -C "${advancedSquashDir}" push origin main`,
+          `git push origin --delete feat/ticket-106`,
+        ].join("\n")
+      );
+
+      expect(advancedSquashRes.exitCode).toBe(0);
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      expect(localBranchExists(fixture.cloneDir, "feat/ticket-106")).toBe(
+        false
+      );
+
       // Main branch must never be deleted
       expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
     } finally {
@@ -1558,7 +1609,43 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
       expect(aheadOfUpstream.stderr).toContain("unpushed commits");
       expect(aheadOfUpstream.stderr).toContain("git worktree remove ");
 
-      // 4. Dirty working tree + requireCleanExit: false + cleanup: "always"
+      // 4. Extra unpushed commit after squash merge onto an advanced origin/main
+      const partialSquashDir = path.join(
+        fixture.rootDir,
+        "partial-squash-helper"
+      );
+
+      const partialSquash = await executeCase({
+        issueNumber: 205,
+        command: [
+          `git checkout -b feat/partial-205`,
+          `echo "merged-part" > partial-205.txt`,
+          `git add partial-205.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "merged part"`,
+          `git push -u origin feat/partial-205`,
+          `git clone "${fixture.bareOriginDir}" "${partialSquashDir}"`,
+          `git -C "${partialSquashDir}" checkout main`,
+          `echo "other" > "${partialSquashDir}/other-205.txt"`,
+          `git -C "${partialSquashDir}" add other-205.txt`,
+          `git -C "${partialSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "advance main"`,
+          `git -C "${partialSquashDir}" merge --squash origin/feat/partial-205`,
+          `git -C "${partialSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash 205"`,
+          `git -C "${partialSquashDir}" push origin main`,
+          `git push origin --delete feat/partial-205`,
+          // Add an extra local commit that was never merged or pushed
+          `echo "unpushed-part" > unpushed-205.txt`,
+          `git add unpushed-205.txt`,
+          `git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "unpushed follow-up"`,
+        ].join("\n"),
+        requireCleanExit: true,
+      });
+
+      expect(partialSquash.result.exitCode).toBe(1);
+      expect(partialSquash.stderr).toContain("Preserved worktree at ");
+      expect(partialSquash.stderr).toContain("unpushed commits");
+      expect(partialSquash.stderr).toContain("git worktree remove ");
+
+      // 5. Dirty working tree + requireCleanExit: false + cleanup: "always"
       //    -> Run stays succeeded, worktree STILL preserved
       const dirtyRelaxed = await executeCase({
         issueNumber: 204,
@@ -1571,8 +1658,8 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
       expect(dirtyRelaxed.stderr).toContain("uncommitted changes");
       expect(dirtyRelaxed.stderr).toContain("git worktree remove ");
 
-      // All 4 dirty/unpushed worktrees must still exist on disk
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(4);
+      // All 5 dirty/unpushed worktrees must still exist on disk
+      expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(5);
 
       const runsByIssue = new Map(
         store.listRuns().map((run) => [run.issue.number, run])
@@ -1581,6 +1668,7 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
       expect(runsByIssue.get(201)?.status).toBe("failed");
       expect(runsByIssue.get(202)?.status).toBe("failed");
       expect(runsByIssue.get(203)?.status).toBe("failed");
+      expect(runsByIssue.get(205)?.status).toBe("failed");
       expect(runsByIssue.get(204)?.status).toBe("succeeded");
     } finally {
       store.close();
