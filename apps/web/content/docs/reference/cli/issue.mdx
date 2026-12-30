@@ -1,0 +1,151 @@
+---
+title: hopper issue
+description: Reference for hopper issue, including Pipeline selection, exclusion confirmations, Run resume options, and Workspace overrides.
+---
+
+`hopper issue` executes a single [Run](/docs/learn/why-hopper#run) of a [Pipeline](/docs/learn/why-hopper#pipeline) against one GitHub issue (`<number>`, `#<number>`, or full `github.com` issue URL), or resumes a prior **Run** from the [Run Store](/docs/learn/run-store#run-store). In interactive TTY terminals, mid-turn [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) pause for your answer; in non-TTY or CI environments they fail cleanly with `unattended-agent-question`.
+
+## Synopsis
+
+```text not-checked
+hopper issue <target> [options]
+hopper issue --resume [<target>] [--run <run-id>] [--from-step <step-name>] [options]
+```
+
+## Options
+
+| Flag | Short | Default | Description |
+| --- | --- | --- | --- |
+| [`--pipeline`](#--pipeline) | `-p` | `config.defaultPipeline` | **Pipeline** name declared in `hopper.json`. |
+| [`--yes`](#--yes) | `-y` | `false` | Proceed without prompting when an issue is closed or excluded by the **Flow Filter** (never suppresses mid-step **Agent Questions**). |
+| [`--resume`](#--resume) | — | `false` | Resume a failed or interrupted **Run** for this issue from where it stopped. |
+| [`--run`](#--run) | — | Latest eligible **Run** | Target a specific **Run** ID to resume (requires `--resume`; allows omitting `<target>`). |
+| [`--from-step`](#--from-step) | — | Stopped **Step** | Replay the resumed **Run** starting from a specific **Step** onward (requires `--resume`). |
+| [`--in-place`](#--in-place) | — | `false` | Run directly in the main repository checkout instead of an isolated `git worktree`. |
+| [`--keep-worktree`](#--keep-worktree) | — | `false` | Preserve the worktree after completion regardless of `workspace.cleanup`. |
+
+### `--pipeline` [#--pipeline]
+
+Selects a named [Pipeline](/docs/learn/why-hopper#pipeline) declared in [`pipelines`](/docs/reference/config/hopper-json#pipelines) instead of [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline). Validated case-sensitively during the [Preflight](/docs/learn/hopper-config-and-preflight#preflight) **Pipeline** Selection Gate. Cannot override the original **Pipeline** when resuming with [`--resume`](#--resume).
+
+```bash cli
+hopper issue 42 --pipeline implement-and-ship-shared
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-p` |
+| Takes value | Yes (exact case-sensitive **Pipeline** key in `hopper.json`) |
+| Default | `config.defaultPipeline` |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `--yes` [#--yes]
+
+Skips the interactive confirmation prompt when the target issue is closed or excluded by the project's [Flow Filter](/docs/learn/flows-and-filtering#flow-filter). Required in non-interactive environments if you intentionally run against an excluded or closed issue. Does **not** suppress or auto-answer mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question).
+
+```bash cli
+hopper issue 42 --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-y` |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter), [Agent Question](/docs/learn/steps-and-control-flow#agent-question) |
+
+### `--resume` [#--resume]
+
+Resumes a prior failed or interrupted [Run](/docs/learn/why-hopper#run) from the [Run Store](/docs/learn/run-store#run-store), carrying forward prior [Run Context](/docs/learn/context-and-conversations#run-context) and reattaching to the preserved worktree when applicable. By default resumes the latest failed or interrupted **Run** for `<target>` starting at the **Step** where it stopped.
+
+```bash cli
+hopper issue 42 --resume
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Requires | Available **Run Store** (`runs.db`) and matching repository `origin` |
+| Concept | [Run](/docs/learn/why-hopper#run), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--run` [#--run]
+
+Targets a specific recorded **Run** ID when resuming with [`--resume`](#--resume). When `--run` is supplied, the positional `<target>` issue argument may be omitted (or, if provided, must match the recorded **Run**'s issue number).
+
+```bash cli
+hopper issue --resume --run run_01js9f4k
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (non-empty **Run** ID from `hopper runs`) |
+| Requires | [`--resume`](#--resume) |
+| Concept | [Run](/docs/learn/why-hopper#run), [Run Store](/docs/learn/run-store#run-store) |
+
+### `--from-step` [#--from-step]
+
+Replays a resumed [Run](/docs/learn/why-hopper#run) starting from the named [Step](/docs/learn/why-hopper#step) onward instead of the **Step** where the prior **Run** stopped. Also allows replaying a previously `succeeded` **Run** from an earlier **Step**.
+
+```bash cli
+hopper issue 42 --resume --from-step verify
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (exact case-sensitive **Step** `name` in the **Pipeline**) |
+| Requires | [`--resume`](#--resume) |
+| Concept | [Step](/docs/learn/why-hopper#step), [Run](/docs/learn/why-hopper#run) |
+
+### `--in-place` [#--in-place]
+
+Forces `"in-place"` **Workspace** execution directly in the main repository checkout for this [Run](/docs/learn/why-hopper#run), overriding `workspace.mode: "worktree"` in [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config). See [Workspace reference](/docs/reference/config/workspace#cli-overrides-and-recovery).
+
+```bash cli
+hopper issue 42 --in-place
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--keep-worktree`](#--keep-worktree) (and resuming a `"worktree"` **Run**) |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `--keep-worktree` [#--keep-worktree]
+
+Preserves the ephemeral linked `git worktree` after the [Run](/docs/learn/why-hopper#run) completes (or if provisioning fails during `setup`), regardless of [`workspace.cleanup`](/docs/reference/config/workspace#cleanup), and prints its path and removal command.
+
+```bash cli
+hopper issue 42 --keep-worktree
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--in-place`](#--in-place) (and `"in-place"` **Workspace** mode) |
+| Concept | [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | **Run** succeeded, or interactive exclusion confirmation was declined cleanly. |
+| `1` | Invalid arguments or flag combinations, **Preflight** failure, GitHub fetch error, or **Run** failed. |
+| `130` | Interrupted by `SIGINT` (`Ctrl+C`). |
+| `143` | Terminated by `SIGTERM`. |
+
+## Examples
+
+```bash cli
+hopper issue 42
+hopper issue "#42" --pipeline implement-and-ship-shared
+hopper issue 42 --keep-worktree
+hopper issue --resume --run run_01js9f4k --from-step test
+```
+
+## Related
+
+- [Why Hopper](/docs/learn/why-hopper)
+- [Hopper Config and Preflight](/docs/learn/hopper-config-and-preflight)
+- [Workspace reference](/docs/reference/config/workspace)
+- [CLI Overview](/docs/reference/cli/overview)

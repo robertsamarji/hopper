@@ -1,0 +1,105 @@
+---
+title: hopper setup
+description: Reference for hopper setup, including readiness checks, Credentials Store reset, stdin token ingestion, and headless Antigravity login.
+---
+
+`hopper setup` configures Hopper's [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), verifies external CLI dependencies (`gh` and `agy >= 1.6.4`), checks GitHub and Antigravity authentication, and optionally scaffolds a [Starter Config](/docs/learn/environment-and-starter-config#starter-config) during interactive [Setup](/docs/learn/environment-and-starter-config#setup).
+
+## Synopsis
+
+```text not-checked
+hopper setup [--status | --reset | --github-token-stdin] [--no-browser]
+```
+
+## Flags
+
+`--status`, `--reset`, and `--github-token-stdin` are mutually exclusive mode flags. `--no-browser` applies only to default interactive mode.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| [`--status`](#--status) | `false` | Check `gh`, `agy`, GitHub auth, and Antigravity auth readiness without modifying credentials. |
+| [`--reset`](#--reset) | `false` | Clear the stored GitHub token from Hopper's **Credentials Store**. |
+| [`--github-token-stdin`](#--github-token-stdin) | `false` | Read and validate a GitHub PAT from `stdin` and save it to the **Credentials Store**. |
+| [`--no-browser`](#--no-browser) | `false` | Pass `--no-browser` to `agy login` during interactive **Setup**. |
+
+### `--status` [#--status]
+
+Runs a read-only readiness check verifying `gh` CLI availability, `agy` CLI availability and minimum version, active GitHub authentication (following the 6-step [GitHub auth precedence](/docs/reference/environment-and-paths#github-auth-precedence)), and active `agy` authentication. Exits `0` when all checks pass and `1` if any requirement is missing or invalid.
+
+```bash cli
+hopper setup --status
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--reset`](#--reset), [`--github-token-stdin`](#--github-token-stdin), [`--no-browser`](#--no-browser) |
+| Writes to disk | No |
+| Concept | [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+### `--reset` [#--reset]
+
+Removes the stored GitHub personal access token from Hopper's [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) (`$XDG_DATA_HOME/hopper/credentials.json`). Does not touch project `.env` files, environment variables, `gh auth`, or `agy` login state.
+
+```bash cli
+hopper setup --reset
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--status`](#--status), [`--github-token-stdin`](#--github-token-stdin), [`--no-browser`](#--no-browser) |
+| Target file | `$XDG_DATA_HOME/hopper/credentials.json` |
+| Concept | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+### `--github-token-stdin` [#--github-token-stdin]
+
+Reads a GitHub personal access token from `stdin`, trims whitespace, validates it live against `github.com`, and persists it to the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) (`0600`). Designed for SSH, headless machines, and scripted **Setup** so tokens never appear in shell history or process arguments.
+
+```bash cli
+printf '%s\n' "$GITHUB_PAT" | hopper setup --github-token-stdin
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--status`](#--status), [`--reset`](#--reset), [`--no-browser`](#--no-browser) |
+| Validation | Verifies token live against `github.com` before writing `credentials.json` |
+| Concept | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+### `--no-browser` [#--no-browser]
+
+Forwards `--no-browser` to `agy login` during interactive [Setup](/docs/learn/environment-and-starter-config#setup) so remote SSH or headless sessions can complete Antigravity authentication by pasting the login URL into a local browser.
+
+```bash cli
+hopper setup --no-browser
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Allowed with | Interactive mode only (cannot combine with `--status`, `--reset`, or `--github-token-stdin`) |
+| Concept | [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Setup completed, status checks passed, or credentials reset succeeded. |
+| `1` | Mutually exclusive flags, missing `gh`/`agy`, invalid GitHub token, failed readiness check, or non-TTY interactive invocation. |
+| `130` | Cancelled with `SIGINT` (`Ctrl+C`). |
+
+## Examples
+
+```bash cli
+hopper setup
+hopper setup --status
+hopper setup --no-browser
+hopper setup --reset
+```
+
+## Related
+
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+- [Set up Hopper on SSH, headless machines, and CI](/docs/guides/headless-and-ci-setup)
+- [Environment and Paths reference](/docs/reference/environment-and-paths)

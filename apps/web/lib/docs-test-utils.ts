@@ -62,6 +62,13 @@ export const EXPECTED_ROOT_DOCS_PAGES = [
   "reference",
 ] as const;
 
+export const EXPECTED_REFERENCE_DOCS_PAGES = [
+  "cli",
+  "config",
+  "environment-and-paths",
+  "templates-and-xml",
+] as const;
+
 const DOCS_SUB_SCHEMAS = {
   CommandAddToContextSchema,
   CommandStepSchema,

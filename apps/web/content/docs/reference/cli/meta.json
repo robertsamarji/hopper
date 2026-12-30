@@ -1,0 +1,13 @@
+{
+  "title": "CLI",
+  "pages": [
+    "overview",
+    "setup",
+    "init",
+    "issue",
+    "flow",
+    "runs",
+    "upgrade",
+    "uninstall"
+  ]
+}

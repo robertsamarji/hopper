@@ -1,0 +1,88 @@
+---
+title: hopper upgrade
+description: Reference for hopper upgrade, including version pinning, update checks, and forced reinstalls for standalone Hopper binaries.
+---
+
+`hopper upgrade` updates a standalone `hopper` [Installation](/docs/learn/environment-and-starter-config#installation) from GitHub Releases, verifying SHA-256 checksums before atomically replacing the binary and refreshing the update-check cache (`$XDG_CACHE_HOME/hopper/update-check.json`).
+
+## Synopsis
+
+```text not-checked
+hopper upgrade [--to <version>] [--force]
+hopper upgrade --check
+```
+
+## Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| [`--to`](#--to) | Latest stable release | Install a specific release version (for example, `0.2.0` or `v0.2.0`). |
+| [`--check`](#--check) | `false` | Check for updates without downloading or modifying the binary. |
+| [`--force`](#--force) | `false` | Reinstall even if already running the target version. |
+
+### `--to` [#--to]
+
+Pins the upgrade or downgrade target to a specific GitHub Release semantic version instead of the latest stable release. Accepts versions with or without a leading `v`.
+
+```bash cli
+hopper upgrade --to v0.2.0
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (valid semver, e.g. `0.2.0` or `v0.2.0`) |
+| Mutually exclusive with | [`--check`](#--check) |
+| Release source override | [`HOPPER_RELEASES_URL`](/docs/reference/environment-and-paths#hopper-releases-url) |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `--check` [#--check]
+
+Queries GitHub Releases to check whether a newer stable Hopper version is available and prints the result without downloading an archive or modifying the standalone binary.
+
+```bash cli
+hopper upgrade --check
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--to`](#--to), [`--force`](#--force) |
+| Modifies binary | No |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `--force` [#--force]
+
+Downloads, checksum-verifies, and atomically reinstalls the target release binary even when the currently installed [Installation](/docs/learn/environment-and-starter-config#installation) already matches the target version.
+
+```bash cli
+hopper upgrade --force
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Mutually exclusive with | [`--check`](#--check) |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Upgrade succeeded, already up to date, or `--check` completed. |
+| `1` | Mutually exclusive flags, invalid semver `--to`, running from source instead of a standalone binary, network or checksum verification failure, or insufficient filesystem permissions. |
+| `130` | Cancelled with `SIGINT` (`Ctrl+C`). |
+
+## Examples
+
+```bash cli
+hopper upgrade
+hopper upgrade --check
+hopper upgrade --to v0.2.0
+hopper upgrade --force
+```
+
+## Related
+
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+- [Environment and Paths reference](/docs/reference/environment-and-paths)
+- [`hopper uninstall`](/docs/reference/cli/uninstall)

@@ -1,0 +1,131 @@
+---
+title: hopper init
+description: Reference for hopper init, including non-interactive scaffolding, dry-run previews, overwrite guards, default Pipeline selection, and model flags.
+---
+
+`hopper init` scaffolds a [Starter Config](/docs/learn/environment-and-starter-config#starter-config) (`hopper.json` and `.hopper/prompts/*.md`) into `<git-root>` (or `<cwd>` outside a Git repository after confirmation), auto-detecting project scripts and validating chosen Antigravity model slugs against live `agy models`.
+
+## Synopsis
+
+```text not-checked
+hopper init [options]
+```
+
+## Options
+
+| Flag | Short | Default | Description |
+| --- | --- | --- | --- |
+| [`--yes`](#--yes) | `-y` | `false` | Skip interactive prompts (required for writes in non-interactive terminals). |
+| [`--dry-run`](#--dry-run) | — | `false` | Preview files, resolved models, and detected scripts without writing to disk. |
+| [`--force`](#--force) | — | `false` | Overwrite existing **Starter Config** files. |
+| [`--default-pipeline`](#--default-pipeline) | — | Prompted / `implement-and-ship-isolated` | Default **Pipeline** name or alias (`isolated`, `implement-and-ship-isolated`, `shared`, `implement-and-ship-shared`). |
+| [`--model`](#--model) | — | Prompted / auto-selected | Primary Antigravity model slug (validated against live `agy models`). |
+| [`--summarizer-model`](#--summarizer-model) | — | Prompted / auto-selected | Summarizer Antigravity model slug for `isolated` **Conversation Mode** (validated against live `agy models`). |
+
+### `--yes` [#--yes]
+
+Skips all interactive prompts and accepts detected defaults (or flag overrides) when scaffolding a [Starter Config](/docs/learn/environment-and-starter-config#starter-config). Required whenever writing files in a non-interactive terminal (such as CI or redirected `stdin`).
+
+```bash cli
+hopper init --yes
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-y` |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Concept | [Starter Config](/docs/learn/environment-and-starter-config#starter-config) |
+
+### `--dry-run` [#--dry-run]
+
+Resolves the target directory, detected package scripts, default [Pipeline](/docs/learn/why-hopper#pipeline), and Antigravity model slugs, then prints the exact files that would be created without writing anything to disk.
+
+```bash cli
+hopper init --dry-run
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Writes to disk | No |
+| Concept | [Starter Config](/docs/learn/environment-and-starter-config#starter-config) |
+
+### `--force` [#--force]
+
+Allows `hopper init` to overwrite an existing `hopper.json` and `.hopper/prompts/*.md` files. Without `--force`, `hopper init` refuses to overwrite existing [Starter Config](/docs/learn/environment-and-starter-config#starter-config) files.
+
+```bash cli
+hopper init --yes --force
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | No (boolean flag) |
+| Default | `false` |
+| Concept | [Starter Config](/docs/learn/environment-and-starter-config#starter-config) |
+
+### `--default-pipeline` [#--default-pipeline]
+
+Sets `defaultPipeline` in the generated [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config). Accepts either the full **Starter Config** [Pipeline](/docs/learn/why-hopper#pipeline) name or its short [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) alias.
+
+```bash cli
+hopper init --yes --default-pipeline shared
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (`isolated`, `implement-and-ship-isolated`, `shared`, or `implement-and-ship-shared`) |
+| Default | `implement-and-ship-isolated` (non-interactive) or interactive selection |
+| Concept | [Pipeline](/docs/learn/why-hopper#pipeline), [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) |
+
+### `--model` [#--model]
+
+Specifies the primary Antigravity model slug written into the scaffolded [Starter Config](/docs/learn/environment-and-starter-config#starter-config) prompt **Steps** and prompt **Outcome Handlers**. Validated case-sensitively against live `agy models`.
+
+```bash cli
+hopper init --yes --model "<primary-model-slug>"
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (exact case-sensitive `agy models` slug) |
+| Default | Interactive selection or auto-selected default model from `agy models` |
+| Concept | [Starter Config](/docs/learn/environment-and-starter-config#starter-config), [Preflight](/docs/learn/hopper-config-and-preflight#preflight) |
+
+### `--summarizer-model` [#--summarizer-model]
+
+Specifies the lighter Antigravity model slug used for `addToContext: { "mode": "summarize" }` in the `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) **Pipeline**. Validated case-sensitively against live `agy models`.
+
+```bash cli
+hopper init --yes --model "<primary-model-slug>" --summarizer-model "<summarizer-model-slug>"
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (exact case-sensitive `agy models` slug) |
+| Default | Interactive selection or auto-selected summarizer model from `agy models` |
+| Concept | [Run Context](/docs/learn/context-and-conversations#run-context), [Starter Config](/docs/learn/environment-and-starter-config#starter-config) |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Scaffolding succeeded, dry run completed, or outside-Git confirmation was declined cleanly. |
+| `1` | Unexpected positional arguments, existing files without `--force`, invalid `--default-pipeline` or model slug, `agy` readiness failure, or non-interactive write without `--yes`. |
+| `130` | Cancelled with `SIGINT` (`Ctrl+C`). |
+
+## Examples
+
+```bash cli
+hopper init
+hopper init --dry-run
+hopper init --yes --default-pipeline isolated --model "<primary-model-slug>" --summarizer-model "<summarizer-model-slug>"
+```
+
+## Related
+
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+- [Customize the Starter Config](/docs/guides/customize-starter-config)
+- [hopper.json reference](/docs/reference/config/hopper-json)

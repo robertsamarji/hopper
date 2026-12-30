@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  EXPECTED_REFERENCE_DOCS_PAGES,
   LEARN_LINK_PATTERN,
   extractFencedCodeBlocks,
   extractReferenceSections,
@@ -72,7 +73,7 @@ describe("Environment, Paths, Templates & Prompt XML Reference pages", () => {
     );
 
     expect(JSON.parse(referenceMetaRaw)).toEqual({
-      pages: ["config", "environment-and-paths", "templates-and-xml"],
+      pages: [...EXPECTED_REFERENCE_DOCS_PAGES],
       title: "Reference",
     });
   });

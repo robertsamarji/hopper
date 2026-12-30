@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { validateHopperConfigText } from "../../../packages/core/src/hopper-config.ts";
 import {
+  EXPECTED_REFERENCE_DOCS_PAGES,
   EXPECTED_ROOT_DOCS_PAGES,
   LEARN_LINK_PATTERN,
   SCHEMA_META_PATTERN,
@@ -130,7 +131,7 @@ describe("hopper.json Config Reference pages", () => {
       pages: [...EXPECTED_ROOT_DOCS_PAGES],
     });
     expect(JSON.parse(referenceMetaRaw)).toEqual({
-      pages: ["config", "environment-and-paths", "templates-and-xml"],
+      pages: [...EXPECTED_REFERENCE_DOCS_PAGES],
       title: "Reference",
     });
     expect(JSON.parse(configMetaRaw)).toEqual({

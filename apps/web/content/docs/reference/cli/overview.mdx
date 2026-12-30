@@ -1,0 +1,152 @@
+---
+title: CLI Overview
+description: Reference for top-level Hopper CLI flags, subcommands, exit codes, Run failure kinds, and Flow stop kinds.
+---
+
+Hopper ships as a standalone `hopper` executable with seven subcommands for [Setup](/docs/learn/environment-and-starter-config#setup), scaffolding a [Starter Config](/docs/learn/environment-and-starter-config#starter-config), executing single-issue [Runs](/docs/learn/why-hopper#run) and multi-issue [Flows](/docs/learn/flows-and-filtering#flow), inspecting the [Run Store](/docs/learn/run-store#run-store), and managing the standalone [Installation](/docs/learn/environment-and-starter-config#installation).
+
+## Synopsis
+
+```text not-checked
+hopper <command> [options]
+hopper --help | -h
+hopper --version | -v
+```
+
+## Subcommands
+
+| Command | Summary | Reference |
+| --- | --- | --- |
+| `hopper setup` | Configure GitHub and Antigravity credentials and verify required CLIs (`gh`, `agy`). | [`hopper setup`](/docs/reference/cli/setup) |
+| `hopper init` | Scaffold a **Starter Config** (`hopper.json` and `.hopper/prompts/*.md`) into the current project. | [`hopper init`](/docs/reference/cli/init) |
+| `hopper issue` | Execute a [Pipeline](/docs/learn/why-hopper#pipeline) against a single GitHub issue (or resume a prior **Run**). | [`hopper issue`](/docs/reference/cli/issue) |
+| `hopper flow` | Execute a **Pipeline** sequentially across eligible open GitHub issues matched by the [Flow Filter](/docs/learn/flows-and-filtering#flow-filter). | [`hopper flow`](/docs/reference/cli/flow) |
+| `hopper runs` | List, inspect, and delete recorded **Runs** in the **Run Store** via the OpenTUI viewer or structured output. | [`hopper runs`](/docs/reference/cli/runs) |
+| `hopper upgrade` | Upgrade the standalone `hopper` binary to the latest or a pinned GitHub Release. | [`hopper upgrade`](/docs/reference/cli/upgrade) |
+| `hopper uninstall` | Remove the standalone `hopper` binary, update cache, and optionally local user state. | [`hopper uninstall`](/docs/reference/cli/uninstall) |
+
+## Options
+
+| Flag | Short | Scope | Description |
+| --- | --- | --- | --- |
+| [`--help`](#--help) | `-h` | Global & every subcommand | Print usage, subcommands, and options for Hopper or a specific subcommand, then exit `0`. |
+| [`--version`](#--version) | `-v` | Global | Print the installed `hopper` semantic version, then exit `0`. |
+| [`--format`](#--format) | — | `hopper runs`, `hopper runs show`, `hopper runs delete` | Emit structured machine-readable output (`json`, `yaml`, `toon`, or `md`) instead of interactive or plain-text output. |
+
+### `--help` [#--help]
+
+Prints usage, descriptions, and available flags for the top-level CLI or any subcommand, then exits with code `0`.
+
+```bash cli
+hopper --help
+hopper flow --help
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-h` |
+| Takes value | No (boolean flag) |
+| Scope | Top-level CLI and every subcommand |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `--version` [#--version]
+
+Prints the installed Hopper semantic version string to `stdout` and exits with code `0`.
+
+```bash cli
+hopper --version
+```
+
+| Rule | Value |
+| --- | --- |
+| Short alias | `-v` |
+| Takes value | No (boolean flag) |
+| Scope | Top-level CLI |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `--format` [#--format]
+
+Selects a structured machine-readable output format on [`hopper runs`](/docs/reference/cli/runs), [`hopper runs show`](/docs/reference/cli/runs#runs-show), and [`hopper runs delete`](/docs/reference/cli/runs#runs-delete). Passing `--format` explicitly disables the interactive OpenTUI on `hopper runs` and prints the structured payload directly to `stdout`.
+
+```bash cli
+hopper runs --limit 5 --format json
+```
+
+| Rule | Value |
+| --- | --- |
+| Takes value | Yes (`json`, `yaml`, `toon`, or `md`) |
+| Default | Omitted (interactive OpenTUI on TTY `hopper runs`, plain text otherwise) |
+| Scope | `hopper runs`, `hopper runs show`, `hopper runs delete` (see [Output shapes](/docs/reference/cli/runs#output-shapes)) |
+| Concept | [Run Store](/docs/learn/run-store#run-store) |
+
+## Exit codes
+
+Hopper uses consistent POSIX exit codes across all commands:
+
+| Code | Constant | Meaning |
+| --- | --- | --- |
+| `0` | `EXIT_OK` | Command succeeded, dry run completed, or an interactive confirmation prompt was declined cleanly (`n`). |
+| `1` | `EXIT_FAILURE` | Invalid CLI arguments, [Preflight](/docs/learn/hopper-config-and-preflight#preflight) or validation error, failed **Run** or **Flow**, missing resource, or non-interactive confirmation guard. |
+| `130` | `EXIT_CANCELLED` | Interrupted by `SIGINT` (`Ctrl+C`) or prompt cancellation. |
+| `143` | `EXIT_TERMINATED` | Terminated by `SIGTERM`. |
+
+## Failure kinds
+
+Recorded **Runs** expose structured failure kinds at two levels: top-level `run.failure.kind` (pipeline lifecycle and **Workspace** failures) and per-turn `detail.failure.kind` (prompt **Step**, summarization, and prompt **Outcome Handler** failures from `agy`).
+
+**Top-level Run failure kinds**
+
+| Failure kind | Cause |
+| --- | --- |
+| `issue-fetch-failed` | Fetching the target GitHub issue or parent-issue metadata failed before **Step** execution. |
+| `prompt-step-failed` | A prompt **Step** failed (inspect `steps[].detail.failure.kind` for the underlying turn failure kind). |
+| `prompt-summarization-failed` | Post-turn summarization in `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) failed. |
+| `command-step-stopped` | A command **Step** stopped with `outcome: "fail"` via an [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). |
+| `retry-exhausted` | A command **Step** exhausted its `onFail` `retry` `maxRetries` budget without succeeding. |
+| `jump-limit-exceeded` | An **Outcome Handler** `jump` exceeded its `maxJumps` bound on a `(sourceStep, branch, target)` edge. |
+| `invalid-jump-target` | A `jump` targeted a **Step** name that could not be resolved at runtime. |
+| `outcome-handler-failed` | A follow-up `command` or `prompt` **Outcome Handler** failed before its `then` transition could complete. |
+| `workspace-failed` | Worktree provisioning, `copyFiles`, `setup`, or post-**Run** `requireCleanExit` hygiene verification failed. |
+| `interrupted` | The **Run** was interrupted by `SIGINT`, `SIGTERM`, or interactive cancellation. |
+| `unexpected-error` | An unhandled internal runtime error terminated the **Run** lifecycle. |
+
+**Prompt turn failure kinds (`agy`)**
+
+| Failure kind | Cause |
+| --- | --- |
+| `unattended-agent-question` | The agent raised a mid-turn [Agent Question](/docs/learn/steps-and-control-flow#agent-question) during unattended execution (`hopper flow`, non-TTY stdin, or `CI`), and Hopper rejected it cleanly instead of fabricating an answer. |
+| `permission-denied` | The agent attempted an action disallowed by the turn's [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), or ACP permission auto-rejection / `denied_actions` triggered. |
+| `timeout` | The `agy` turn exceeded the **Step**'s `timeoutSeconds` wall-clock limit. |
+| `agy-error` | `agy` exited with a structured error or non-zero failure status. |
+| `empty-response` | `agy` completed without returning assistant response text. |
+| `malformed-json` | `agy` emitted malformed or unparseable protocol output. |
+| `spawn-error` | Hopper could not spawn the `agy` executable. |
+| `interrupted` | The `agy` turn was aborted by `SIGINT`, `SIGTERM`, or user cancellation. |
+
+## Flow stop kinds
+
+When [`hopper flow`](/docs/reference/cli/flow) halts before draining the entire eligible queue, its final summary reports one of six `FlowStopReason` kinds:
+
+| Stop kind | Meaning |
+| --- | --- |
+| `limit-reached` | The **Flow** executed the maximum number of **Runs** requested by [`--limit`](/docs/reference/cli/flow#--limit). |
+| `fail-fast-run-failed` | A **Run** failed and [`--continue-on-error`](/docs/reference/cli/flow#--continue-on-error) was not set, so the **Flow** stopped immediately. |
+| `fail-fast-fetch-error` | Fetching an individual issue failed and `--continue-on-error` was not set. |
+| `systemic-fetch-error` | A systemic GitHub failure occurred (such as authentication failure, rate limiting, or network outage); halts even when `--continue-on-error` is set. |
+| `refresh-failed` | Re-querying the open issue queue between **Runs** failed. |
+| `interrupted` | The **Flow** received `SIGINT` (`130`) or `SIGTERM` (`143`). |
+
+## Examples
+
+```bash cli
+hopper --version
+hopper --help
+hopper issue --help
+```
+
+## Related
+
+- [Quick Start](/docs/quick-start)
+- [Environment and Paths reference](/docs/reference/environment-and-paths)
+- [hopper.json reference](/docs/reference/config/hopper-json)
+- [Debug failed Runs](/docs/guides/debug-failed-runs)
