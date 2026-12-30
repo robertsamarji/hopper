@@ -39,6 +39,7 @@
     "@types/bun": "latest",
     "@types/node": "^26.6.12",
     "bunli": "latest",
+    "chrome-devtools-mcp": "1.17.0",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-tsdoc": "^0.5.4",
     "turbo": "latest",

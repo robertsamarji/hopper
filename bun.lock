@@ -11,6 +11,7 @@
         "@types/bun": "latest",
         "@types/node": "^26.6.12",
         "bunli": "latest",
+        "chrome-devtools-mcp": "1.17.0",
         "eslint-plugin-github": "6.1.2",
         "eslint-plugin-tsdoc": "^0.5.4",
         "turbo": "latest",
@@ -49,7 +50,7 @@
     },
     "packages/cli": {
       "name": "@hopper/cli",
-      "version": "0.1.2",
+      "version": "0.5.0",
       "bin": {
         "hopper": "./src/index.ts",
       },
@@ -74,7 +75,7 @@
     },
     "packages/core": {
       "name": "@hopper/core",
-      "version": "0.1.2",
+      "version": "0.5.0",
       "dependencies": {
         "@bunli/core": "latest",
         "zod": "^4.6.7",
@@ -753,6 +754,8 @@
     "character-reference-invalid": ["character-reference-invalid@2.0.1", "", {}, "sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw=="],
 
     "chardet": ["chardet@2.2.0", "", {}, "sha512-rddelWYNPRrXq6PtNEN2S3f6t9ILzvqaN5pVgi4kqt9jHQaXIial9PznB5iSPVlQSLNaaH22ItWz3EJtQ10+OA=="],
+
+    "chrome-devtools-mcp": ["chrome-devtools-mcp@1.17.0", "", { "peerDependencies": { "@blackwell-systems/gcf": "^2.2.2", "@toon-format/toon": "^4.1.0" }, "optionalPeers": ["@blackwell-systems/gcf", "@toon-format/toon"], "bin": { "chrome-devtools": "out/Default/gen/src/bin/chrome-devtools.js", "chrome-devtools-mcp": "out/Default/gen/src/bin/chrome-devtools-mcp.js" } }, "sha512-ak40ip3Q5hp9U45Dta4nKM1rmG1PhKO66JoQvR1jCdfqK8m/HWPxEhXC9LZT4VVenAUkNjkfnYCjrisX53rHPg=="],
 
     "citty": ["citty@0.2.2", "", {}, "sha512-+6vJA3L98yv+IdfKGZHBNiGW5KHn22e/JwID0Strsz8h4S/csAu/OuICwxrg44k5MRiZHWIo8XXuJgQTriRP4w=="],
 

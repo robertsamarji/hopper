@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "headless": {
+      "command": "bun",
+      "args": [
+        "x",
+        "--no-install",
+        "chrome-devtools-mcp",
+        "--headless",
+        "--isolated",
+        "--no-usage-statistics",
+        "--viewport=1280x800"
+      ],
+      "cwd": "${PLUGIN_ROOT}/../../.."
+    }
+  }
+}
