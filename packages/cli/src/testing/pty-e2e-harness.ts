@@ -184,6 +184,8 @@ export interface TempGitProject {
   projectDir: string;
   xdgStateHome: string;
   xdgConfigHome: string;
+  xdgDataHome: string;
+  xdgCacheHome: string;
   homeDir: string;
   runsDbPath: string;
   cleanup: () => void;
@@ -197,11 +199,15 @@ export const createTempGitProject = (
   const projectDir = path.join(rootDir, "repo");
   const xdgStateHome = path.join(rootDir, "state");
   const xdgConfigHome = path.join(rootDir, "config");
+  const xdgDataHome = path.join(rootDir, "data");
+  const xdgCacheHome = path.join(rootDir, "cache");
   const homeDir = path.join(rootDir, "home");
 
   mkdirSync(projectDir, { recursive: true });
   mkdirSync(xdgStateHome, { recursive: true });
   mkdirSync(xdgConfigHome, { recursive: true });
+  mkdirSync(xdgDataHome, { recursive: true });
+  mkdirSync(xdgCacheHome, { recursive: true });
   mkdirSync(homeDir, { recursive: true });
 
   const initResult = Bun.spawnSync(["git", "init", "-q"], { cwd: projectDir });
@@ -232,6 +238,8 @@ export const createTempGitProject = (
     projectDir,
     xdgStateHome,
     xdgConfigHome,
+    xdgDataHome,
+    xdgCacheHome,
     homeDir,
     runsDbPath: path.join(xdgStateHome, "hopper", "runs.db"),
     cleanup: (): void => {
@@ -245,6 +253,8 @@ export interface BuildPtyEnvOptions {
   prependPathDirs?: readonly string[];
   xdgStateHome: string;
   xdgConfigHome: string;
+  xdgDataHome?: string;
+  xdgCacheHome?: string;
   homeDir?: string;
 }
 
@@ -277,6 +287,15 @@ export const buildIsolatedCliEnv = (
 
   env.XDG_STATE_HOME = options.xdgStateHome;
   env.XDG_CONFIG_HOME = options.xdgConfigHome;
+
+  if (options.xdgDataHome !== undefined) {
+    env.XDG_DATA_HOME = options.xdgDataHome;
+  }
+
+  if (options.xdgCacheHome !== undefined) {
+    env.XDG_CACHE_HOME = options.xdgCacheHome;
+  }
+
   env.TERM = "xterm-256color";
 
   if (options.homeDir !== undefined) {
