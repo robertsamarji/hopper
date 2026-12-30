@@ -127,6 +127,7 @@ const makeIssueContext = (
     issueType: "Feature",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready"],
     body: `Body for #${number}`,
     comments: [],
@@ -151,6 +152,7 @@ const BASE_FLOW_CONFIG: HopperConfig["flow"] = {
   excludeLabels: { mode: "any", labels: ["blocked"] },
   skipParentIssues: true,
   skipBlockedIssues: true,
+  skipIssuesWithOpenPr: true,
   excludeIssueTypes: { mode: "any", types: ["Epic"] },
 };
 

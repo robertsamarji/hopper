@@ -178,6 +178,7 @@ describe("buildStarterConfig", () => {
       },
       skipParentIssues: true,
       skipBlockedIssues: true,
+      skipIssuesWithOpenPr: true,
       excludeIssueTypes: { mode: "none" },
     });
 

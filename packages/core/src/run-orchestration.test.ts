@@ -110,6 +110,7 @@ const COMMAND_ONLY_CONFIG: HopperConfig = {
     excludeLabels: { mode: "none" },
     skipParentIssues: false,
     skipBlockedIssues: false,
+    skipIssuesWithOpenPr: false,
     excludeIssueTypes: { mode: "none" },
   },
   pipelines: {
@@ -134,6 +135,7 @@ const makeIssueContext = (number: number): GitHubIssueContext => ({
     issueType: "Task",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready"],
     body: "Body",
     comments: [],

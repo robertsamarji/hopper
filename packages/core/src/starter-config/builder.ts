@@ -79,6 +79,7 @@ export const STARTER_CONFIG_FLOW_FILTER: FlowFilter = {
   },
   skipParentIssues: true,
   skipBlockedIssues: true,
+  skipIssuesWithOpenPr: true,
   excludeIssueTypes: {
     mode: "none",
   },

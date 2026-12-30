@@ -93,6 +93,7 @@ const makeIssueContext = (number: number): GitHubIssueContext => ({
     issueType: "Task",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready"],
     body: "Body",
     comments: [],

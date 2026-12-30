@@ -61,6 +61,7 @@ const DEFAULT_FLOW_FILTER: HopperConfig["flow"] = {
   excludeLabels: { mode: "any", labels: ["blocked"] },
   skipParentIssues: true,
   skipBlockedIssues: true,
+  skipIssuesWithOpenPr: true,
   excludeIssueTypes: { mode: "any", types: ["Epic"] },
 };
 
@@ -76,6 +77,7 @@ const makeIssueContext = (
     issueType: "Task",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready-for-agent"],
     body: "Issue body",
     comments: [],
@@ -91,6 +93,7 @@ const makeOpenIssue = (issueNumber: number): OpenRepositoryIssue => ({
   issueType: "Task",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
 });
 
 const createReadyAgyReadiness = (): AgyReadiness =>

@@ -13,6 +13,7 @@ The top-level [`flow`](/docs/reference/config/hopper-json#flow) object declares 
 | [`excludeLabels`](#excludelabels) | `object` (`mode` union) | Required | Excludes issues carrying any listed **Label**. |
 | [`skipParentIssues`](#skipparentissues) | `boolean` | Required | Skips issues that have one or more native GitHub sub-issues. |
 | [`skipBlockedIssues`](#skipblockedissues) | `boolean` | Required | Skips issues that have open native GitHub `blockedBy` dependencies. |
+| [`skipIssuesWithOpenPr`](#skipissueswithopenpr) | `boolean` | Required | Skips issues that already have one or more open linked closing pull requests (including Draft PRs). |
 | [`excludeIssueTypes`](#excludeissuetypes) | `object` (`mode` union) | Required | Excludes issues matching listed native GitHub [Issue Types](/docs/learn/flows-and-filtering#issue-type). |
 
 ### `includeLabels` [#includelabels]
@@ -57,6 +58,20 @@ Required boolean. When `true`, Hopper excludes any issue whose native GitHub `is
 
 ```json not-checked
 "skipBlockedIssues": true
+```
+
+| Rule | Value |
+| --- | --- |
+| Type | `boolean` |
+| Required | Yes |
+| Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) |
+
+### `skipIssuesWithOpenPr` [#skipissueswithopenpr]
+
+Required boolean. When `true`, Hopper excludes any issue whose native GitHub `closedByPullRequestsReferences(includeClosedPrs: false).totalCount` is greater than `0` (covering closing-keyword PRs, Development-sidebar linked PRs, and Draft PRs).
+
+```json not-checked
+"skipIssuesWithOpenPr": true
 ```
 
 | Rule | Value |
@@ -214,6 +229,7 @@ Complete `flow` block that requires `ready-for-agent`, excludes triage and human
   },
   "skipParentIssues": true,
   "skipBlockedIssues": true,
+  "skipIssuesWithOpenPr": true,
   "excludeIssueTypes": {
     "mode": "any",
     "types": ["Epic"]

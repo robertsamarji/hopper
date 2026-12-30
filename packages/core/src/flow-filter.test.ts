@@ -19,6 +19,7 @@ const createBaseFilter = (overrides: Partial<FlowFilter> = {}): FlowFilter => ({
   excludeLabels: { mode: "none" },
   skipParentIssues: false,
   skipBlockedIssues: false,
+  skipIssuesWithOpenPr: false,
   excludeIssueTypes: { mode: "none" },
   ...overrides,
 });
@@ -30,6 +31,7 @@ const createBaseIssue = (
   issueType: null,
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
   ...overrides,
 });
 
@@ -227,7 +229,50 @@ describe("evaluateFlowFilter", () => {
     ).toEqual({ eligible: true });
   });
 
-  test("aggregates every applicable exclusion reason across all five rules", () => {
+  test("skipIssuesWithOpenPr excludes issues with openPullRequestCount > 0", () => {
+    const skipFilter = createBaseFilter({ skipIssuesWithOpenPr: true });
+    const allowFilter = createBaseFilter({ skipIssuesWithOpenPr: false });
+
+    // 0 open PRs remains eligible
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ openPullRequestCount: 0 }),
+        skipFilter
+      )
+    ).toEqual({ eligible: true });
+
+    // 1 open PR is excluded
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ openPullRequestCount: 1 }),
+        skipFilter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [{ kind: "open-pull-request", openPullRequestCount: 1 }],
+    });
+
+    // >1 open PRs is excluded with exact count
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ openPullRequestCount: 3 }),
+        skipFilter
+      )
+    ).toEqual({
+      eligible: false,
+      reasons: [{ kind: "open-pull-request", openPullRequestCount: 3 }],
+    });
+
+    // skipIssuesWithOpenPr: false allows issues with open PRs
+    expect(
+      evaluateFlowFilter(
+        createBaseIssue({ openPullRequestCount: 2 }),
+        allowFilter
+      )
+    ).toEqual({ eligible: true });
+  });
+
+  test("aggregates every applicable exclusion reason across all six rules", () => {
     const filter: FlowFilter = {
       includeLabels: {
         mode: "match-all",
@@ -236,6 +281,7 @@ describe("evaluateFlowFilter", () => {
       excludeLabels: { mode: "any", labels: ["wontfix"] },
       skipParentIssues: true,
       skipBlockedIssues: true,
+      skipIssuesWithOpenPr: true,
       excludeIssueTypes: { mode: "any", types: ["Epic"] },
     };
 
@@ -246,6 +292,7 @@ describe("evaluateFlowFilter", () => {
           issueType: "EPIC",
           subIssuesSummary: { total: 1 },
           issueDependenciesSummary: { blockedBy: 2 },
+          openPullRequestCount: 2,
         }),
         filter
       )
@@ -268,6 +315,10 @@ describe("evaluateFlowFilter", () => {
         {
           kind: "blocked-issue",
           openBlockerCount: 2,
+        },
+        {
+          kind: "open-pull-request",
+          openPullRequestCount: 2,
         },
         {
           kind: "excluded-issue-type",
@@ -301,6 +352,10 @@ describe("formatFlowFilterWarningReasons", () => {
           openBlockerCount: 2,
         },
         {
+          kind: "open-pull-request",
+          openPullRequestCount: 2,
+        },
+        {
           kind: "excluded-issue-type",
           issueType: "Epic",
         },
@@ -313,11 +368,12 @@ describe("formatFlowFilterWarningReasons", () => {
       "Has excluded label: blocked.",
       "Issue is a parent issue with 3 sub-issues (skipParentIssues is enabled).",
       "Issue is blocked by 2 open issues (skipBlockedIssues is enabled).",
+      "Issue already has 2 open pull requests (skipIssuesWithOpenPr is enabled).",
       "Has excluded Issue Type: Epic.",
     ]);
   });
 
-  test("uses singular 'issue' when blocked by 1 open issue", () => {
+  test("uses singular 'issue' when blocked by 1 open issue and singular 'open pull request' for 1 open PR", () => {
     const reasons = formatFlowFilterWarningReasons("OPEN", {
       eligible: false,
       reasons: [
@@ -325,11 +381,16 @@ describe("formatFlowFilterWarningReasons", () => {
           kind: "blocked-issue",
           openBlockerCount: 1,
         },
+        {
+          kind: "open-pull-request",
+          openPullRequestCount: 1,
+        },
       ],
     });
 
     expect(reasons).toEqual([
       "Issue is blocked by 1 open issue (skipBlockedIssues is enabled).",
+      "Issue already has 1 open pull request (skipIssuesWithOpenPr is enabled).",
     ]);
   });
 
@@ -368,6 +429,14 @@ describe("formatFlowFilterDriftReasons and formatFlowFilterBreakdownLabel", () =
           openBlockerCount: 3,
         },
         {
+          kind: "open-pull-request",
+          openPullRequestCount: 1,
+        },
+        {
+          kind: "open-pull-request",
+          openPullRequestCount: 2,
+        },
+        {
           kind: "excluded-issue-type",
           issueType: "Epic",
         },
@@ -381,6 +450,8 @@ describe("formatFlowFilterDriftReasons and formatFlowFilterBreakdownLabel", () =
       "excluded label: blocked",
       "parent issue (1 sub-issue)",
       "blocked by 3 open issues",
+      "has 1 open pull request",
+      "has 2 open pull requests",
       "excluded Issue Type: Epic",
     ]);
   });
@@ -406,6 +477,12 @@ describe("formatFlowFilterDriftReasons and formatFlowFilterBreakdownLabel", () =
     );
     expect(formatFlowFilterBreakdownLabel("blocked-issue", 1)).toBe("blocked");
     expect(formatFlowFilterBreakdownLabel("blocked-issue", 4)).toBe("blocked");
+    expect(formatFlowFilterBreakdownLabel("open-pull-request", 1)).toBe(
+      "open pull request"
+    );
+    expect(formatFlowFilterBreakdownLabel("open-pull-request", 2)).toBe(
+      "open pull requests"
+    );
     expect(formatFlowFilterBreakdownLabel("excluded-issue-type", 1)).toBe(
       "excluded Issue Type"
     );
@@ -420,6 +497,7 @@ const DEFAULT_QUEUE_FILTER: FlowFilter = {
   excludeLabels: { mode: "any", labels: ["blocked"] },
   skipParentIssues: true,
   skipBlockedIssues: true,
+  skipIssuesWithOpenPr: true,
   excludeIssueTypes: { mode: "any", types: ["Epic"] },
 };
 
@@ -434,6 +512,7 @@ const createOpenRepositoryIssue = (
   issueType: "Task",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
   ...overrides,
 });
 
@@ -449,12 +528,14 @@ describe("buildFlowQueue", () => {
       createOpenRepositoryIssue(13, {
         issueDependenciesSummary: { blockedBy: 1 },
       }),
+      createOpenRepositoryIssue(17, { openPullRequestCount: 1 }),
       createOpenRepositoryIssue(14, { issueType: "Epic" }),
-      // Multi-reason issue: missing required label + blocked + parent
+      // Multi-reason issue: missing required label + blocked + parent + open PR
       createOpenRepositoryIssue(15, {
         labels: [],
         subIssuesSummary: { total: 3 },
         issueDependenciesSummary: { blockedBy: 2 },
+        openPullRequestCount: 2,
       }),
     ];
 
@@ -463,15 +544,16 @@ describe("buildFlowQueue", () => {
     const queue = buildFlowQueue(issues, DEFAULT_QUEUE_FILTER);
 
     expect(issues.map((issue) => issue.number)).toEqual(originalOrder);
-    expect(queue.openIssueCount).toBe(9);
+    expect(queue.openIssueCount).toBe(10);
     expect(queue.eligible.map((issue) => issue.number)).toEqual([3, 12, 25]);
-    expect(queue.excludedCount).toBe(6);
+    expect(queue.excludedCount).toBe(7);
     expect(queue.multiReasonExcludedCount).toBe(1);
     expect(queue.exclusionBreakdown).toEqual([
       { kind: "missing-required-labels", count: 2 },
       { kind: "excluded-label", count: 1 },
       { kind: "parent-issue", count: 2 },
       { kind: "blocked-issue", count: 2 },
+      { kind: "open-pull-request", count: 2 },
       { kind: "excluded-issue-type", count: 1 },
     ]);
   });

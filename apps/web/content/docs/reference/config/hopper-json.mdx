@@ -103,6 +103,7 @@ Required [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) object that 
   },
   "skipParentIssues": true,
   "skipBlockedIssues": true,
+  "skipIssuesWithOpenPr": true,
   "excludeIssueTypes": {
     "mode": "none"
   }
@@ -113,7 +114,7 @@ Required [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) object that 
 | --- | --- |
 | Type | `object` (`FlowFilterSchema`) |
 | Required | Yes |
-| Required keys | `includeLabels`, `excludeLabels`, `skipParentIssues`, `skipBlockedIssues`, `excludeIssueTypes` |
+| Required keys | `includeLabels`, `excludeLabels`, `skipParentIssues`, `skipBlockedIssues`, `skipIssuesWithOpenPr`, `excludeIssueTypes` |
 | Concept | [Flow Filter](/docs/learn/flows-and-filtering#flow-filter) |
 
 ### `pipelines` [#pipelines]
@@ -229,6 +230,7 @@ Complete minimal `hopper.json` with one `isolated` **Pipeline**:
     },
     "skipParentIssues": true,
     "skipBlockedIssues": true,
+    "skipIssuesWithOpenPr": true,
     "excludeIssueTypes": {
       "mode": "none"
     }

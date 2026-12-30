@@ -51,6 +51,7 @@ const COMMAND_ONLY_CONFIG: HopperConfig = {
     excludeLabels: { mode: "any", labels: ["blocked"] },
     skipParentIssues: true,
     skipBlockedIssues: true,
+    skipIssuesWithOpenPr: true,
     excludeIssueTypes: { mode: "any", types: ["Epic"] },
   },
   pipelines: {
@@ -102,6 +103,7 @@ const makeIssueContext = (
     issueType: "Feature",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready"],
     body: "Issue body",
     comments: [],
@@ -238,6 +240,7 @@ describe("executeIssue", () => {
               issueType: "Epic",
               subIssuesSummary: { total: 2 },
               issueDependenciesSummary: { blockedBy: 3 },
+              openPullRequestCount: 1,
             }),
           });
         },
@@ -283,6 +286,9 @@ describe("executeIssue", () => {
       );
       expect(errOutput).toContain(
         "  - Issue is blocked by 3 open issues (skipBlockedIssues is enabled)."
+      );
+      expect(errOutput).toContain(
+        "  - Issue already has 1 open pull request (skipIssuesWithOpenPr is enabled)."
       );
       expect(errOutput).toContain("  - Has excluded Issue Type: Epic.");
 

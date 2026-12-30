@@ -9,6 +9,7 @@ export interface FlowFilterIssueInput {
   issueDependenciesSummary: {
     readonly blockedBy: number;
   };
+  openPullRequestCount: number;
 }
 
 export interface OpenRepositoryIssue extends FlowFilterIssueInput {
@@ -43,6 +44,10 @@ export type FlowFilterExclusionReason =
       openBlockerCount: number;
     }
   | {
+      kind: "open-pull-request";
+      openPullRequestCount: number;
+    }
+  | {
       kind: "excluded-issue-type";
       issueType: string;
     };
@@ -61,6 +66,7 @@ const EXCLUSION_REASON_ORDER: readonly FlowFilterExclusionReasonKind[] = [
   "excluded-label",
   "parent-issue",
   "blocked-issue",
+  "open-pull-request",
   "excluded-issue-type",
 ] as const;
 
@@ -178,6 +184,20 @@ const evaluateSkipBlockedIssues = (
   };
 };
 
+const evaluateSkipIssuesWithOpenPr = (
+  openPullRequestCount: number,
+  skipIssuesWithOpenPr: boolean
+): FlowFilterExclusionReason | null => {
+  if (!skipIssuesWithOpenPr || openPullRequestCount <= 0) {
+    return null;
+  }
+
+  return {
+    kind: "open-pull-request",
+    openPullRequestCount,
+  };
+};
+
 const evaluateExcludeIssueTypes = (
   issueType: string | null,
   excludeIssueTypes: FlowFilter["excludeIssueTypes"]
@@ -246,6 +266,15 @@ export const evaluateFlowFilter = (
     reasons.push(blockedReason);
   }
 
+  const openPrReason = evaluateSkipIssuesWithOpenPr(
+    issue.openPullRequestCount,
+    filter.skipIssuesWithOpenPr
+  );
+
+  if (openPrReason !== null) {
+    reasons.push(openPrReason);
+  }
+
   const issueTypeReason = evaluateExcludeIssueTypes(
     issue.issueType,
     filter.excludeIssueTypes
@@ -297,6 +326,15 @@ const formatSingleFlowFilterReason = (
       const noun = reason.openBlockerCount === 1 ? "issue" : "issues";
 
       return `Issue is blocked by ${reason.openBlockerCount} open ${noun} (skipBlockedIssues is enabled).`;
+    }
+
+    case "open-pull-request": {
+      const noun =
+        reason.openPullRequestCount === 1
+          ? "open pull request"
+          : "open pull requests";
+
+      return `Issue already has ${reason.openPullRequestCount} ${noun} (skipIssuesWithOpenPr is enabled).`;
     }
 
     case "excluded-issue-type": {
@@ -360,6 +398,15 @@ const formatSingleCompactFlowFilterReason = (
       return `blocked by ${reason.openBlockerCount} open ${noun}`;
     }
 
+    case "open-pull-request": {
+      const noun =
+        reason.openPullRequestCount === 1
+          ? "open pull request"
+          : "open pull requests";
+
+      return `has ${reason.openPullRequestCount} ${noun}`;
+    }
+
     case "excluded-issue-type": {
       return `excluded Issue Type: ${reason.issueType}`;
     }
@@ -408,6 +455,10 @@ export const formatFlowFilterBreakdownLabel = (
 
     case "blocked-issue": {
       return "blocked";
+    }
+
+    case "open-pull-request": {
+      return count === 1 ? "open pull request" : "open pull requests";
     }
 
     case "excluded-issue-type": {

@@ -50,6 +50,7 @@ const COMMAND_ONLY_CONFIG: HopperConfig = {
     excludeLabels: { mode: "any", labels: ["blocked"] },
     skipParentIssues: true,
     skipBlockedIssues: true,
+    skipIssuesWithOpenPr: true,
     excludeIssueTypes: { mode: "any", types: ["Epic"] },
   },
   pipelines: {
@@ -101,6 +102,7 @@ const makeOpenIssue = (
   issueType: "Task",
   subIssuesSummary: { total: 0 },
   issueDependenciesSummary: { blockedBy: 0 },
+  openPullRequestCount: 0,
   ...overrides,
 });
 
@@ -116,6 +118,7 @@ const makeIssueContext = (
     issueType: "Task",
     subIssuesSummary: { total: 0 },
     issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
     labels: ["ready"],
     body: `Body for #${number}`,
     comments: [],
@@ -363,6 +366,95 @@ describe("executeFlow CLI validation & early exits", () => {
       );
     } finally {
       runStore.close();
+    }
+  });
+
+  it("excludes issues with open PRs in --dry-run breakdown and skips mid-Flow drift when an issue gains an open PR", async () => {
+    const dryRunHarness = createBaseHarness(COMMAND_ONLY_CONFIG, {
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [
+              makeOpenIssue(5),
+              makeOpenIssue(6, { openPullRequestCount: 1 }),
+              makeOpenIssue(7, { openPullRequestCount: 2 }),
+            ],
+          }),
+      },
+    });
+
+    try {
+      const dryRunResult = await executeFlow(
+        [],
+        { dryRun: true },
+        dryRunHarness.host
+      );
+
+      expect(dryRunResult.exitCode).toBe(0);
+      expect(dryRunHarness.stdoutLines).toContain(
+        "Eligible: 1 of 3 open issues"
+      );
+      expect(dryRunHarness.stdoutLines).toContain(
+        "Excluded: 2 (2 open pull requests)"
+      );
+      expect(dryRunHarness.stdoutLines).toContain("  #5  Issue 5");
+    } finally {
+      dryRunHarness.runStore.close();
+    }
+
+    const executedCommands: string[] = [];
+
+    const driftHarness = createBaseHarness(COMMAND_ONLY_CONFIG, {
+      github: {
+        fetchOpenIssues: async () =>
+          await Promise.resolve({
+            ok: true,
+            issues: [makeOpenIssue(10), makeOpenIssue(11)],
+          }),
+        fetchIssueContext: async ({ issueNumber }) => {
+          if (issueNumber === 10) {
+            return await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(10, { openPullRequestCount: 1 }),
+            });
+          }
+
+          return await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(issueNumber),
+          });
+        },
+      },
+      shell: {
+        runCommandProcess: async (command) => {
+          executedCommands.push(command);
+
+          return await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "ok\n",
+            stderr: "",
+          });
+        },
+      },
+    });
+
+    try {
+      const driftResult = await executeFlow(
+        [],
+        { yes: true },
+        driftHarness.host
+      );
+
+      expect(driftResult.exitCode).toBe(0);
+      expect(executedCommands).toEqual(["echo ok-11"]);
+      expect(driftHarness.stdoutLines.join("\n")).toContain(
+        "– Skipped Issue #10: Issue 10 (has 1 open pull request)"
+      );
+      expect(driftHarness.stdoutLines.join("\n")).toContain("Skipped: 1");
+    } finally {
+      driftHarness.runStore.close();
     }
   });
 

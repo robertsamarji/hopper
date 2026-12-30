@@ -358,6 +358,7 @@ export const FlowFilterSchema = z.strictObject({
   excludeLabels: ExcludeLabelsFilterSchema,
   skipParentIssues: z.boolean(),
   skipBlockedIssues: z.boolean(),
+  skipIssuesWithOpenPr: z.boolean(),
   excludeIssueTypes: ExcludeIssueTypesFilterSchema,
 });
 

@@ -31,6 +31,9 @@ const ISSUE_DETAIL_FIELDS = `
   issueDependenciesSummary {
     blockedBy
   }
+  closedByPullRequestsReferences(includeClosedPrs: false) {
+    totalCount
+  }
   labels(first: 100) {
     nodes {
       name
@@ -130,6 +133,9 @@ const IssueDetailsNodeSchema = z.object({
   issueDependenciesSummary: z.object({
     blockedBy: z.number().int().min(0),
   }),
+  closedByPullRequestsReferences: z.object({
+    totalCount: z.number().int().min(0),
+  }),
   labels: LabelsConnectionSchema.nullable(),
   body: z.string(),
   comments: CommentsConnectionSchema.nullable(),
@@ -206,6 +212,7 @@ export interface GitHubIssueDetails {
   issueDependenciesSummary: {
     blockedBy: number;
   };
+  openPullRequestCount: number;
   labels: string[];
   body: string;
   comments: GitHubIssueComment[];
@@ -412,6 +419,7 @@ const normalizeIssueDetails = async (
       issueDependenciesSummary: {
         blockedBy: node.issueDependenciesSummary.blockedBy,
       },
+      openPullRequestCount: node.closedByPullRequestsReferences.totalCount,
       labels,
       body: node.body,
       comments,

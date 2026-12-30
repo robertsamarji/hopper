@@ -29,6 +29,7 @@ const makeValidConfig = () => ({
     excludeLabels: { mode: "any" as const, labels: ["needs-updating"] },
     skipParentIssues: true,
     skipBlockedIssues: true,
+    skipIssuesWithOpenPr: true,
     excludeIssueTypes: { mode: "any" as const, types: ["Epic", "Feature"] },
   },
   pipelines: {
@@ -539,6 +540,7 @@ describe("HopperConfigSchema", () => {
           excludeLabels: { mode: "none" },
           skipParentIssues: false,
           skipBlockedIssues: false,
+          skipIssuesWithOpenPr: false,
           excludeIssueTypes: { mode: "none" },
         },
       }).success
@@ -590,6 +592,30 @@ describe("HopperConfigSchema", () => {
           flow: {
             ...base.flow,
             skipBlockedIssues: invalidSkipBlocked,
+          },
+        }).success
+      ).toBe(false);
+    }
+
+    const {
+      skipIssuesWithOpenPr: _skipOpenPr,
+      ...flowWithoutSkipIssuesWithOpenPr
+    } = base.flow;
+
+    expect(
+      HopperConfigSchema.safeParse({
+        ...base,
+        flow: flowWithoutSkipIssuesWithOpenPr,
+      }).success
+    ).toBe(false);
+
+    for (const invalidSkipOpenPr of ["true", 1, 0, null, undefined, {}, []]) {
+      expect(
+        HopperConfigSchema.safeParse({
+          ...base,
+          flow: {
+            ...base.flow,
+            skipIssuesWithOpenPr: invalidSkipOpenPr,
           },
         }).success
       ).toBe(false);

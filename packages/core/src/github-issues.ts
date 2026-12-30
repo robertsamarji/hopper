@@ -51,6 +51,9 @@ export const OPEN_REPOSITORY_ISSUES_QUERY = `query FetchOpenRepositoryIssues($ow
         issueDependenciesSummary {
           blockedBy
         }
+        closedByPullRequestsReferences(includeClosedPrs: false) {
+          totalCount
+        }
       }
       pageInfo {
         hasNextPage
@@ -115,6 +118,9 @@ const IssueNodeSchema = z.object({
   }),
   issueDependenciesSummary: z.object({
     blockedBy: z.number().int().min(0),
+  }),
+  closedByPullRequestsReferences: z.object({
+    totalCount: z.number().int().min(0),
   }),
 });
 
@@ -825,6 +831,7 @@ const normalizeIssueNode = async (
       issueDependenciesSummary: {
         blockedBy: node.issueDependenciesSummary.blockedBy,
       },
+      openPullRequestCount: node.closedByPullRequestsReferences.totalCount,
     },
   };
 };

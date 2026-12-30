@@ -252,6 +252,9 @@
         "skipBlockedIssues": {
           "type": "boolean"
         },
+        "skipIssuesWithOpenPr": {
+          "type": "boolean"
+        },
         "excludeIssueTypes": {
           "oneOf": [
             {
@@ -297,6 +300,7 @@
         "excludeLabels",
         "skipParentIssues",
         "skipBlockedIssues",
+        "skipIssuesWithOpenPr",
         "excludeIssueTypes"
       ],
       "additionalProperties": false

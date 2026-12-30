@@ -82,6 +82,7 @@ interface MockIssueNode {
   issueType: { name: string } | null;
   subIssuesSummary: { total: number };
   issueDependenciesSummary: { blockedBy: number };
+  closedByPullRequestsReferences: { totalCount: number };
 }
 
 type MockGraphqlResponseBody =
@@ -179,6 +180,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   issueType: { name: "Task" },
                   subIssuesSummary: { total: 0 },
                   issueDependenciesSummary: { blockedBy: 0 },
+                  closedByPullRequestsReferences: { totalCount: 0 },
                 },
               ],
               pageInfo: { hasNextPage: true, endCursor: "cursor-page-1" },
@@ -202,6 +204,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   issueType: null,
                   subIssuesSummary: { total: 2 },
                   issueDependenciesSummary: { blockedBy: 3 },
+                  closedByPullRequestsReferences: { totalCount: 2 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: "cursor-page-2" },
@@ -228,6 +231,7 @@ describe("fetchOpenRepositoryIssues", () => {
           issueType: "Task",
           subIssuesSummary: { total: 0 },
           issueDependenciesSummary: { blockedBy: 0 },
+          openPullRequestCount: 0,
         },
         {
           number: 11,
@@ -237,6 +241,7 @@ describe("fetchOpenRepositoryIssues", () => {
           issueType: null,
           subIssuesSummary: { total: 2 },
           issueDependenciesSummary: { blockedBy: 3 },
+          openPullRequestCount: 2,
         },
       ],
     });
@@ -246,6 +251,10 @@ describe("fetchOpenRepositoryIssues", () => {
     );
     expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain("issueDependenciesSummary");
     expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain("blockedBy");
+    expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain(
+      "closedByPullRequestsReferences(includeClosedPrs: false)"
+    );
+    expect(OPEN_REPOSITORY_ISSUES_QUERY).toContain("totalCount");
     expect(requests).toHaveLength(2);
     expect(requests[0]).toMatchObject({
       url: "https://api.github.com/graphql",
@@ -285,6 +294,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   issueType: { name: "Feature" },
                   subIssuesSummary: { total: 0 },
                   issueDependenciesSummary: { blockedBy: 0 },
+                  closedByPullRequestsReferences: { totalCount: 0 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -335,6 +345,7 @@ describe("fetchOpenRepositoryIssues", () => {
           issueType: "Feature",
           subIssuesSummary: { total: 0 },
           issueDependenciesSummary: { blockedBy: 0 },
+          openPullRequestCount: 0,
         },
       ],
     });
@@ -380,6 +391,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   issueType: null,
                   subIssuesSummary: { total: 0 },
                   issueDependenciesSummary: { blockedBy: 1 },
+                  closedByPullRequestsReferences: { totalCount: 1 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -419,6 +431,7 @@ describe("fetchOpenRepositoryIssues", () => {
           issueType: null,
           subIssuesSummary: { total: 0 },
           issueDependenciesSummary: { blockedBy: 1 },
+          openPullRequestCount: 1,
         },
       ],
     });
@@ -605,6 +618,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   issueType: { name: "Task" },
                   subIssuesSummary: { total: 0 },
                   issueDependenciesSummary: { blockedBy: 0 },
+                  closedByPullRequestsReferences: { totalCount: 0 },
                 },
                 {
                   number: 38,
@@ -617,6 +631,7 @@ describe("fetchOpenRepositoryIssues", () => {
                   issueType: { name: "Epic" },
                   subIssuesSummary: { total: 4 },
                   issueDependenciesSummary: { blockedBy: 0 },
+                  closedByPullRequestsReferences: { totalCount: 1 },
                 },
               ],
               pageInfo: { hasNextPage: false, endCursor: null },
@@ -640,6 +655,7 @@ describe("fetchOpenRepositoryIssues", () => {
       excludeLabels: { mode: "none" },
       skipParentIssues: true,
       skipBlockedIssues: false,
+      skipIssuesWithOpenPr: true,
       excludeIssueTypes: { mode: "any", types: ["Epic"] },
     };
 
@@ -656,11 +672,89 @@ describe("fetchOpenRepositoryIssues", () => {
           eligible: false,
           reasons: [
             { kind: "parent-issue", subIssueCount: 4 },
+            { kind: "open-pull-request", openPullRequestCount: 1 },
             { kind: "excluded-issue-type", issueType: "Epic" },
           ],
         },
       },
     ]);
+  });
+
+  test("returns invalid-response when closedByPullRequestsReferences is missing or malformed", async () => {
+    const missingPrRefs = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      fetch: async () =>
+        await Promise.resolve(
+          Response.json({
+            data: {
+              repository: {
+                issues: {
+                  nodes: [
+                    {
+                      number: 10,
+                      title: "Missing PR refs",
+                      url: "https://github.com/robertsamarji/hopper/issues/10",
+                      labels: {
+                        nodes: [],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                      issueType: null,
+                      subIssuesSummary: { total: 0 },
+                      issueDependenciesSummary: { blockedBy: 0 },
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          })
+        ),
+    });
+
+    expect(missingPrRefs.ok).toBe(false);
+
+    if (!missingPrRefs.ok) {
+      expect(missingPrRefs.reason).toBe("invalid-response");
+    }
+
+    const negativePrRefs = await fetchOpenRepositoryIssues({
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      fetch: async () =>
+        await Promise.resolve(
+          Response.json({
+            data: {
+              repository: {
+                issues: {
+                  nodes: [
+                    {
+                      number: 10,
+                      title: "Negative PR refs",
+                      url: "https://github.com/robertsamarji/hopper/issues/10",
+                      labels: {
+                        nodes: [],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                      issueType: null,
+                      subIssuesSummary: { total: 0 },
+                      issueDependenciesSummary: { blockedBy: 0 },
+                      closedByPullRequestsReferences: { totalCount: -1 },
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          })
+        ),
+    });
+
+    expect(negativePrRefs.ok).toBe(false);
+
+    if (!negativePrRefs.ok) {
+      expect(negativePrRefs.reason).toBe("invalid-response");
+    }
   });
 
   test("returns interrupted on token fetch AbortSignal abort and preserves network on timeoutMs expiry", async () => {
@@ -805,6 +899,7 @@ describe("fetchOpenRepositoryIssues", () => {
                     issueType: null,
                     subIssuesSummary: { total: 0 },
                     issueDependenciesSummary: { blockedBy: 0 },
+                    closedByPullRequestsReferences: { totalCount: 0 },
                   },
                 ],
                 pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
@@ -858,6 +953,7 @@ describe("fetchOpenRepositoryIssues", () => {
                           issueType: null,
                           subIssuesSummary: { total: 0 },
                           issueDependenciesSummary: { blockedBy: 0 },
+                          closedByPullRequestsReferences: { totalCount: 0 },
                         },
                       ],
                       pageInfo: { hasNextPage: false, endCursor: null },

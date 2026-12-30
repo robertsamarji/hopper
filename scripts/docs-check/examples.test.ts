@@ -25,6 +25,7 @@ const VALID_HOPPER_CONFIG = JSON.stringify(
       excludeLabels: { mode: "none" },
       skipParentIssues: true,
       skipBlockedIssues: true,
+      skipIssuesWithOpenPr: true,
       excludeIssueTypes: { mode: "none" },
     },
     pipelines: {

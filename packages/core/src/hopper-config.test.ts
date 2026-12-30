@@ -50,6 +50,7 @@ const makeBaseConfig = () => ({
     excludeLabels: { mode: "any" as const, labels: ["wontfix"] },
     skipParentIssues: true,
     skipBlockedIssues: true,
+    skipIssuesWithOpenPr: true,
     excludeIssueTypes: { mode: "any" as const, types: ["Epic"] },
   },
   pipelines: {
@@ -680,6 +681,7 @@ describe("Phase 3: Cross-Field & Referential Integrity", () => {
         },
         skipParentIssues: true,
         skipBlockedIssues: true,
+        skipIssuesWithOpenPr: true,
         excludeIssueTypes: {
           mode: "any" as const,
           types: ["Epic", "epic"],
@@ -712,6 +714,7 @@ describe("Phase 3: Cross-Field & Referential Integrity", () => {
         excludeLabels: { mode: "any" as const, labels: ["HOPPER"] },
         skipParentIssues: true,
         skipBlockedIssues: true,
+        skipIssuesWithOpenPr: true,
         excludeIssueTypes: { mode: "none" as const },
       },
     };

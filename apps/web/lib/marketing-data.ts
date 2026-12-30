@@ -173,6 +173,7 @@ export const HOPPER_CONFIG_SLICES = [
   },
   "skipParentIssues": true,
   "skipBlockedIssues": true,
+  "skipIssuesWithOpenPr": true,
   "excludeIssueTypes": { "mode": "none" }
 }`,
     id: "flow-filter",
