@@ -23,15 +23,16 @@ Encoding issue selection rules in ad-hoc shell scripts or `gh issue list` querie
 
 A **Flow Filter** is the project-wide set of rules declared under [`flow`](/docs/reference/config/hopper-json#flow) in [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) that determines which open GitHub issues are eligible for automated execution and triggers exclusion warnings on [`hopper issue`](/docs/reference/cli/issue).
 
-A **Flow Filter** combines five required rules:
+A **Flow Filter** combines six required rules:
 
 - [`includeLabels`](/docs/reference/config/flow-filter#includelabels): requires [`"all"`](/docs/reference/config/flow-filter#includelabels-all) open issues, [`"match-all"`](/docs/reference/config/flow-filter#includelabels-match-all) listed **Labels**, or [`"match-any"`](/docs/reference/config/flow-filter#includelabels-match-any) listed **Label**.
 - [`excludeLabels`](/docs/reference/config/flow-filter#excludelabels): disables **Label** exclusions with [`"none"`](/docs/reference/config/flow-filter#excludelabels-none) or excludes issues carrying [`"any"`](/docs/reference/config/flow-filter#excludelabels-any) listed **Label**.
 - [`skipParentIssues`](/docs/reference/config/flow-filter#skipparentissues): when `true`, skips any issue that has one or more native GitHub sub-issues so automation works leaf tickets instead of parent epics.
 - [`skipBlockedIssues`](/docs/reference/config/flow-filter#skipblockedissues): when `true`, skips any issue with open native GitHub `blockedBy` dependencies.
+- [`skipIssuesWithOpenPr`](/docs/reference/config/flow-filter#skipissueswithopenpr): when `true`, skips any issue with one or more open linked closing pull requests (including Draft PRs).
 - [`excludeIssueTypes`](/docs/reference/config/flow-filter#excludeissuetypes): disables **Issue Type** exclusions with [`"none"`](/docs/reference/config/flow-filter#excludeissuetypes-none) or excludes issues matching [`"any"`](/docs/reference/config/flow-filter#excludeissuetypes-any) listed **Issue Type**.
 
-Here is a complete `flow` block that selects `ready-for-agent` tickets, excludes triage and human-only **Labels**, skips parent and blocked issues, and excludes `Epic` **Issue Types**:
+Here is a complete `flow` block that selects `ready-for-agent` tickets, excludes triage and human-only **Labels**, skips parent, blocked, and open-PR issues, and excludes `Epic` **Issue Types**:
 
 ```json schema="FlowFilterSchema"
 {
@@ -76,7 +77,7 @@ A **Flow** is a single execution of [`hopper flow`](/docs/reference/cli/flow) th
 ```mermaid
 flowchart TD
   open["Open GitHub issues"] --> filter["Evaluate Flow Filter"]
-  filter -->|"Excluded by Label, Issue Type, parent, or blocker"| skip["Skip issue"]
+  filter -->|"Excluded by Label, Issue Type, parent, blocker, or open PR"| skip["Skip issue"]
   filter -->|"Eligible (oldest issue first)"| run["Execute Pipeline Run"]
   run --> next{"More eligible issues and below --limit?"}
   next -->|"Yes (re-query open issues)"| filter
