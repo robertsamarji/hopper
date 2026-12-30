@@ -660,6 +660,8 @@ export interface RunStore {
   upsertRunStep: (runId: string, step: UpsertRunStepInput) => void;
   completeRun: (runId: string, input: CompleteRunInput) => void;
   listRuns: (filter?: ListRunsFilter) => RunHeader[];
+  listRunsForFlow: (flowId: string) => RunHeader[];
+  findLatestIncompleteFlowId: (repo: string) => string | null;
   findLatestRunForIssue: (
     input: FindLatestRunForIssueInput
   ) => RunHeader | null;
@@ -1921,6 +1923,127 @@ export const createRunStore = (
     }
   };
 
+  const listRunsForFlow = (flowId: string): RunHeader[] => {
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return [];
+    }
+
+    try {
+      const rows = db
+        .query<RunRow, [string]>(
+          `
+          SELECT *
+          FROM runs
+          WHERE flow_id = ?
+          ORDER BY started_at ASC, id ASC
+          `
+        )
+        .all(flowId);
+
+      return rows.map((row) => mapRunRow(dbPath, row));
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "listRunsForFlow",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
+  const findLatestIncompleteFlowId = (repo: string): string | null => {
+    const db = getDbForReadOrDelete();
+
+    if (db === null) {
+      return null;
+    }
+
+    interface FlowScanRow {
+      id: string;
+      flow_id: string;
+      issue_number: number;
+      status: string;
+      started_at: string;
+    }
+
+    try {
+      const rows = db
+        .query<FlowScanRow, [string]>(
+          `
+          SELECT id, flow_id, issue_number, status, started_at
+          FROM runs
+          WHERE repo_key = ? AND flow_id IS NOT NULL
+          ORDER BY started_at ASC, id ASC
+          `
+        )
+        .all(repo.toLowerCase());
+
+      interface FlowStateSummary {
+        latestStatusByIssue: Map<number, string>;
+        latestStartedAt: string;
+        latestId: string;
+      }
+
+      const flows = new Map<string, FlowStateSummary>();
+
+      for (const row of rows) {
+        const existing = flows.get(row.flow_id);
+
+        if (existing === undefined) {
+          flows.set(row.flow_id, {
+            latestStatusByIssue: new Map([[row.issue_number, row.status]]),
+            latestStartedAt: row.started_at,
+            latestId: row.id,
+          });
+        } else {
+          existing.latestStatusByIssue.set(row.issue_number, row.status);
+          existing.latestStartedAt = row.started_at;
+          existing.latestId = row.id;
+        }
+      }
+
+      let bestFlowId: string | null = null;
+      let bestStartedAt = "";
+      let bestId = "";
+
+      for (const [flowId, summary] of flows.entries()) {
+        let hasUnresolvedIssue = false;
+
+        for (const status of summary.latestStatusByIssue.values()) {
+          if (status === "failed" || status === "interrupted") {
+            hasUnresolvedIssue = true;
+            break;
+          }
+        }
+
+        if (!hasUnresolvedIssue) {
+          continue;
+        }
+
+        const isNewer =
+          bestFlowId === null ||
+          summary.latestStartedAt > bestStartedAt ||
+          (summary.latestStartedAt === bestStartedAt &&
+            summary.latestId > bestId);
+
+        if (isNewer) {
+          bestFlowId = flowId;
+          bestStartedAt = summary.latestStartedAt;
+          bestId = summary.latestId;
+        }
+      }
+
+      return bestFlowId;
+    } catch (error) {
+      throw wrapSqliteError(
+        dbPath,
+        "findLatestIncompleteFlowId",
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+  };
+
   const findLatestRunForIssue = (
     input: FindLatestRunForIssueInput
   ): RunHeader | null => {
@@ -2135,6 +2258,8 @@ export const createRunStore = (
     upsertRunStep,
     completeRun,
     listRuns,
+    listRunsForFlow,
+    findLatestIncompleteFlowId,
     findLatestRunForIssue,
     getRun,
     getRunLineage,

@@ -155,6 +155,9 @@ const wrapStore = (
   upsertRunStep: overrides.upsertRunStep ?? base.upsertRunStep,
   completeRun: overrides.completeRun ?? base.completeRun,
   listRuns: overrides.listRuns ?? base.listRuns,
+  listRunsForFlow: overrides.listRunsForFlow ?? base.listRunsForFlow,
+  findLatestIncompleteFlowId:
+    overrides.findLatestIncompleteFlowId ?? base.findLatestIncompleteFlowId,
   findLatestRunForIssue:
     overrides.findLatestRunForIssue ?? base.findLatestRunForIssue,
   getRun: overrides.getRun ?? base.getRun,

@@ -25,17 +25,32 @@ export interface FlowMetadataHeader {
   continueOnError: boolean;
 }
 
+export interface FlowResumeQueueItemPreview {
+  issueNumber: number;
+  issueTitle: string;
+  priorRunId: string;
+  startStepName: string;
+}
+
+export interface FlowResumeDisplayContext {
+  flowId: string;
+  resumedRuns: readonly FlowResumeQueueItemPreview[];
+}
+
 export interface FlowDryRunReportInput extends FlowMetadataHeader {
   queue: FlowQueueSnapshot;
+  resume?: FlowResumeDisplayContext;
 }
 
 export interface FlowConfirmationPreviewInput extends FlowMetadataHeader {
   eligible: readonly OpenRepositoryIssue[];
+  resume?: FlowResumeDisplayContext;
 }
 
 export interface FlowStartHeaderInput extends FlowMetadataHeader {
   flowId: string;
   eligibleCount: number;
+  resumedRunCount?: number;
 }
 
 export type FlowFinalStatus = "succeeded" | "failed" | "interrupted";
@@ -129,6 +144,9 @@ const formatExclusionBreakdownSummary = (
 const formatIssueListLine = (issue: OpenRepositoryIssue): string =>
   `  #${issue.number}  ${issue.title}`;
 
+const formatResumedRunListLine = (item: FlowResumeQueueItemPreview): string =>
+  `  #${item.issueNumber}  ${item.issueTitle}  (run ${item.priorRunId}, step: ${item.startStepName})`;
+
 const formatFlowMetadataLines = (header: FlowMetadataHeader): string[] => {
   const lines: string[] = [
     `Repository: ${header.repo}`,
@@ -174,10 +192,84 @@ export const formatFlowEmptyQueueMessage = (
   return lines;
 };
 
+const sliceResumedAndEligibleForLimit = (
+  resumedRuns: readonly FlowResumeQueueItemPreview[],
+  eligible: readonly OpenRepositoryIssue[],
+  limit: number | null
+) => {
+  const totalQueued = resumedRuns.length + eligible.length;
+  const resumed = limit === null ? resumedRuns : resumedRuns.slice(0, limit);
+
+  const remainingLimit =
+    limit === null ? null : Math.max(0, limit - resumed.length);
+
+  const remainingEligible =
+    remainingLimit === null ? eligible : eligible.slice(0, remainingLimit);
+
+  return { totalQueued, resumed, remainingEligible };
+};
+
 export const formatFlowDryRunReport = (
   input: FlowDryRunReportInput
 ): string[] => {
-  const { limit, queue } = input;
+  const { limit, queue, resume } = input;
+
+  if (resume !== undefined) {
+    const lines: string[] = [
+      "Dry run",
+      `Flow: ${resume.flowId}`,
+      ...formatFlowMetadataLines(input),
+    ];
+
+    const {
+      totalQueued,
+      resumed: displayedResumed,
+      remainingEligible: displayedEligible,
+    } = sliceResumedAndEligibleForLimit(
+      resume.resumedRuns,
+      queue.eligible,
+      limit
+    );
+
+    const runNoun = pluralize(resume.resumedRuns.length, "Run", "Runs");
+    lines.push(`Runs to resume: ${resume.resumedRuns.length} ${runNoun}`);
+
+    for (const item of displayedResumed) {
+      lines.push(formatResumedRunListLine(item));
+    }
+
+    const openNoun = pluralize(queue.openIssueCount, "issue", "issues");
+    lines.push(
+      `Remaining eligible: ${queue.eligible.length} of ${queue.openIssueCount} open ${openNoun}`
+    );
+
+    if (queue.excludedCount > 0) {
+      lines.push(
+        formatExclusionBreakdownSummary(
+          queue.excludedCount,
+          queue.exclusionBreakdown,
+          queue.multiReasonExcludedCount
+        )
+      );
+    }
+
+    if (displayedEligible.length > 0) {
+      lines.push("");
+
+      for (const issue of displayedEligible) {
+        lines.push(formatIssueListLine(issue));
+      }
+    }
+
+    if (limit !== null && totalQueued > limit) {
+      const beyondLimit = totalQueued - limit;
+      lines.push(
+        `... and ${beyondLimit} more issue(s) beyond --limit ${limit}`
+      );
+    }
+
+    return lines;
+  }
 
   const lines: string[] = ["Dry run", ...formatFlowMetadataLines(input)];
 
@@ -220,7 +312,54 @@ export const formatFlowDryRunReport = (
 export const formatFlowConfirmationPreview = (
   input: FlowConfirmationPreviewInput
 ): string[] => {
-  const { limit, eligible } = input;
+  const { limit, eligible, resume } = input;
+
+  if (resume !== undefined) {
+    const lines: string[] = [
+      `Flow: ${resume.flowId}`,
+      ...formatFlowMetadataLines(input),
+    ];
+
+    const {
+      totalQueued,
+      resumed: plannedResumed,
+      remainingEligible: plannedEligible,
+    } = sliceResumedAndEligibleForLimit(resume.resumedRuns, eligible, limit);
+
+    const plannedTotal = plannedResumed.length + plannedEligible.length;
+
+    const runNoun = pluralize(resume.resumedRuns.length, "Run", "Runs");
+    lines.push(`Runs to resume: ${resume.resumedRuns.length} ${runNoun}`);
+
+    let previewBudget = CONFIRMATION_PREVIEW_MAX_ISSUES;
+    const previewResumed = plannedResumed.slice(0, previewBudget);
+    previewBudget -= previewResumed.length;
+
+    for (const item of previewResumed) {
+      lines.push(formatResumedRunListLine(item));
+    }
+
+    lines.push(`Remaining eligible: ${eligible.length} eligible`);
+
+    const previewEligible = plannedEligible.slice(0, previewBudget);
+
+    for (const issue of previewEligible) {
+      lines.push(formatIssueListLine(issue));
+    }
+
+    if (limit !== null && totalQueued > limit) {
+      lines.push(
+        `Planned: ${plannedTotal} of ${totalQueued} total (--limit ${limit})`
+      );
+    }
+
+    if (plannedTotal > CONFIRMATION_PREVIEW_MAX_ISSUES) {
+      const overflow = plannedTotal - CONFIRMATION_PREVIEW_MAX_ISSUES;
+      lines.push(`... and ${overflow} more`);
+    }
+
+    return lines;
+  }
 
   const lines: string[] = formatFlowMetadataLines(input);
 
@@ -254,12 +393,28 @@ export const formatFlowConfirmationPreview = (
 export const formatFlowStartHeader = (
   input: FlowStartHeaderInput
 ): string[] => {
-  const { flowId, limit, eligibleCount } = input;
+  const { flowId, limit, eligibleCount, resumedRunCount } = input;
 
   const lines: string[] = [
     `Flow: ${flowId}`,
     ...formatFlowMetadataLines(input),
   ];
+
+  if (resumedRunCount !== undefined) {
+    const totalQueued = resumedRunCount + eligibleCount;
+    const runNoun = pluralize(resumedRunCount, "Run", "Runs");
+    const issueNoun = pluralize(eligibleCount, "issue", "issues");
+
+    const limitSuffix =
+      limit !== null && totalQueued > limit ? ` (--limit ${limit})` : "";
+
+    lines.push(
+      `Queued: ${resumedRunCount} resumed ${runNoun}, ${eligibleCount} remaining eligible ${issueNoun}${limitSuffix}`,
+      ""
+    );
+
+    return lines;
+  }
 
   const issueNoun = pluralize(eligibleCount, "issue", "issues");
 
