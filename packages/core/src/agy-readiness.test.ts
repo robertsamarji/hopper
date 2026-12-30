@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import path from "node:path";
 
 import {
@@ -8,7 +8,23 @@ import {
 } from "./agy-readiness.ts";
 import type { AgyProcessOptions, AgyProcessRunner } from "./agy-readiness.ts";
 import { AbortableProcessInterruptedError } from "./process-group.ts";
+import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import type { FakeAgyHarness } from "./testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
+
+const activeHarnesses: FakeAgyHarness[] = [];
+
+const trackHarness = (harness: FakeAgyHarness): FakeAgyHarness => {
+  activeHarnesses.push(harness);
+
+  return harness;
+};
+
+afterEach(() => {
+  for (const harness of activeHarnesses.splice(0)) {
+    harness.cleanup();
+  }
+});
 
 const makeProcessRunner =
   (exitCode: number, stdout: string, stderr: string): AgyProcessRunner =>
@@ -728,6 +744,9 @@ describe("createFakeAgyReadiness", () => {
 
     const slugs = new Set(["gemini-4-hydrogen-low"]);
 
+    const slashCommands = [{ name: "browser", description: "Browser tools" }];
+    const slashNames = new Set(["browser"]);
+
     const fake = createFakeAgyReadiness({
       detectCli: { status: "installed", path: "/usr/local/bin/agy" },
       checkAuth: async (options) =>
@@ -737,6 +756,11 @@ describe("createFakeAgyReadiness", () => {
         }),
       fetchModels: { ok: true, models, slugs },
       discoverModels: () => ({ ok: true, models, slugs }),
+      discoverSlashCommands: () => ({
+        ok: true,
+        commands: slashCommands,
+        names: slashNames,
+      }),
     });
 
     const cliResult = await fake.readiness.detectCli({
@@ -751,6 +775,11 @@ describe("createFakeAgyReadiness", () => {
       timeoutMs: 4000,
     });
 
+    const slashResult = await fake.readiness.discoverSlashCommands({
+      cwd: "/repo",
+      timeoutMs: 4000,
+    });
+
     expect(cliResult).toEqual({
       status: "installed",
       path: "/usr/local/bin/agy",
@@ -761,6 +790,11 @@ describe("createFakeAgyReadiness", () => {
     });
     expect(fetchResult).toEqual({ ok: true, models, slugs });
     expect(discoverResult).toEqual({ ok: true, models, slugs });
+    expect(slashResult).toEqual({
+      ok: true,
+      commands: slashCommands,
+      names: slashNames,
+    });
 
     expect(fake.detectCliCalls).toEqual([{ homeDir: "/Users/grace" }]);
     expect(fake.checkAuthCalls).toEqual([{ timeoutMs: 3000 }]);
@@ -768,11 +802,15 @@ describe("createFakeAgyReadiness", () => {
     expect(fake.discoverModelsCalls).toEqual([
       { homeDir: "/Users/grace", timeoutMs: 4000 },
     ]);
+    expect(fake.discoverSlashCommandsCalls).toEqual([
+      { cwd: "/repo", timeoutMs: 4000 },
+    ]);
     expect(fake.calls.map((entry) => entry.method)).toEqual([
       "detectCli",
       "checkAuth",
       "fetchModels",
       "discoverModels",
+      "discoverSlashCommands",
     ]);
 
     const emptyFake = createFakeAgyReadiness();
@@ -797,5 +835,181 @@ describe("createFakeAgyReadiness", () => {
         await emptyFake.readiness.discoverModels();
       })
     ).toContain("discoverModels was called without a stub");
+    expect(
+      await captureError(async () => {
+        await emptyFake.readiness.discoverSlashCommands({ cwd: "/repo" });
+      })
+    ).toContain("discoverSlashCommands was called without a stub");
+  });
+});
+
+describe("createAgyReadiness.discoverSlashCommands (fake-agy subprocess)", () => {
+  it("runs a single agy acp initialize + session/new probe and deduplicates multi-notification available_commands_update with first-entry precedence", async () => {
+    const harness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [
+          {
+            availableCommandsDelayMs: 15,
+            availableCommandUpdates: [
+              [
+                { name: "browser", description: "Built-in browser first" },
+                { name: "tdd", description: "First TDD skill" },
+              ],
+              [
+                { name: "browser", description: "Duplicate browser ignored" },
+                { name: "tdd", description: "Duplicate TDD ignored" },
+                { name: "review", description: "Code review skill" },
+              ],
+            ],
+          },
+        ],
+      })
+    );
+
+    const readiness = createAgyReadiness();
+
+    const result = await readiness.discoverSlashCommands({
+      cwd: harness.rootDir,
+      env: harness.env(),
+      timeoutMs: 5000,
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.commands).toEqual([
+        { name: "browser", description: "Built-in browser first" },
+        { name: "tdd", description: "First TDD skill" },
+        { name: "review", description: "Code review skill" },
+      ]);
+      expect([...result.names]).toEqual(["browser", "tdd", "review"]);
+    }
+
+    const transcript = harness.readTranscript();
+
+    const acpInvocations = transcript.filter(
+      (entry) => entry.kind === "invocation" && entry.mode === "acp"
+    );
+
+    expect(acpInvocations).toHaveLength(1);
+    expect(acpInvocations[0]?.args).toEqual(["acp"]);
+
+    const inboundMethods = transcript.flatMap((entry) =>
+      entry.kind === "wire" && entry.direction === "in"
+        ? [entry.message.method]
+        : []
+    );
+
+    expect(inboundMethods).toEqual(["initialize", "session/new"]);
+  });
+
+  it("returns rpc-error when agy acp responds with a JSON-RPC error on session/new", async () => {
+    const harness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [
+          {
+            rpcErrorOnMethod: {
+              method: "session/new",
+              code: -32_000,
+              message: "Workspace trust rejected",
+            },
+          },
+        ],
+      })
+    );
+
+    const readiness = createAgyReadiness();
+
+    const result = await readiness.discoverSlashCommands({
+      cwd: harness.rootDir,
+      env: harness.env(),
+      timeoutMs: 5000,
+    });
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok && !result.interrupted) {
+      expect(result.failure.kind).toBe("rpc-error");
+      expect(result.failure.message).toContain("Workspace trust rejected");
+    }
+  });
+
+  it("returns timeout when session/new stalls or available_commands_update exceeds timeoutMs", async () => {
+    const stalledHarness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [{ stallOnMethod: "session/new" }],
+      })
+    );
+
+    const readiness = createAgyReadiness();
+
+    const stalledResult = await readiness.discoverSlashCommands({
+      cwd: stalledHarness.rootDir,
+      env: stalledHarness.env(),
+      timeoutMs: 150,
+    });
+
+    expect(stalledResult.ok).toBe(false);
+
+    if (!stalledResult.ok && !stalledResult.interrupted) {
+      expect(stalledResult.failure.kind).toBe("timeout");
+    }
+
+    const delayedHarness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [
+          {
+            availableCommandsDelayMs: 2000,
+            availableCommandUpdates: [[{ name: "browser" }]],
+          },
+        ],
+      })
+    );
+
+    const delayedResult = await readiness.discoverSlashCommands({
+      cwd: delayedHarness.rootDir,
+      env: delayedHarness.env(),
+      timeoutMs: 150,
+    });
+
+    expect(delayedResult.ok).toBe(false);
+
+    if (!delayedResult.ok && !delayedResult.interrupted) {
+      expect(delayedResult.failure.kind).toBe("timeout");
+    }
+  });
+
+  it("returns interrupted on pre-abort and mid-flight abort", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+
+    const readiness = createAgyReadiness();
+
+    expect(
+      await readiness.discoverSlashCommands({
+        cwd: process.cwd(),
+        signal: preAborted.signal,
+      })
+    ).toEqual({ ok: false, interrupted: true });
+
+    const harness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [{ stallOnMethod: "session/new" }],
+      })
+    );
+
+    const midController = new AbortController();
+    setTimeout(() => {
+      midController.abort();
+    }, 50);
+
+    expect(
+      await readiness.discoverSlashCommands({
+        cwd: harness.rootDir,
+        env: harness.env(),
+        timeoutMs: 5000,
+        signal: midController.signal,
+      })
+    ).toEqual({ ok: false, interrupted: true });
   });
 });

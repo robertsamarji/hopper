@@ -1,14 +1,28 @@
+import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { z } from "zod";
+
 import {
   AbortableProcessInterruptedError,
   isAnySignalAborted,
+  killProcessGroup,
   runAbortableProcessOrThrow,
 } from "./process-group.ts";
 
 export const DEFAULT_AGY_TIMEOUT_MS = 15_000;
+const DEFAULT_SLASH_COMMAND_SETTLE_MS = 150;
+const PROBE_KILL_GRACE_MS = 250;
+const ACP_PROTOCOL_VERSION = 1;
+const ACP_INITIALIZE_REQUEST_ID = 1;
+const ACP_SESSION_NEW_REQUEST_ID = 2;
+
+const ACP_CLIENT_INFO = {
+  name: "hopper",
+  version: "1.0.0",
+} as const;
 
 const AGY_INSTALL_COMMAND =
   "curl -fsSL https://antigravity.google/cli/install.sh | bash";
@@ -117,6 +131,38 @@ export type AgyModelCatalogResult =
   | AgyModelCatalogInterrupted
   | AgyModelCatalogFailure;
 
+export interface AgySlashCommandEntry {
+  name: string;
+  description?: string;
+}
+
+export type AgySlashCommandDiscoveryFailure =
+  | { kind: "rpc-error"; message: string }
+  | { kind: "timeout"; message: string }
+  | { kind: "probe-error"; message: string };
+
+export interface AgySlashCommandDiscoverySuccess {
+  ok: true;
+  commands: readonly AgySlashCommandEntry[];
+  names: ReadonlySet<string>;
+}
+
+export interface AgySlashCommandDiscoveryInterrupted {
+  ok: false;
+  interrupted: true;
+}
+
+export interface AgySlashCommandDiscoveryError {
+  ok: false;
+  interrupted: false;
+  failure: AgySlashCommandDiscoveryFailure;
+}
+
+export type AgySlashCommandDiscoveryResult =
+  | AgySlashCommandDiscoverySuccess
+  | AgySlashCommandDiscoveryInterrupted
+  | AgySlashCommandDiscoveryError;
+
 export interface AgyDetectCliOptions {
   homeDir?: string;
 }
@@ -135,6 +181,10 @@ export interface AgyDiscoverModelsOptions extends AgyCommandOptions {
   homeDir?: string;
 }
 
+export interface AgyDiscoverSlashCommandsOptions extends AgyCommandOptions {
+  cwd: string;
+}
+
 export interface AgyReadinessDeps {
   which?: BinaryLookup;
   fileExists?: FileExistsCheck;
@@ -150,6 +200,9 @@ export interface AgyReadiness {
   discoverModels: (
     options?: AgyDiscoverModelsOptions
   ) => Promise<AgyModelCatalogResult>;
+  discoverSlashCommands: (
+    options: AgyDiscoverSlashCommandsOptions
+  ) => Promise<AgySlashCommandDiscoveryResult>;
 }
 
 const defaultBinaryLookup: BinaryLookup = (command) => Bun.which(command);
@@ -385,6 +438,442 @@ const executeAgyCommand = async (
   return { ok: true, result };
 };
 
+const JsonValueSchema = z.json();
+const JsonObjectSchema = z.record(z.string(), JsonValueSchema);
+
+type JsonObject = z.infer<typeof JsonObjectSchema>;
+
+const AcpProbeRpcErrorSchema = z.looseObject({
+  code: z.number().optional(),
+  message: z.string().optional(),
+});
+
+const AcpProbeWireMessageSchema = z.looseObject({
+  id: z.union([z.string(), z.number()]).optional(),
+  method: z.string().optional(),
+  params: JsonObjectSchema.optional(),
+  result: JsonObjectSchema.optional(),
+  error: AcpProbeRpcErrorSchema.optional(),
+});
+
+const AcpAvailableCommandWireSchema = z.looseObject({
+  name: z.string(),
+  description: z.string().optional(),
+});
+
+const AcpAvailableCommandsUpdateSchema = z.looseObject({
+  sessionUpdate: z.literal("available_commands_update"),
+  availableCommands: z.array(AcpAvailableCommandWireSchema),
+});
+
+type AcpAvailableCommandsUpdate = z.infer<
+  typeof AcpAvailableCommandsUpdateSchema
+>;
+
+const NonEmptySessionIdSchema = z.string().trim().min(1);
+
+const parseAcpProbeLine = (
+  line: string
+): z.infer<typeof AcpProbeWireMessageSchema> | null => {
+  const trimmed = line.trim();
+
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  let raw: unknown;
+
+  try {
+    raw = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+
+  const parsed = AcpProbeWireMessageSchema.safeParse(raw);
+
+  return parsed.success ? parsed.data : null;
+};
+
+const appendAvailableCommands = (
+  update: AcpAvailableCommandsUpdate,
+  commands: AgySlashCommandEntry[],
+  seenNames: Set<string>
+): void => {
+  for (const item of update.availableCommands) {
+    const name = item.name.trim();
+
+    if (name.length === 0 || seenNames.has(name)) {
+      continue;
+    }
+
+    seenNames.add(name);
+
+    if (item.description === undefined) {
+      commands.push({ name });
+    } else {
+      commands.push({ name, description: item.description });
+    }
+  }
+};
+
+const formatAcpProbeRpcError = (
+  method: string,
+  error: z.infer<typeof AcpProbeRpcErrorSchema>
+): string => {
+  const detail = error.message ?? "JSON-RPC error";
+
+  if (error.code !== undefined) {
+    return `\`agy acp\` \`${method}\` failed: ${detail} (code ${error.code}).`;
+  }
+
+  return `\`agy acp\` \`${method}\` failed: ${detail}.`;
+};
+
+type AcpProbeWireMessage = z.infer<typeof AcpProbeWireMessageSchema>;
+
+interface SlashCommandProbeState {
+  cwd: string;
+  commands: AgySlashCommandEntry[];
+  seenNames: Set<string>;
+  sessionNewResolved: boolean;
+  receivedUpdate: boolean;
+  sendRequest: (id: number, method: string, params: JsonObject) => void;
+  scheduleSettle: () => void;
+  finish: (result: AgySlashCommandDiscoveryResult) => void;
+}
+
+const terminateProbeChild = (
+  child: ReturnType<typeof spawn>,
+  isChildClosed: () => boolean
+): void => {
+  try {
+    child.stdin?.end();
+  } catch {
+    // Stdin already closed.
+  }
+
+  const { pid } = child;
+
+  if (isChildClosed() || pid === undefined) {
+    return;
+  }
+
+  killProcessGroup(pid, "SIGTERM");
+
+  const killTimer = setTimeout(() => {
+    if (!isChildClosed()) {
+      killProcessGroup(pid, "SIGKILL");
+    }
+  }, PROBE_KILL_GRACE_MS);
+
+  killTimer.unref();
+};
+
+const handleAcpProbeMessage = (
+  msg: AcpProbeWireMessage,
+  state: SlashCommandProbeState
+): void => {
+  if (msg.id === ACP_INITIALIZE_REQUEST_ID) {
+    if (msg.error !== undefined) {
+      state.finish({
+        ok: false,
+        interrupted: false,
+        failure: {
+          kind: "rpc-error",
+          message: formatAcpProbeRpcError("initialize", msg.error),
+        },
+      });
+
+      return;
+    }
+
+    state.sendRequest(ACP_SESSION_NEW_REQUEST_ID, "session/new", {
+      cwd: state.cwd,
+      mcpServers: [],
+    });
+
+    return;
+  }
+
+  if (msg.id === ACP_SESSION_NEW_REQUEST_ID) {
+    if (msg.error !== undefined) {
+      state.finish({
+        ok: false,
+        interrupted: false,
+        failure: {
+          kind: "rpc-error",
+          message: formatAcpProbeRpcError("session/new", msg.error),
+        },
+      });
+
+      return;
+    }
+
+    const sessionId = NonEmptySessionIdSchema.safeParse(msg.result?.sessionId);
+
+    if (!sessionId.success) {
+      state.finish({
+        ok: false,
+        interrupted: false,
+        failure: {
+          kind: "probe-error",
+          message:
+            "`agy acp` `session/new` did not return a valid `sessionId`.",
+        },
+      });
+
+      return;
+    }
+
+    state.sessionNewResolved = true;
+    state.scheduleSettle();
+
+    return;
+  }
+
+  if (msg.method === "session/update" && msg.params !== undefined) {
+    const parsedUpdate = AcpAvailableCommandsUpdateSchema.safeParse(
+      msg.params.update
+    );
+
+    if (parsedUpdate.success) {
+      appendAvailableCommands(
+        parsedUpdate.data,
+        state.commands,
+        state.seenNames
+      );
+      state.receivedUpdate = true;
+      state.scheduleSettle();
+    }
+  }
+};
+
+const buildProbeUnexpectedExitResult = (
+  code: number | null,
+  stderrChunks: readonly string[]
+): AgySlashCommandDiscoveryError => {
+  const stderrText = stderrChunks.join("").trim();
+
+  const exitDetail =
+    code === null ? "exited unexpectedly" : `exited with code ${code}`;
+
+  return {
+    ok: false,
+    interrupted: false,
+    failure: {
+      kind: "probe-error",
+      message:
+        stderrText.length > 0
+          ? `\`agy acp\` slash-command discovery probe ${exitDetail}: ${stderrText}`
+          : `\`agy acp\` slash-command discovery probe ${exitDetail} before advertising available commands.`,
+    },
+  };
+};
+
+const runSlashCommandAcpProbe = async (
+  options: AgyDiscoverSlashCommandsOptions
+): Promise<AgySlashCommandDiscoveryResult> => {
+  if (isAnySignalAborted(options.signal)) {
+    return { ok: false, interrupted: true };
+  }
+
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_AGY_TIMEOUT_MS;
+
+  const { promise, resolve } =
+    Promise.withResolvers<AgySlashCommandDiscoveryResult>();
+
+  const child = spawn("agy", ["acp"], {
+    cwd: options.cwd,
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const stderrChunks: string[] = [];
+  let stdoutBuffer = "";
+  let settled = false;
+  let childClosed = false;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  let abortListener: (() => void) | null = null;
+
+  const clearTimers = (): void => {
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  };
+
+  const finish = (result: AgySlashCommandDiscoveryResult): void => {
+    if (settled) {
+      return;
+    }
+
+    settled = true;
+    clearTimers();
+
+    if (abortListener !== null) {
+      options.signal?.removeEventListener("abort", abortListener);
+      abortListener = null;
+    }
+
+    terminateProbeChild(child, () => childClosed);
+    resolve(result);
+  };
+
+  const sendRequest = (
+    id: number,
+    method: string,
+    params: JsonObject
+  ): void => {
+    if (settled || childClosed) {
+      return;
+    }
+
+    const line = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+
+    try {
+      child.stdin.write(line);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+
+      finish({
+        ok: false,
+        interrupted: false,
+        failure: {
+          kind: "probe-error",
+          message: `Failed to write \`${method}\` to \`agy acp\`: ${detail}`,
+        },
+      });
+    }
+  };
+
+  const state: SlashCommandProbeState = {
+    cwd: options.cwd,
+    commands: [],
+    seenNames: new Set<string>(),
+    sessionNewResolved: false,
+    receivedUpdate: false,
+    sendRequest,
+    scheduleSettle: () => {
+      if (settled || !state.sessionNewResolved || !state.receivedUpdate) {
+        return;
+      }
+
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+      }
+
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        finish({ ok: true, commands: state.commands, names: state.seenNames });
+      }, DEFAULT_SLASH_COMMAND_SETTLE_MS);
+    },
+    finish,
+  };
+
+  abortListener = () => {
+    finish({ ok: false, interrupted: true });
+  };
+
+  options.signal?.addEventListener("abort", abortListener, { once: true });
+
+  timeoutTimer = setTimeout(() => {
+    timeoutTimer = null;
+    finish({
+      ok: false,
+      interrupted: false,
+      failure: {
+        kind: "timeout",
+        message: `\`agy acp\` slash-command discovery probe timed out after ${timeoutMs}ms.`,
+      },
+    });
+  }, timeoutMs);
+
+  child.stderr.setEncoding("utf-8");
+  child.stderr.on("data", (chunk: string) => {
+    stderrChunks.push(chunk);
+  });
+
+  child.stdout.setEncoding("utf-8");
+  child.stdout.on("data", (chunk: string) => {
+    stdoutBuffer += chunk;
+    const lines = stdoutBuffer.split(LINE_SPLIT_PATTERN);
+    stdoutBuffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (settled) {
+        break;
+      }
+
+      const parsed = parseAcpProbeLine(line);
+
+      if (parsed !== null) {
+        handleAcpProbeMessage(parsed, state);
+      }
+    }
+  });
+
+  child.on("error", (error) => {
+    childClosed = true;
+    finish({
+      ok: false,
+      interrupted: false,
+      failure: {
+        kind: "probe-error",
+        message: `Failed to run \`agy acp\` slash-command discovery probe: ${error.message}`,
+      },
+    });
+  });
+
+  child.on("close", (code) => {
+    childClosed = true;
+
+    if (settled) {
+      return;
+    }
+
+    if (stdoutBuffer.trim().length > 0) {
+      const parsed = parseAcpProbeLine(stdoutBuffer);
+      stdoutBuffer = "";
+
+      if (parsed !== null) {
+        handleAcpProbeMessage(parsed, state);
+      }
+    }
+
+    if (settled) {
+      return;
+    }
+
+    if (
+      state.sessionNewResolved &&
+      state.receivedUpdate &&
+      (code === 0 || code === null)
+    ) {
+      finish({ ok: true, commands: state.commands, names: state.seenNames });
+
+      return;
+    }
+
+    finish(buildProbeUnexpectedExitResult(code, stderrChunks));
+  });
+
+  sendRequest(ACP_INITIALIZE_REQUEST_ID, "initialize", {
+    protocolVersion: ACP_PROTOCOL_VERSION,
+    clientCapabilities: {},
+    clientInfo: ACP_CLIENT_INFO,
+  });
+
+  return await promise;
+};
+
 export const createAgyReadiness = (
   deps: AgyReadinessDeps = {}
 ): AgyReadiness => {
@@ -545,5 +1034,6 @@ export const createAgyReadiness = (
     checkAuth,
     fetchModels,
     discoverModels,
+    discoverSlashCommands: runSlashCommandAcpProbe,
   };
 };

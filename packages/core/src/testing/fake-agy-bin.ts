@@ -77,9 +77,25 @@ const FakeToolCallScriptSchema = z.looseObject({
   status: z.string().optional(),
 });
 
+const FakeAvailableCommandScriptSchema = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+});
+
 const FakeAcpTurnScriptSchema = z.looseObject({
   sessionId: z.string().optional(),
   stallOnMethod: FakeAcpStartupMethodSchema.optional(),
+  rpcErrorOnMethod: z
+    .object({
+      method: FakeAcpStartupMethodSchema,
+      code: z.number(),
+      message: z.string(),
+    })
+    .optional(),
+  availableCommandUpdates: z
+    .array(z.array(FakeAvailableCommandScriptSchema))
+    .optional(),
+  availableCommandsDelayMs: z.number().optional(),
   resumeResetsModeToDefault: z.boolean().optional(),
   unsupportedSetModel: z.boolean().optional(),
   prePromptChunks: z.array(z.string()).optional(),
@@ -588,6 +604,39 @@ const executePromptScript = async (
   }
 };
 
+const emitAvailableCommandUpdates = async (
+  state: AcpServerState
+): Promise<void> => {
+  const updates = state.script.availableCommandUpdates;
+
+  if (updates === undefined || updates.length === 0) {
+    return;
+  }
+
+  const delayMs = state.script.availableCommandsDelayMs ?? 0;
+
+  if (delayMs > 0) {
+    await Bun.sleep(delayMs);
+  }
+
+  for (const commands of updates) {
+    if (state.cancelled) {
+      return;
+    }
+
+    state.sendMessage({
+      method: "session/update",
+      params: {
+        sessionId: state.activeSessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: commands,
+        },
+      },
+    });
+  }
+};
+
 const handleSessionResumeRequest = (
   state: AcpServerState,
   id: string | number,
@@ -609,6 +658,8 @@ const handleSessionResumeRequest = (
       },
     },
   });
+
+  void emitAvailableCommandUpdates(state);
 };
 
 const handleSessionCancelNotification = (state: AcpServerState): void => {
@@ -654,6 +705,18 @@ const handleAcpClientMessage = (
     return;
   }
 
+  if (state.script.rpcErrorOnMethod?.method === msg.method) {
+    state.sendMessage({
+      id: msg.id,
+      error: {
+        code: state.script.rpcErrorOnMethod.code,
+        message: state.script.rpcErrorOnMethod.message,
+      },
+    });
+
+    return;
+  }
+
   switch (msg.method) {
     case "initialize": {
       state.sendMessage({
@@ -675,6 +738,7 @@ const handleAcpClientMessage = (
           modes: { currentModeId: "default" },
         },
       });
+      void emitAvailableCommandUpdates(state);
       break;
     }
 

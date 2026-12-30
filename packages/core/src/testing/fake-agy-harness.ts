@@ -74,9 +74,21 @@ export interface FakeAgyToolCallScript {
   status?: string;
 }
 
+export interface FakeAgyAvailableCommandScript {
+  name: string;
+  description?: string;
+}
+
 export interface FakeAgyAcpTurnScript {
   sessionId?: string;
   stallOnMethod?: FakeAgyAcpStartupMethod;
+  rpcErrorOnMethod?: {
+    method: FakeAgyAcpStartupMethod;
+    code: number;
+    message: string;
+  };
+  availableCommandUpdates?: FakeAgyAvailableCommandScript[][];
+  availableCommandsDelayMs?: number;
   resumeResetsModeToDefault?: boolean;
   unsupportedSetModel?: boolean;
   prePromptChunks?: string[];

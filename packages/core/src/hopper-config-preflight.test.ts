@@ -29,9 +29,18 @@ import {
 import { HOPPER_CONFIG_VERSION } from "./hopper-config-schema.ts";
 import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
 import { formatHopperConfigValidationReport } from "./hopper-config.ts";
+import { createFakeAgyHarness } from "./testing/fake-agy-harness.ts";
+import type { FakeAgyHarness } from "./testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 
 const tempDirs: string[] = [];
+const activeHarnesses: FakeAgyHarness[] = [];
+
+const trackHarness = (harness: FakeAgyHarness): FakeAgyHarness => {
+  activeHarnesses.push(harness);
+
+  return harness;
+};
 
 const makeTempDir = async (): Promise<string> => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hopper-preflight-test-"));
@@ -41,6 +50,10 @@ const makeTempDir = async (): Promise<string> => {
 };
 
 afterEach(async () => {
+  for (const harness of activeHarnesses.splice(0)) {
+    harness.cleanup();
+  }
+
   const dirsToRemove = tempDirs.splice(0);
   await Promise.all(
     dirsToRemove.map(async (dir) => {
@@ -1310,5 +1323,437 @@ describe("runAgyPreflight abort handling", () => {
     );
 
     expect(modelsAbortResult).toEqual({ ok: false, interrupted: true });
+  });
+});
+
+const makeModelsReadyResult = () => ({
+  ok: true as const,
+  models: [
+    { slug: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+    { slug: "gemini-helium-low", label: "Gemini Helium (Low)" },
+  ],
+  slugs: new Set(["gemini-4-neon-high", "gemini-helium-low"]),
+});
+
+const makeBrowserPipeline = (
+  permissions: "plan" | "accept-edits" | "auto" | "dangerously-skip"
+): Pipeline => ({
+  conversation: "shared",
+  steps: [
+    {
+      name: "VerifyWeb",
+      type: "prompt",
+      model: "gemini-4-neon-high",
+      permissions,
+      timeoutSeconds: 600,
+      slashCommands: ["/browser"],
+      prompt: { source: "inline", text: "Verify web" },
+    },
+  ],
+});
+
+const makeBrowserFakeReadiness = () =>
+  createFakeAgyReadiness({
+    discoverModels: makeModelsReadyResult(),
+    discoverSlashCommands: {
+      ok: true,
+      commands: [{ name: "browser" }],
+      names: new Set(["browser"]),
+    },
+  });
+
+describe("Phase 5: Conditional Slash-Command and /browser Preflight", () => {
+  it("performs zero extra agy acp probes when slashCommands are omitted or empty []", async () => {
+    const pipeline: Pipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 600,
+          slashCommands: [],
+          prompt: { source: "inline", text: "Implement" },
+          addToContext: { mode: "none" },
+        },
+        {
+          name: "Verify",
+          type: "command",
+          command: "bun run test",
+          timeoutSeconds: 60,
+          addToContext: { mode: "none" },
+          onSuccess: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Review" },
+            maxOutputChars: 1000,
+            then: { action: "continue" },
+          },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            slashCommands: [],
+            prompt: { source: "inline", text: "Fix" },
+            maxOutputChars: 1000,
+            then: { action: "stop", outcome: "fail" },
+          },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyReadiness({
+      discoverModels: makeModelsReadyResult(),
+      discoverSlashCommands: () => {
+        throw new Error(
+          "discoverSlashCommands must not run when no non-empty slashCommands are declared"
+        );
+      },
+    });
+
+    let whichCalled = false;
+
+    const result = await runAgyPreflight(
+      "implement",
+      pipeline,
+      DEFAULT_LOCATION,
+      {
+        agyReadiness: fakeAgy.readiness,
+        which: () => {
+          whichCalled = true;
+
+          return null;
+        },
+      }
+    );
+
+    expect(result).toEqual({ ok: true, skipped: false });
+    expect(fakeAgy.discoverSlashCommandsCalls).toEqual([]);
+    expect(whichCalled).toBe(false);
+  });
+
+  it("runs a single discoverSlashCommands probe across steps and handlers and hard-fails on unadvertised commands", async () => {
+    const pipeline: Pipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 600,
+          slashCommands: ["/tdd", "/missing-step-cmd"],
+          prompt: { source: "inline", text: "Implement" },
+        },
+        {
+          name: "Verify",
+          type: "command",
+          command: "bun run test",
+          timeoutSeconds: 60,
+          addToContext: { mode: "none" },
+          onSuccess: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            slashCommands: ["/missing-success-cmd"],
+            prompt: { source: "inline", text: "Review" },
+            maxOutputChars: 1000,
+            then: { action: "continue" },
+          },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            slashCommands: ["/tdd", "/missing-fail-cmd"],
+            prompt: { source: "inline", text: "Fix" },
+            maxOutputChars: 1000,
+            then: { action: "stop", outcome: "fail" },
+          },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyReadiness({
+      discoverModels: makeModelsReadyResult(),
+      discoverSlashCommands: {
+        ok: true,
+        commands: [{ name: "tdd", description: "TDD skill" }],
+        names: new Set(["tdd"]),
+      },
+    });
+
+    const result = await runAgyPreflight(
+      "implement",
+      pipeline,
+      DEFAULT_LOCATION,
+      {
+        agyReadiness: fakeAgy.readiness,
+        which: () => null,
+      }
+    );
+
+    expect(fakeAgy.discoverSlashCommandsCalls).toHaveLength(1);
+    expect(fakeAgy.discoverSlashCommandsCalls[0]?.cwd).toBe(
+      DEFAULT_LOCATION.projectRoot
+    );
+    expect(result.ok).toBe(false);
+
+    if (!result.ok && !("interrupted" in result)) {
+      expect(result.phase).toBe("agy");
+      expect(result.issues.map((issue) => issue.path)).toEqual([
+        "pipelines.implement.steps[0].slashCommands[1]",
+        "pipelines.implement.steps[1].onSuccess.slashCommands[0]",
+        "pipelines.implement.steps[1].onFail.slashCommands[1]",
+      ]);
+      expect(result.issues[0].message).toContain("/missing-step-cmd");
+    }
+  });
+
+  it("hard-fails when /browser is configured and npx is missing on PATH", async () => {
+    const pipeline: Pipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "VerifyWeb",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "dangerously-skip",
+          timeoutSeconds: 600,
+          slashCommands: ["/browser"],
+          prompt: { source: "inline", text: "Verify web" },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyReadiness({
+      discoverModels: makeModelsReadyResult(),
+      discoverSlashCommands: {
+        ok: true,
+        commands: [{ name: "browser", description: "Browser tools" }],
+        names: new Set(["browser"]),
+      },
+    });
+
+    const lookedUp: string[] = [];
+
+    const result = await runAgyPreflight("web", pipeline, DEFAULT_LOCATION, {
+      agyReadiness: fakeAgy.readiness,
+      which: (cmd) => {
+        lookedUp.push(cmd);
+
+        return null;
+      },
+    });
+
+    expect(lookedUp).toEqual(["npx"]);
+    expect(result.ok).toBe(false);
+
+    if (!result.ok && !("interrupted" in result)) {
+      expect(result.phase).toBe("agy");
+      expect(result.issues).toHaveLength(1);
+      expect(result.issues[0].message).toContain("npx");
+      expect(result.issues[0].message).toContain("/browser");
+    }
+  });
+
+  it("emits a concise non-blocking execute_url warning under plan/accept-edits/auto when settings.json lacks execute_url(...), and stays silent when configured or under dangerously-skip", async () => {
+    const tempDir = await makeTempDir();
+    const missingSettingsPath = path.join(tempDir, "missing-settings.json");
+    const emptyAllowSettingsPath = path.join(tempDir, "empty-allow.json");
+    const configuredSettingsPath = path.join(tempDir, "configured.json");
+
+    await writeFile(
+      emptyAllowSettingsPath,
+      JSON.stringify({ permissions: { allow: ["read_file"] } })
+    );
+    await writeFile(
+      configuredSettingsPath,
+      JSON.stringify({
+        permissions: {
+          allow: ["execute_url(localhost)", "execute_url(127.0.0.1)"],
+        },
+      })
+    );
+
+    const modeChecks = await Promise.all(
+      (["plan", "accept-edits", "auto"] as const).map(async (mode) => {
+        const [missingRes, emptyAllowRes, configuredRes] = await Promise.all([
+          runAgyPreflight("web", makeBrowserPipeline(mode), DEFAULT_LOCATION, {
+            agyReadiness: makeBrowserFakeReadiness().readiness,
+            which: () => "/usr/local/bin/npx",
+            settingsPath: missingSettingsPath,
+          }),
+          runAgyPreflight("web", makeBrowserPipeline(mode), DEFAULT_LOCATION, {
+            agyReadiness: makeBrowserFakeReadiness().readiness,
+            which: () => "/usr/local/bin/npx",
+            settingsPath: emptyAllowSettingsPath,
+          }),
+          runAgyPreflight("web", makeBrowserPipeline(mode), DEFAULT_LOCATION, {
+            agyReadiness: makeBrowserFakeReadiness().readiness,
+            which: () => "/usr/local/bin/npx",
+            settingsPath: configuredSettingsPath,
+          }),
+        ]);
+
+        return { missingRes, emptyAllowRes, configuredRes };
+      })
+    );
+
+    for (const { missingRes, emptyAllowRes, configuredRes } of modeChecks) {
+      expect(missingRes.ok).toBe(true);
+
+      if (missingRes.ok) {
+        expect(missingRes.warnings).toHaveLength(1);
+        expect(missingRes.warnings?.[0]).toContain("execute_url");
+        expect(missingRes.warnings?.[0]).toContain("permissions.allow");
+      }
+
+      expect(emptyAllowRes.ok).toBe(true);
+
+      if (emptyAllowRes.ok) {
+        expect(emptyAllowRes.warnings).toHaveLength(1);
+      }
+
+      expect(configuredRes).toEqual({ ok: true, skipped: false });
+    }
+
+    const skipRes = await runAgyPreflight(
+      "web",
+      makeBrowserPipeline("dangerously-skip"),
+      DEFAULT_LOCATION,
+      {
+        agyReadiness: makeBrowserFakeReadiness().readiness,
+        which: () => "/usr/local/bin/npx",
+        settingsPath: missingSettingsPath,
+      }
+    );
+
+    expect(skipRes).toEqual({ ok: true, skipped: false });
+  });
+
+  it("verifies real fake-agy subprocess probe for multi-notification deduplication, RPC error, and probe timeout", async () => {
+    const pipeline: Pipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "VerifyWeb",
+          type: "prompt",
+          model: "gemini-4-hydrogen-low",
+          permissions: "dangerously-skip",
+          timeoutSeconds: 600,
+          slashCommands: ["/browser", "/tdd"],
+          prompt: { source: "inline", text: "Verify web" },
+        },
+      ],
+    };
+
+    const okHarness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [
+          {
+            availableCommandUpdates: [
+              [{ name: "browser", description: "first" }],
+              [
+                { name: "browser", description: "second" },
+                { name: "tdd", description: "skill" },
+              ],
+            ],
+          },
+        ],
+      })
+    );
+
+    const okResult = await runAgyPreflight(
+      "web",
+      pipeline,
+      {
+        projectRoot: okHarness.rootDir,
+        configPath: path.join(okHarness.rootDir, "hopper.json"),
+      },
+      {
+        agyReadiness: createAgyReadiness({
+          which: () => okHarness.agyPath,
+        }),
+        env: okHarness.env(),
+        which: () => "/usr/local/bin/npx",
+      }
+    );
+
+    expect(okResult).toEqual({ ok: true, skipped: false });
+
+    const rpcErrHarness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [
+          {
+            rpcErrorOnMethod: {
+              method: "session/new",
+              code: -32_001,
+              message: "ACP session creation failed",
+            },
+          },
+        ],
+      })
+    );
+
+    const rpcErrResult = await runAgyPreflight(
+      "web",
+      pipeline,
+      {
+        projectRoot: rpcErrHarness.rootDir,
+        configPath: path.join(rpcErrHarness.rootDir, "hopper.json"),
+      },
+      {
+        agyReadiness: createAgyReadiness({
+          which: () => rpcErrHarness.agyPath,
+        }),
+        env: rpcErrHarness.env(),
+        which: () => "/usr/local/bin/npx",
+      }
+    );
+
+    expect(rpcErrResult.ok).toBe(false);
+
+    if (!rpcErrResult.ok && !("interrupted" in rpcErrResult)) {
+      expect(rpcErrResult.phase).toBe("agy");
+      expect(rpcErrResult.issues[0].message).toContain(
+        "ACP session creation failed"
+      );
+    }
+
+    const timeoutHarness = trackHarness(
+      createFakeAgyHarness({
+        acpTurns: [{ stallOnMethod: "session/new" }],
+      })
+    );
+
+    const timeoutResult = await runAgyPreflight(
+      "web",
+      pipeline,
+      {
+        projectRoot: timeoutHarness.rootDir,
+        configPath: path.join(timeoutHarness.rootDir, "hopper.json"),
+      },
+      {
+        agyReadiness: createAgyReadiness({
+          which: () => timeoutHarness.agyPath,
+        }),
+        env: timeoutHarness.env(),
+        timeoutMs: 150,
+        which: () => "/usr/local/bin/npx",
+      }
+    );
+
+    expect(timeoutResult.ok).toBe(false);
+
+    if (!timeoutResult.ok && !("interrupted" in timeoutResult)) {
+      expect(timeoutResult.phase).toBe("agy");
+      expect(timeoutResult.issues[0].message).toContain("timed out");
+    }
   });
 });

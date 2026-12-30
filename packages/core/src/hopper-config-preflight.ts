@@ -1,12 +1,21 @@
 import type { Stats } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { z } from "zod";
 
 import { createAgyReadiness } from "./agy-readiness.ts";
-import type { AgyReadiness, AgyReadinessFailure } from "./agy-readiness.ts";
-import type { HopperConfig, Pipeline } from "./hopper-config-schema.ts";
+import type {
+  AgyReadiness,
+  AgyReadinessFailure,
+  BinaryLookup,
+} from "./agy-readiness.ts";
+import type {
+  HopperConfig,
+  Pipeline,
+  PromptPermissions,
+} from "./hopper-config-schema.ts";
 import {
   createHopperConfigValidationFailure,
   formatConfigJsonPath,
@@ -20,9 +29,18 @@ import type {
 import { isAnySignalAborted } from "./process-group.ts";
 
 const AGY_MODELS_HINT = "Run `agy models` to see available model slugs";
+const EXECUTE_URL_ALLOW_PATTERN = /^execute_url\(.+\)$/u;
 
 const NodeErrnoSchema = z.object({
   code: z.string(),
+});
+
+const AgySettingsPermissionsSchema = z.looseObject({
+  permissions: z
+    .looseObject({
+      allow: z.array(z.string().catch("")).optional(),
+    })
+    .optional(),
 });
 
 export interface PipelineSelectionSuccess {
@@ -466,11 +484,14 @@ export interface RunAgyPreflightOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   homeDir?: string;
+  which?: BinaryLookup;
+  settingsPath?: string;
 }
 
 export interface AgyPreflightSuccess {
   ok: true;
   skipped: boolean;
+  warnings?: readonly string[];
 }
 
 export interface AgyPreflightInterrupted {
@@ -598,6 +619,234 @@ const mapAgyReadinessFailure = (
     resolveAgyFailureHint(failure)
   );
 
+interface SlashCommandRef {
+  jsonPath: string;
+  command: string;
+  normalizedName: string;
+  permissions: PromptPermissions;
+}
+
+const pushSlashCommandRefs = (
+  basePath: readonly (string | number)[],
+  slashCommands: readonly string[],
+  permissions: PromptPermissions,
+  refs: SlashCommandRef[]
+): void => {
+  for (const [cmdIndex, command] of slashCommands.entries()) {
+    refs.push({
+      jsonPath: formatConfigJsonPath([...basePath, "slashCommands", cmdIndex]),
+      command,
+      normalizedName: command.startsWith("/") ? command.slice(1) : command,
+      permissions,
+    });
+  }
+};
+
+const collectPipelineSlashCommandRefs = (
+  pipelineName: string,
+  pipeline: Pipeline
+): SlashCommandRef[] => {
+  const refs: SlashCommandRef[] = [];
+
+  for (const [stepIndex, step] of pipeline.steps.entries()) {
+    const stepBasePath: (string | number)[] = [
+      "pipelines",
+      pipelineName,
+      "steps",
+      stepIndex,
+    ];
+
+    if (step.type === "prompt") {
+      if (step.slashCommands !== undefined && step.slashCommands.length > 0) {
+        pushSlashCommandRefs(
+          stepBasePath,
+          step.slashCommands,
+          step.permissions,
+          refs
+        );
+      }
+
+      continue;
+    }
+
+    if (
+      step.onSuccess.action === "prompt" &&
+      step.onSuccess.slashCommands !== undefined &&
+      step.onSuccess.slashCommands.length > 0
+    ) {
+      pushSlashCommandRefs(
+        [...stepBasePath, "onSuccess"],
+        step.onSuccess.slashCommands,
+        step.onSuccess.permissions,
+        refs
+      );
+    }
+
+    if (
+      step.onFail.action === "prompt" &&
+      step.onFail.slashCommands !== undefined &&
+      step.onFail.slashCommands.length > 0
+    ) {
+      pushSlashCommandRefs(
+        [...stepBasePath, "onFail"],
+        step.onFail.slashCommands,
+        step.onFail.permissions,
+        refs
+      );
+    }
+  }
+
+  return refs;
+};
+
+const lookupPreflightBinary = (
+  command: string,
+  options: Pick<RunAgyPreflightOptions, "which" | "env">
+): string | null => {
+  if (options.which !== undefined) {
+    return options.which(command);
+  }
+
+  if (options.env?.PATH !== undefined) {
+    return Bun.which(command, { PATH: options.env.PATH });
+  }
+
+  return Bun.which(command);
+};
+
+const hasExecuteUrlAllowRule = async (
+  settingsPath: string
+): Promise<boolean> => {
+  let rawText: string;
+
+  try {
+    rawText = await readFile(settingsPath, "utf-8");
+  } catch {
+    return false;
+  }
+
+  let parsedJson: unknown;
+
+  try {
+    parsedJson = JSON.parse(rawText);
+  } catch {
+    return false;
+  }
+
+  const parsed = AgySettingsPermissionsSchema.safeParse(parsedJson);
+
+  if (!parsed.success) {
+    return false;
+  }
+
+  const allowList = parsed.data.permissions?.allow ?? [];
+
+  for (const entry of allowList) {
+    if (EXECUTE_URL_ALLOW_PATTERN.test(entry.trim())) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const runSlashCommandPreflightChecks = async (
+  selectedPipelineName: string,
+  slashCommandRefs: readonly SlashCommandRef[],
+  location: HopperConfigLocation,
+  agyReadiness: AgyReadiness,
+  options: RunAgyPreflightOptions
+): Promise<AgyPreflightResult> => {
+  if (isAnySignalAborted(options.signal)) {
+    return { ok: false, interrupted: true };
+  }
+
+  const slashDiscovery = await agyReadiness.discoverSlashCommands({
+    cwd: location.projectRoot,
+    env: options.env,
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+  });
+
+  if (!slashDiscovery.ok) {
+    if (slashDiscovery.interrupted || isAnySignalAborted(options.signal)) {
+      return { ok: false, interrupted: true };
+    }
+
+    return createHopperConfigValidationFailure("agy", location, [
+      {
+        path: "<root>",
+        message: slashDiscovery.failure.message,
+      },
+    ]);
+  }
+
+  if (isAnySignalAborted(options.signal)) {
+    return { ok: false, interrupted: true };
+  }
+
+  const issues: HopperConfigValidationIssue[] = [];
+
+  for (const ref of slashCommandRefs) {
+    if (!slashDiscovery.names.has(ref.normalizedName)) {
+      issues.push({
+        path: ref.jsonPath,
+        message: `Slash command ${JSON.stringify(ref.command)} is not advertised by \`agy acp\` in ${location.projectRoot}.`,
+      });
+    }
+  }
+
+  const browserRefs = slashCommandRefs.filter(
+    (ref) => ref.command.toLowerCase() === "/browser"
+  );
+
+  if (
+    browserRefs.length > 0 &&
+    lookupPreflightBinary("npx", options) === null
+  ) {
+    issues.push({
+      path: "<root>",
+      message:
+        "`/browser` requires `npx` on PATH because `agy` spawns `chrome-devtools-mcp` via `npx`, but `npx` was not found on PATH.",
+      hint: "Install Node.js (which includes `npx`) or add its `bin` directory to PATH.",
+    });
+  }
+
+  const [firstIssue, ...restIssues] = issues;
+
+  if (firstIssue !== undefined) {
+    return createHopperConfigValidationFailure("agy", location, [
+      firstIssue,
+      ...restIssues,
+    ]);
+  }
+
+  const hasNonBypassBrowserTurn = browserRefs.some(
+    (ref) => ref.permissions !== "dangerously-skip"
+  );
+
+  if (!hasNonBypassBrowserTurn) {
+    return { ok: true, skipped: false };
+  }
+
+  const settingsPath =
+    options.settingsPath ??
+    path.join(
+      options.homeDir ?? os.homedir(),
+      ".gemini",
+      "antigravity-cli",
+      "settings.json"
+    );
+
+  if (await hasExecuteUrlAllowRule(settingsPath)) {
+    return { ok: true, skipped: false };
+  }
+
+  const warning = `Warning: Pipeline ${JSON.stringify(selectedPipelineName)} uses "/browser" under non-bypass permissions without an \`execute_url(...)\` rule in ${settingsPath} (\`permissions.allow\`). Add \`"execute_url(localhost)"\` and \`"execute_url(127.0.0.1)"\` to \`permissions.allow\`, or switch the turn to \`permissions: "dangerously-skip"\`.`;
+
+  return { ok: true, skipped: false, warnings: [warning] };
+};
+
 export const runAgyPreflight = async (
   selectedPipelineName: string,
   selectedPipeline: Pipeline,
@@ -617,7 +866,8 @@ export const runAgyPreflight = async (
     return { ok: false, interrupted: true };
   }
 
-  const agyReadiness = options.agyReadiness ?? createAgyReadiness();
+  const agyReadiness =
+    options.agyReadiness ?? createAgyReadiness({ which: options.which });
 
   const discovery = await agyReadiness.discoverModels({
     env: options.env,
@@ -660,5 +910,20 @@ export const runAgyPreflight = async (
     );
   }
 
-  return { ok: true, skipped: false };
+  const slashCommandRefs = collectPipelineSlashCommandRefs(
+    selectedPipelineName,
+    selectedPipeline
+  );
+
+  if (slashCommandRefs.length === 0) {
+    return { ok: true, skipped: false };
+  }
+
+  return await runSlashCommandPreflightChecks(
+    selectedPipelineName,
+    slashCommandRefs,
+    location,
+    agyReadiness,
+    options
+  );
 };
