@@ -14,6 +14,7 @@ import {
   OnFailPromptHandlerSchema,
   OnFailThenSchema,
   OnSuccessHandlerSchema,
+  PipelineSchema,
   PipelinesRecordSchema,
   PromptAddToContextSchema,
   PromptSourceSchema,
@@ -38,6 +39,13 @@ export const FENCE_OPEN_PATTERN = /^[ \t]*```(?<header>[^\r\n]*)$/u;
 export const FENCE_CLOSE_PATTERN = /^[ \t]*```[ \t]*$/u;
 export const SCHEMA_META_PATTERN = /\bschema="(?<name>[A-Za-z0-9_]+)"/u;
 
+export const EXPECTED_ROOT_DOCS_PAGES = [
+  "quick-start",
+  "learn",
+  "guides",
+  "reference",
+] as const;
+
 const DOCS_SUB_SCHEMAS = {
   CommandAddToContextSchema,
   CommandStepSchema,
@@ -54,6 +62,7 @@ const DOCS_SUB_SCHEMAS = {
   OnFailPromptHandlerSchema,
   OnFailThenSchema,
   OnSuccessHandlerSchema,
+  PipelineSchema,
   PipelinesRecordSchema,
   PromptAddToContextSchema,
   PromptSourceSchema,

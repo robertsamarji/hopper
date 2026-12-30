@@ -1,0 +1,109 @@
+---
+title: Context and conversations
+description: See how Hopper injects GitHub issue metadata with Issue Preamble, chooses between isolated and shared Conversation Modes, and passes handoffs via Run Context.
+---
+
+Multi-[Step](/docs/learn/why-hopper#step) [Pipelines](/docs/learn/why-hopper#pipeline) need accurate context on every prompt turn without drowning the agent in stale terminal logs. Hopper divides prompt context into three mechanisms: automatic issue injection, conversation lifecycle, and structured cross-**Step** handoffs.
+
+## Issue Preamble [#issue-preamble]
+
+Copying a GitHub issue body, discussion comments, and parent specification into prompt files by hand is error-prone and goes stale as soon as a teammate leaves a comment.
+
+The **Issue Preamble** is the structured GitHub issue and parent-issue metadata that Hopper fetches automatically at the start of a [Run](/docs/learn/why-hopper#run) and injects into prompt [Steps](/docs/learn/why-hopper#step) and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler).
+
+Every prompt turn receives [`<hopper-issue>`](/docs/reference/templates-and-xml#hopper-issue) containing the issue number, URL, title, state, labels, body, and comments. When the issue belongs to a parent issue, Hopper also fetches and injects [`<hopper-parent-issue>`](/docs/reference/templates-and-xml#hopper-parent-issue). Inside prompt text and shell [`command`](/docs/reference/config/pipelines-and-steps#command) strings, you can also interpolate [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number).
+
+<Accordions>
+  <Accordion title="Parent-issue resolution and prompt XML assembly order">
+    Hopper resolves a parent issue first from GitHub's native sub-issue relationship and falls back to the first `Part of #<digits>` reference in the issue body. Before sending a prompt turn to `agy`, Hopper assembles the payload in a fixed order: [`<hopper-issue>`](/docs/reference/templates-and-xml#hopper-issue), optional [`<hopper-parent-issue>`](/docs/reference/templates-and-xml#hopper-parent-issue), optional [`<hopper-run-context>`](/docs/reference/templates-and-xml#hopper-run-context), optional [`<hopper-trigger-command>`](/docs/reference/templates-and-xml#hopper-trigger-command) (for prompt **Outcome Handlers**), and finally your prompt body. If the trimmed payload begins with `/`, Hopper wraps it in [`<hopper-prompt>`](/docs/reference/templates-and-xml#hopper-prompt) so a leading slash never triggers an `agy` slash command. See the [Templates and Prompt XML reference](/docs/reference/templates-and-xml).
+  </Accordion>
+</Accordions>
+
+## Conversation Mode [#conversation-mode]
+
+A multi-**Step** [Pipeline](/docs/learn/why-hopper#pipeline) faces a context trade-off. Reusing one long agent conversation preserves raw working memory across turns, but accumulates noisy tool output and consumes context window budget. Starting a fresh conversation on every prompt **Step** keeps each turn focused, but drops earlier reasoning unless you hand off a concise summary.
+
+**Conversation Mode** is the [Pipeline](/docs/learn/why-hopper#pipeline) setting declared on [`conversation`](/docs/reference/config/pipelines-and-steps#conversation) (`"isolated"` or `"shared"`) that controls whether each prompt **Step** starts a fresh `agy` conversation or shares one conversation across the [Run](/docs/learn/why-hopper#run).
+
+<Tabs items={["isolated", "shared"]}>
+  <Tab value="isolated">
+    [`"isolated"`](/docs/reference/config/pipelines-and-steps#conversation-isolated) starts a fresh `agy` conversation for every prompt **Step** and every prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Each turn receives the **Issue Preamble** plus the full accumulated **Run Context**. Every prompt **Step** must declare [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) ([`"none"`](/docs/reference/config/pipelines-and-steps#addtocontext-none) or [`"summarize"`](/docs/reference/config/pipelines-and-steps#addtocontext-summarize)).
+
+    ```json schema="IsolatedPipelineSchema"
+    {
+      "conversation": "isolated",
+      "steps": [
+        {
+          "name": "implement",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 1200,
+          "prompt": {
+            "source": "inline",
+            "text": "Implement issue #{{issue.number}}."
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "<summarizer-model-slug>",
+            "timeoutSeconds": 120
+          }
+        }
+      ]
+    }
+    ```
+  </Tab>
+  <Tab value="shared">
+    [`"shared"`](/docs/reference/config/pipelines-and-steps#conversation-shared) reuses a single `agy` conversation across all prompt **Steps** and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) in the [Run](/docs/learn/why-hopper#run). Hopper injects the **Issue Preamble** on the first prompt turn and appends only incremental command **Step** **Run Context** entries on later turns. Prompt **Steps** must omit [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext).
+
+    ```json schema="SharedPipelineSchema"
+    {
+      "conversation": "shared",
+      "steps": [
+        {
+          "name": "implement",
+          "type": "prompt",
+          "model": "<primary-model-slug>",
+          "permissions": "auto",
+          "timeoutSeconds": 1200,
+          "prompt": {
+            "source": "inline",
+            "text": "Implement issue #{{issue.number}}."
+          }
+        }
+      ]
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Run Context [#run-context]
+
+Fresh conversations in [`"isolated"`](/docs/reference/config/pipelines-and-steps#conversation-isolated) mode need to know what earlier **Steps** changed, which decisions came from resolved [Agent Questions](/docs/learn/steps-and-control-flow#agent-question), and whether shell checks passed. Even in [`"shared"`](/docs/reference/config/pipelines-and-steps#conversation-shared) mode, the agent cannot see shell command **Steps** that Hopper executes between turns unless Hopper reports their outcomes.
+
+**Run Context** is the ordered log of **Step** summaries, resolved **Agent Question** exchanges, and command outcomes accumulated during a [Run](/docs/learn/why-hopper#run) and forwarded inside [`<hopper-run-context>`](/docs/reference/templates-and-xml#hopper-run-context), with each entry wrapped in [`<step-context>`](/docs/reference/templates-and-xml#step-context):
+
+```mermaid
+flowchart TD
+  preamble["Issue Preamble (<hopper-issue>)"] --> turn1["Prompt Step 1: implement"]
+  turn1 -->|"isolated: summarize"| ctx["Run Context (<hopper-run-context>)"]
+  cmd["Command Step: test"] -->|"basic or full"| ctx
+  turn1 --> cmd
+  ctx -->|"isolated: full log"| turn2iso["Prompt Step 2 (fresh conversation)"]
+  ctx -->|"shared: incremental command entries"| turn2sh["Prompt Step 2 (same conversation)"]
+  preamble -->|"isolated: re-injected"| turn2iso
+```
+
+Each **Step** controls what it contributes via [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext):
+
+- **Isolated prompt Steps**: [`"summarize"`](/docs/reference/config/pipelines-and-steps#addtocontext-summarize) runs a short follow-up summarization turn in the same conversation and appends the handoff summary; [`"none"`](/docs/reference/config/pipelines-and-steps#addtocontext-none) records nothing.
+- **Shared prompt Steps**: omit [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) because the shared conversation already contains earlier prompt turns.
+- **Command Steps (both modes)**: [`"none"`](/docs/reference/config/pipelines-and-steps#addtocontext-none) records nothing, [`"basic"`](/docs/reference/config/pipelines-and-steps#addtocontext-basic) records command metadata, attempts, and exit outcome without output logs, and [`"full"`](/docs/reference/config/pipelines-and-steps#addtocontext-full) also includes `stdout` and `stderr` up to [`maxOutputChars`](/docs/reference/config/pipelines-and-steps#addtocontext-full).
+
+<Accordions>
+  <Accordion title="Secret redaction and tail truncation in Run Context">
+    Hopper redacts known tokens and secret patterns before persisting or injecting **Run Context** entries. When a command **Step** uses [`addToContext` (`mode: "full"`)](/docs/reference/config/pipelines-and-steps#addtocontext-full), Hopper tail-truncates `stdout` and `stderr` to [`maxOutputChars`](/docs/reference/config/pipelines-and-steps#addtocontext-full) so the most recent error lines stay intact without blowing up prompt size. Prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) apply the same redaction and tail truncation to [`<hopper-trigger-command>`](/docs/reference/templates-and-xml#hopper-trigger-command).
+  </Accordion>
+</Accordions>
+
+Now that you understand **Pipelines**, **Steps**, **Permission Modes**, **Outcome Handlers**, **Agent Questions**, **Issue Preamble**, **Conversation Modes**, and **Run Context**, the next step is putting them together in a validated project config file.

@@ -1,0 +1,96 @@
+---
+title: Why Hopper
+description: Why single-prompt coding loops drift, and how Hopper turns GitHub issue work into repeatable Pipelines of Steps executed as Runs.
+---
+
+Shipping a real GitHub issue takes more than one AI agent prompt. A developer writes code, runs linters and tests, repairs failures, reviews the diff against project standards, and opens a pull request. Stuffing every phase into one prompt lets an agent skip failing checks, wander away from the ticket, or stop halfway through. Babysitting each turn by hand defeats automation.
+
+Hopper separates human product decisions from repeatable engineering execution. You write crisp GitHub issues, declare your exact sequence of agent turns and deterministic shell checks once, and let Hopper execute that sequence reliably—even unattended.
+
+## Pipeline [#pipeline]
+
+An ad-hoc prompt loop depends on the agent remembering every check and handoff in order. When a step fails or context grows noisy, the agent improvises.
+
+A **Pipeline** is a named ordered sequence of **Steps** declared under [`pipelines`](/docs/reference/config/hopper-json#pipelines) for working GitHub issues. Instead of asking one prompt to do everything, a **Pipeline** encodes your engineering stages explicitly:
+
+```mermaid
+flowchart LR
+  issue["GitHub Issue #42"] --> implement["Prompt Step: implement"]
+  implement --> test["Command Step: test"]
+  test --> review["Prompt Step: review"]
+  review --> ship["Prompt Step: ship"]
+  ship --> pr["Pull Request"]
+```
+
+Here is a minimal two-stage **Pipeline** that asks an agent to implement an issue and then runs `bun test`:
+
+```json schema="PipelineSchema"
+{
+  "conversation": "isolated",
+  "steps": [
+    {
+      "name": "implement",
+      "type": "prompt",
+      "model": "<primary-model-slug>",
+      "permissions": "auto",
+      "timeoutSeconds": 1200,
+      "prompt": {
+        "source": "inline",
+        "text": "Implement issue #{{issue.number}}."
+      },
+      "addToContext": {
+        "mode": "summarize",
+        "model": "<summarizer-model-slug>",
+        "timeoutSeconds": 120
+      }
+    },
+    {
+      "name": "test",
+      "type": "command",
+      "command": "bun test",
+      "timeoutSeconds": 300,
+      "addToContext": {
+        "mode": "basic"
+      },
+      "onSuccess": {
+        "action": "continue"
+      },
+      "onFail": {
+        "action": "stop",
+        "outcome": "fail"
+      }
+    }
+  ]
+}
+```
+
+A project can declare multiple named **Pipelines**—for example, a full implement-and-ship **Pipeline** and a fast check-only **Pipeline**—and choose one as [`defaultPipeline`](/docs/reference/config/hopper-json#defaultpipeline).
+
+## Step [#step]
+
+AI agents excel at open-ended code edits, reviews, and fixes. Shell tools excel at deterministic verification such as formatting, typechecking, and test suites. Mixing both inside one unstructured turn hides whether a check actually passed.
+
+A **Step** is a single unit of work inside a **Pipeline**'s [`steps`](/docs/reference/config/pipelines-and-steps#steps) array. Every **Step** has a unique case-sensitive [`name`](/docs/reference/config/pipelines-and-steps#name) and a [`type`](/docs/reference/config/pipelines-and-steps#type) discriminator that selects one of two kinds:
+
+- **Prompt Step** (`"prompt"`): invokes an `agy` agent turn using a configured [`model`](/docs/reference/config/pipelines-and-steps#model), [`prompt`](/docs/reference/config/pipelines-and-steps#prompt) (inline text or a project file), and [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds).
+- **Command Step** (`"command"`): executes a shell [`command`](/docs/reference/config/pipelines-and-steps#command) via `/bin/sh -c` with a wall-clock [`timeoutSeconds`](/docs/reference/config/pipelines-and-steps#timeoutseconds) and branches deterministically on its exit status.
+
+Splitting work into typed **Steps** guarantees that your compiler, linter, and test suite—not an agent's self-report—decide whether a change is green.
+
+## Run [#run]
+
+Running scripts and prompts manually against an issue leaves no clear boundary around a single attempt.
+
+A **Run** is a single execution of a **Pipeline** against one GitHub issue. You start a **Run** with [`hopper issue`](/docs/reference/cli/issue):
+
+```bash cli
+hopper issue 42
+```
+
+Hopper executes each **Step** in order from the start of the **Pipeline** until every **Step** completes or a failure stops execution, ending the **Run** with a terminal status (`succeeded`, `failed`, or `interrupted`). Pass [`--pipeline`](/docs/reference/cli/issue#--pipeline) to execute a non-default **Pipeline** for that **Run**:
+
+```bash cli
+hopper issue 42 --pipeline implement-and-test
+```
+
+With **Pipelines**, **Steps**, and **Runs** in place, the next layer is controlling what each prompt **Step** is allowed to touch and how command **Steps** recover from failures.

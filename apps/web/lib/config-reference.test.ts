@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { validateHopperConfigText } from "../../../packages/core/src/hopper-config.ts";
 import {
+  EXPECTED_ROOT_DOCS_PAGES,
   FENCE_CLOSE_PATTERN,
   FENCE_OPEN_PATTERN,
   SCHEMA_META_PATTERN,
@@ -129,7 +130,7 @@ describe("hopper.json Config Reference pages", () => {
     ]);
 
     expect(JSON.parse(rootMetaRaw)).toEqual({
-      pages: ["quick-start", "guides", "reference"],
+      pages: [...EXPECTED_ROOT_DOCS_PAGES],
     });
     expect(JSON.parse(referenceMetaRaw)).toEqual({
       pages: ["config"],
