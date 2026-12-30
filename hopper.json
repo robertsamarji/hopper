@@ -209,6 +209,42 @@
           }
         },
         {
+          "name": "web-verify-gate",
+          "type": "command",
+          "command": "bun run verify:web:gate",
+          "timeoutSeconds": 60,
+          "addToContext": {
+            "mode": "none"
+          },
+          "onSuccess": {
+            "action": "jump",
+            "target": "verify",
+            "maxJumps": 1
+          },
+          "onFail": {
+            "action": "jump",
+            "target": "verify-web",
+            "maxJumps": 1
+          }
+        },
+        {
+          "name": "verify-web",
+          "type": "prompt",
+          "model": "gemini-4-neon-medium",
+          "permissions": "auto",
+          "slashCommands": ["/browser"],
+          "timeoutSeconds": 600,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/verify-web.md"
+          },
+          "addToContext": {
+            "mode": "summarize",
+            "model": "gemini-helium-medium",
+            "timeoutSeconds": 120
+          }
+        },
+        {
           "name": "verify",
           "type": "prompt",
           "model": "gemini-4-neon-medium",
@@ -410,6 +446,37 @@
               "action": "retry",
               "maxRetries": 2
             }
+          }
+        },
+        {
+          "name": "web-verify-gate",
+          "type": "command",
+          "command": "bun run verify:web:gate",
+          "timeoutSeconds": 60,
+          "addToContext": {
+            "mode": "none"
+          },
+          "onSuccess": {
+            "action": "jump",
+            "target": "verify",
+            "maxJumps": 1
+          },
+          "onFail": {
+            "action": "jump",
+            "target": "verify-web",
+            "maxJumps": 1
+          }
+        },
+        {
+          "name": "verify-web",
+          "type": "prompt",
+          "model": "gemini-4-neon-medium",
+          "permissions": "auto",
+          "slashCommands": ["/browser"],
+          "timeoutSeconds": 600,
+          "prompt": {
+            "source": "file",
+            "path": ".hopper/prompts/verify-web.md"
           }
         },
         {

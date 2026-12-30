@@ -48,6 +48,31 @@ export type WebBuildCheckResult =
       exitCode: number;
     };
 
+export type WebVerifyGateDecision =
+  | {
+      action: "verify";
+      reason: "matched-paths";
+      baseRef: string;
+      matchedPaths: string[];
+    }
+  | { action: "verify"; reason: "git-error"; error: string }
+  | { action: "skip"; baseRef: string };
+
+export type WebVerifyGateResult =
+  | { status: "skipped"; baseRef: string; exitCode: 0 }
+  | {
+      status: "verify-required";
+      decision: Extract<WebVerifyGateDecision, { action: "verify" }>;
+      exitCode: 1;
+    };
+
+export interface RunWebVerifyGateOptions {
+  env: Readonly<Record<string, string | undefined>>;
+  runGit: RunGitCommand;
+  log: (message: string) => void;
+  warn: (message: string) => void;
+}
+
 export interface RunWebBuildCheckOptions {
   repoRoot: string;
   force: boolean;
@@ -61,6 +86,9 @@ export interface RunWebBuildCheckOptions {
 
 const normalizePath = (filePath: string): string =>
   filePath.replaceAll("\\", "/").replace(LEADING_DOT_SLASH, "");
+
+const isWebAppPath = (filePath: string): boolean =>
+  normalizePath(filePath).startsWith(WEB_APP_PREFIX);
 
 const isWebBuildTriggerPath = (filePath: string): boolean => {
   const normalized = normalizePath(filePath);
@@ -77,6 +105,13 @@ export const getMatchingWebBuildPaths = (
 
 export const shouldRunWebBuild = (changedPaths: readonly string[]): boolean =>
   changedPaths.some((filePath) => isWebBuildTriggerPath(filePath));
+
+export const getMatchingWebVerifyPaths = (
+  changedPaths: readonly string[]
+): string[] => changedPaths.filter((filePath) => isWebAppPath(filePath));
+
+export const shouldRunWebVerify = (changedPaths: readonly string[]): boolean =>
+  changedPaths.some((filePath) => isWebAppPath(filePath));
 
 export const resolveBaseRef = ({
   env,
@@ -154,6 +189,37 @@ const collectChangedPaths = (
   return [...uniquePaths];
 };
 
+type ChangedPathsMatchResult =
+  | { status: "matched"; baseRef: string; matchedPaths: string[] }
+  | { status: "none"; baseRef: string }
+  | { status: "git-error"; error: string };
+
+const evaluateChangedPaths = ({
+  env,
+  runGit,
+  getMatchingPaths,
+}: {
+  env: Readonly<Record<string, string | undefined>>;
+  runGit: RunGitCommand;
+  getMatchingPaths: (changedPaths: readonly string[]) => string[];
+}): ChangedPathsMatchResult => {
+  try {
+    const baseRef = resolveBaseRef({ env, runGit });
+    const changedPaths = collectChangedPaths(baseRef, runGit);
+    const matchedPaths = getMatchingPaths(changedPaths);
+
+    if (matchedPaths.length > 0) {
+      return { status: "matched", baseRef, matchedPaths };
+    }
+
+    return { status: "none", baseRef };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+
+    return { status: "git-error", error: message };
+  }
+};
+
 const decideWebBuild = ({
   force,
   env,
@@ -166,26 +232,26 @@ const decideWebBuild = ({
     return { action: "run", reason: "force" };
   }
 
-  try {
-    const baseRef = resolveBaseRef({ env, runGit });
-    const changedPaths = collectChangedPaths(baseRef, runGit);
-    const matchedPaths = getMatchingWebBuildPaths(changedPaths);
+  const outcome = evaluateChangedPaths({
+    env,
+    runGit,
+    getMatchingPaths: getMatchingWebBuildPaths,
+  });
 
-    if (matchedPaths.length > 0) {
-      return {
-        action: "run",
-        reason: "matched-paths",
-        baseRef,
-        matchedPaths,
-      };
-    }
-
-    return { action: "skip", baseRef };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-
-    return { action: "run", reason: "git-error", error: message };
+  if (outcome.status === "matched") {
+    return {
+      action: "run",
+      reason: "matched-paths",
+      baseRef: outcome.baseRef,
+      matchedPaths: outcome.matchedPaths,
+    };
   }
+
+  if (outcome.status === "none") {
+    return { action: "skip", baseRef: outcome.baseRef };
+  }
+
+  return { action: "run", reason: "git-error", error: outcome.error };
 };
 
 export const runWebBuildCheck = (
@@ -224,6 +290,60 @@ export const runWebBuildCheck = (
   return { status: "built", decision, exitCode };
 };
 
+const decideWebVerifyGate = ({
+  env,
+  runGit,
+}: Pick<RunWebVerifyGateOptions, "env" | "runGit">): WebVerifyGateDecision => {
+  const outcome = evaluateChangedPaths({
+    env,
+    runGit,
+    getMatchingPaths: getMatchingWebVerifyPaths,
+  });
+
+  if (outcome.status === "matched") {
+    return {
+      action: "verify",
+      reason: "matched-paths",
+      baseRef: outcome.baseRef,
+      matchedPaths: outcome.matchedPaths,
+    };
+  }
+
+  if (outcome.status === "none") {
+    return { action: "skip", baseRef: outcome.baseRef };
+  }
+
+  return { action: "verify", reason: "git-error", error: outcome.error };
+};
+
+export const runWebVerifyGate = (
+  options: RunWebVerifyGateOptions
+): WebVerifyGateResult => {
+  const { env, runGit, log, warn } = options;
+
+  const decision = decideWebVerifyGate({ env, runGit });
+
+  if (decision.action === "skip") {
+    log(
+      `Skipping @hopper/web browser verification: no files under apps/web/ changed relative to ${decision.baseRef}.`
+    );
+
+    return { status: "skipped", baseRef: decision.baseRef, exitCode: 0 };
+  }
+
+  if (decision.reason === "matched-paths") {
+    log(
+      `Requiring @hopper/web browser verification (base: ${decision.baseRef}; matched: ${decision.matchedPaths.join(", ")}).`
+    );
+  } else {
+    warn(
+      `Warning: failed to determine changed files via git (${decision.error}). Failing open and requiring @hopper/web browser verification.`
+    );
+  }
+
+  return { status: "verify-required", decision, exitCode: 1 };
+};
+
 const createGitRunner =
   (repoRoot: string): RunGitCommand =>
   (args) => {
@@ -251,34 +371,91 @@ const createBuildRunner = (repoRoot: string) => (): number => {
   return proc.exitCode;
 };
 
-const main = (): void => {
-  const args = new Set(process.argv.slice(2));
-  const force = args.has("--force");
-  const unknownArgs = [...args].filter((arg) => arg !== "--force");
+export type ParsedCheckWebBuildArgs =
+  | { ok: true; mode: "build"; force: boolean }
+  | { ok: true; mode: "gate-web-verify" }
+  | { ok: false; error: string };
+
+const KNOWN_FLAGS = new Set<string>(["--force", "--gate-web-verify"]);
+
+export const parseCheckWebBuildArgs = (
+  argv: readonly string[]
+): ParsedCheckWebBuildArgs => {
+  const args = new Set(argv);
+  const unknownArgs = [...args].filter((arg) => !KNOWN_FLAGS.has(arg));
 
   if (unknownArgs.length > 0) {
-    console.error(`Unknown argument(s): ${unknownArgs.join(", ")}`);
-    console.error("Usage: bun scripts/check-web-build.ts [--force]");
+    return {
+      ok: false,
+      error: `Unknown argument(s): ${unknownArgs.join(", ")}`,
+    };
+  }
+
+  const force = args.has("--force");
+  const gateWebVerify = args.has("--gate-web-verify");
+
+  if (force && gateWebVerify) {
+    return {
+      ok: false,
+      error: "--force cannot be combined with --gate-web-verify",
+    };
+  }
+
+  if (gateWebVerify) {
+    return { ok: true, mode: "gate-web-verify" };
+  }
+
+  return { ok: true, mode: "build", force };
+};
+
+const logMessage = (message: string): void => {
+  console.log(message);
+};
+
+const warnMessage = (message: string): void => {
+  console.warn(message);
+};
+
+const main = (): void => {
+  const parsed = parseCheckWebBuildArgs(process.argv.slice(2));
+
+  if (!parsed.ok) {
+    console.error(parsed.error);
+    console.error(
+      "Usage: bun scripts/check-web-build.ts [--force | --gate-web-verify]"
+    );
     process.exit(1);
   }
 
   const repoRoot = path.resolve(import.meta.dir, "..");
+  const runGit = createGitRunner(repoRoot);
+
+  if (parsed.mode === "gate-web-verify") {
+    const result = runWebVerifyGate({
+      env: process.env,
+      runGit,
+      log: logMessage,
+      warn: warnMessage,
+    });
+
+    if (result.exitCode !== 0) {
+      process.exit(result.exitCode);
+    }
+
+    return;
+  }
 
   const result = runWebBuildCheck({
     repoRoot,
-    force,
+    force: parsed.force,
     env: process.env,
-    runGit: createGitRunner(repoRoot),
+    runGit,
     removeNextDir: (nextDir) => {
       rmSync(nextDir, { recursive: true, force: true });
     },
     runBuild: createBuildRunner(repoRoot),
-    log: (message) => {
-      console.log(message);
-    },
-    warn: (message) => {
-      console.warn(message);
-    },
+    log: logMessage,
+    warn: warnMessage,
   });
 
   if (result.exitCode !== 0) {
