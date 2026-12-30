@@ -26,6 +26,8 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 **Permission Mode**: The per-turn execution policy (`plan`, `accept-edits`, `auto`, or `dangerously-skip`) configured on a prompt **Step** or prompt **Outcome Handler** to control which workspace edits and shell commands the agent may perform. _Avoid_: Sandbox mode, trust level, approval mode
 
+**Slash Command**: An opted-in `agy` command (such as `/browser` or a local skill command) declared on a prompt **Step** or prompt **Outcome Handler** in **Hopper Config** to activate a specific agent capability for that turn. _Avoid_: Directive, macro, magic command, tool flag
+
 **Agent Question**: A structured interactive question raised mid-turn by an agent during a prompt **Step** or prompt **Outcome Handler**, pausing the turn until it is answered, skipped, or cancelled. _Avoid_: Elicitation, clarification, interactive prompt, interrupt
 
 **Preflight**: Hopper's ordered startup validation phases — config discovery, schema checks, prompt file verification, and live `agy` model checks — that must pass before a **Run** executes any **Step**. _Avoid_: Lint, dry run

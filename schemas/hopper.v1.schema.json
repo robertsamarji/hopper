@@ -344,13 +344,21 @@
                             "auto",
                             "dangerously-skip"
                           ],
-                          "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands."
+                          "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`."
                         },
                         "timeoutSeconds": {
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 9007199254740991,
                           "description": "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+                        },
+                        "slashCommands": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^\\/[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                          },
+                          "description": "Optional ordered list of `agy` slash commands (for example `[\"/browser\"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn."
                         },
                         "prompt": {
                           "oneOf": [
@@ -593,13 +601,21 @@
                                     "auto",
                                     "dangerously-skip"
                                   ],
-                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands."
+                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`."
                                 },
                                 "timeoutSeconds": {
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 9007199254740991,
                                   "description": "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+                                },
+                                "slashCommands": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^\\/[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                                  },
+                                  "description": "Optional ordered list of `agy` slash commands (for example `[\"/browser\"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn."
                                 },
                                 "prompt": {
                                   "oneOf": [
@@ -894,13 +910,21 @@
                                     "auto",
                                     "dangerously-skip"
                                   ],
-                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands."
+                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`."
                                 },
                                 "timeoutSeconds": {
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 9007199254740991,
                                   "description": "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+                                },
+                                "slashCommands": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^\\/[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                                  },
+                                  "description": "Optional ordered list of `agy` slash commands (for example `[\"/browser\"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn."
                                 },
                                 "prompt": {
                                   "oneOf": [
@@ -1205,13 +1229,21 @@
                             "auto",
                             "dangerously-skip"
                           ],
-                          "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands."
+                          "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`."
                         },
                         "timeoutSeconds": {
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 9007199254740991,
                           "description": "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+                        },
+                        "slashCommands": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^\\/[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                          },
+                          "description": "Optional ordered list of `agy` slash commands (for example `[\"/browser\"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn."
                         },
                         "prompt": {
                           "oneOf": [
@@ -1412,13 +1444,21 @@
                                     "auto",
                                     "dangerously-skip"
                                   ],
-                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands."
+                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`."
                                 },
                                 "timeoutSeconds": {
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 9007199254740991,
                                   "description": "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+                                },
+                                "slashCommands": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^\\/[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                                  },
+                                  "description": "Optional ordered list of `agy` slash commands (for example `[\"/browser\"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn."
                                 },
                                 "prompt": {
                                   "oneOf": [
@@ -1713,13 +1753,21 @@
                                     "auto",
                                     "dangerously-skip"
                                   ],
-                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands."
+                                  "description": "Permission mode for `agy acp` prompt turns. \"plan\", \"accept-edits\", and \"auto\" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: \"plan\" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; \"accept-edits\" auto-accepts file edits; \"auto\" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. \"dangerously-skip\" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`."
                                 },
                                 "timeoutSeconds": {
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 9007199254740991,
                                   "description": "Maximum active execution time in seconds for this prompt turn. Pauses while waiting for a human to answer a mid-step Agent Question, unlike wall-clock command timeouts."
+                                },
+                                "slashCommands": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^\\/[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                                  },
+                                  "description": "Optional ordered list of `agy` slash commands (for example `[\"/browser\"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn."
                                 },
                                 "prompt": {
                                   "oneOf": [

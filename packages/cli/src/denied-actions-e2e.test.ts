@@ -763,4 +763,128 @@ describe("denied_actions end-to-end surfacing", () => {
       store.close();
     }
   });
+
+  test('surfaces the targeted /browser remediation hint end-to-end under permissions: "auto" when mcp_chrome_devtools_* or execute_url is denied', async () => {
+    const config: HopperConfig = {
+      version: 1,
+      defaultPipeline: "work",
+      workspace: { mode: "in-place" },
+      flow: DEFAULT_FLOW_FILTER,
+      pipelines: {
+        work: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "web-verify",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "auto",
+              timeoutSeconds: 60,
+              slashCommands: ["/browser"],
+              prompt: {
+                source: "inline",
+                text: "Verify #{{issue.number}} in a browser",
+              },
+              addToContext: { mode: "none" },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectDir = makeTempProject(config);
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-browser-deny",
+          permissionRequests: [
+            {
+              name: "mcp_chrome_devtools_navigate_page",
+              title: "Navigate to http://127.0.0.1:3000",
+            },
+          ],
+          finalChunks: ["Permission denied for browser navigation."],
+        },
+      ],
+    });
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["135"], {}, fake.host);
+
+      expect(result.exitCode).toBe(1);
+
+      const promptWire = harness
+        .readTranscript()
+        .find(
+          (entry) =>
+            entry.kind === "wire" &&
+            entry.direction === "in" &&
+            entry.message.method === "session/prompt"
+        );
+
+      expect(promptWire?.kind).toBe("wire");
+
+      if (promptWire?.kind === "wire") {
+        const { params } = promptWire.message;
+        expect(JSON.stringify(params)).toContain('"text":"/browser"');
+      }
+
+      const liveOutput = fake.stdoutLines.join("\n");
+      expect(liveOutput).toContain('"execute_url(localhost)"');
+      expect(liveOutput).toContain('"execute_url(127.0.0.1)"');
+      expect(liveOutput).toContain("~/.gemini/antigravity-cli/settings.json");
+      expect(liveOutput).toContain('permissions: "dangerously-skip"');
+
+      const runId = store.listRuns()[0]?.id ?? "";
+      const show = inspectRunShow(store, runId);
+      expect(show.plainText).toContain("Failure (permission-denied):");
+      expect(show.plainText).toContain('"execute_url(localhost)"');
+      expect(show.plainText).toContain('"execute_url(127.0.0.1)"');
+      expect(show.plainText).toContain(
+        "~/.gemini/antigravity-cli/settings.json"
+      );
+
+      const saved = store.getRun(runId);
+      expect(saved).not.toBeNull();
+
+      if (saved !== null) {
+        expect(saved.status).toBe("failed");
+
+        const rows = buildAccordionRows(
+          saved,
+          buildDefaultExpandedNodes(saved)
+        );
+
+        const failureRow = rows.find((row) => row.id === "step:1:failure");
+        expect(failureRow?.expanded).toBe(true);
+        expect(failureRow?.bodyText).toContain('"execute_url(localhost)"');
+        expect(failureRow?.bodyText).toContain(
+          "~/.gemini/antigravity-cli/settings.json"
+        );
+      }
+    } finally {
+      harness.cleanup();
+      store.close();
+    }
+  });
 });

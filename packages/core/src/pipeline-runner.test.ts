@@ -2889,4 +2889,103 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
       "docker ps --format '{{.Names}}' --label issue=123 --keep '{{ issue.number }}' '{{json .}}'",
     ]);
   });
+
+  it("threads slashCommands per-turn for prompt steps and prompt Outcome Handlers without persisting across shared resume", async () => {
+    const sharedPipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Browse",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 60,
+          slashCommands: ["/boost", "/browser"],
+          prompt: { source: "inline", text: "Browse #{{issue.number}}" },
+        },
+        {
+          name: "Check",
+          type: "command",
+          command: "bun test",
+          timeoutSeconds: 30,
+          addToContext: { mode: "none" },
+          onSuccess: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            slashCommands: ["/my-skill"],
+            prompt: { source: "inline", text: "Post-check" },
+            maxOutputChars: 1000,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "continue" },
+          },
+          onFail: {
+            action: "prompt",
+            model: "gemini-4-neon-high",
+            permissions: "auto",
+            timeoutSeconds: 60,
+            slashCommands: ["/tdd", "/browser"],
+            prompt: { source: "inline", text: "Fix failure" },
+            maxOutputChars: 1000,
+            // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+            then: { action: "retry", maxRetries: 1 },
+          },
+        },
+        {
+          name: "Verify",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) =>
+        await succeedPromptTurn(options, {
+          conversationId: "conv-shared-slash",
+          response: "ok",
+        }),
+    });
+
+    let commandAttempts = 0;
+
+    const result = await runPipeline({
+      pipeline: sharedPipeline,
+      issueNumber: 55,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+      runCommandProcess: async () => {
+        commandAttempts += 1;
+
+        return await Promise.resolve({
+          status: "exited",
+          exitCode: commandAttempts === 1 ? 1 : 0,
+          stdout: commandAttempts === 1 ? "fail" : "pass",
+          stderr: "",
+        });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fakeAgy.promptCalls.map((call) => call.slashCommands)).toEqual([
+      ["/boost", "/browser"],
+      ["/tdd", "/browser"],
+      ["/my-skill"],
+      undefined,
+    ]);
+    expect(fakeAgy.promptCalls.map((call) => call.conversationId)).toEqual([
+      undefined,
+      "conv-shared-slash",
+      "conv-shared-slash",
+      "conv-shared-slash",
+    ]);
+  });
 });

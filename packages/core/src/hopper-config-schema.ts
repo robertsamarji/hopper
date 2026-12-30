@@ -6,6 +6,21 @@ export const HOPPER_CONFIG_SCHEMA_FILENAME = "hopper.v1.schema.json";
 
 const TRIMMED_NON_EMPTY_PATTERN = /^\S(?:.*\S)?$/u;
 const NON_BLANK_PATTERN = /\S/u;
+const SLASH_COMMAND_PATTERN = /^\/[A-Za-z0-9][A-Za-z0-9._:-]*$/u;
+
+export const DISALLOWED_SLASH_COMMANDS = [
+  "/goal",
+  "/compact",
+  "/schedule",
+  "/swarm",
+  "/teamwork",
+  "/learn",
+  "/usage",
+  "/plan",
+  "/grill-me",
+] as const;
+
+const DISALLOWED_SLASH_COMMAND_SET = new Set<string>(DISALLOWED_SLASH_COMMANDS);
 
 export const TrimmedNonEmptyStringSchema = z
   .string()
@@ -42,7 +57,43 @@ export type PromptSource = z.infer<typeof PromptSourceSchema>;
 export const PromptPermissionsSchema = z
   .enum(["plan", "accept-edits", "auto", "dangerously-skip"])
   .describe(
-    'Permission mode for `agy acp` prompt turns. "plan", "accept-edits", and "auto" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: "plan" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; "accept-edits" auto-accepts file edits; "auto" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. "dangerously-skip" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, payloads whose trimmed text starts with `/` are wrapped in `<hopper-prompt>` so leading slashes do not trigger ACP slash commands.'
+    'Permission mode for `agy acp` prompt turns. "plan", "accept-edits", and "auto" apply their ACP mode via `session/set_mode` and auto-reject interactive `session/request_permission` prompts: "plan" denies shell commands (such as `git` or `gh`) on stock `agy` settings so reserve it for read-only file analysis or planning; "accept-edits" auto-accepts file edits; "auto" is recommended for steps that run `git`, `gh`, or other shell commands in the OS sandbox. "dangerously-skip" spawns `agy acp --dangerously-skip-permissions` (without `session/set_mode`) and silently auto-approves interactive `session/request_permission` prompts (`allow_once`, falling back to `allow_always` when `allow_once` is absent), rejecting only when no allow option is offered. Across all modes, prompt turns are sent as two ACP text blocks so assembled payloads never trigger unintended slash commands; opt into slash commands explicitly via `slashCommands`.'
+  );
+
+export const SlashCommandSchema = z
+  .string()
+  .regex(
+    SLASH_COMMAND_PATTERN,
+    "Slash command must start with `/` followed by an ASCII letter or digit and contain only letters, digits, `.`, `_`, `:`, or `-` (no whitespace or nested slashes)."
+  )
+  .refine((value) => !DISALLOWED_SLASH_COMMAND_SET.has(value.toLowerCase()), {
+    message:
+      "This built-in `agy` slash command is meta, interactive, redundant, or out of scope for Hopper Runs.",
+  });
+
+export const SlashCommandsSchema = z
+  .array(SlashCommandSchema)
+  .superRefine((commands, ctx) => {
+    const seen = new Map<string, string>();
+
+    for (const [index, entry] of commands.entries()) {
+      const normalized = entry.toLowerCase();
+      const existing = seen.get(normalized);
+
+      if (existing !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index],
+          message: `Duplicate slash command ${JSON.stringify(entry)} conflicts case-insensitively with ${JSON.stringify(existing)}.`,
+        });
+        continue;
+      }
+
+      seen.set(normalized, entry);
+    }
+  })
+  .describe(
+    'Optional ordered list of `agy` slash commands (for example `["/browser"]` or local skill commands) activated for this prompt turn in ACP `prompt[0]`. Omitting `slashCommands` or passing `[]` disables slash commands for the turn.'
   );
 
 const PromptTimeoutSecondsSchema = PositiveIntSchema.describe(
@@ -132,6 +183,7 @@ const createPromptOutcomeHandlerSchema = <TThen extends z.ZodType>(
     model: TrimmedNonEmptyStringSchema,
     permissions: PromptPermissionsSchema,
     timeoutSeconds: PromptTimeoutSecondsSchema,
+    slashCommands: SlashCommandsSchema.optional(),
     prompt: PromptSourceSchema,
     maxOutputChars: PositiveIntSchema,
     // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
@@ -199,6 +251,7 @@ const PromptStepBaseFields = {
   model: TrimmedNonEmptyStringSchema,
   permissions: PromptPermissionsSchema,
   timeoutSeconds: PromptTimeoutSecondsSchema,
+  slashCommands: SlashCommandsSchema.optional(),
   prompt: PromptSourceSchema,
 };
 

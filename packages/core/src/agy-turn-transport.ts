@@ -376,6 +376,7 @@ interface AgyTurnBaseOptions {
 export interface AgyPromptTurnOptions extends AgyTurnBaseOptions {
   permissions: PromptPermissions;
   promptText: string;
+  slashCommands?: readonly string[];
   addDirs?: readonly string[];
   conversationId?: string;
   onSessionEstablished?: (sessionId: string) => void | Promise<void>;
@@ -649,6 +650,9 @@ const GLOBAL_SKILL_READ_ACTIONS = new Set(["read_file", "read"]);
 const GLOBAL_SKILL_PERMISSION_REMEDIATION_HINT =
   'For user-global skills under `.agents/skills/` or `.gemini/skills/`, install them under `~/.gemini/config/skills/` (the Antigravity-recommended shared path), add `read_file(<abs-path>)` to `permissions.allow` in `agy` `settings.json`, or switch the Step to `permissions: "auto"`.';
 
+const BROWSER_PERMISSION_REMEDIATION_HINT =
+  'For `/browser` verification, add `"execute_url(localhost)"` and `"execute_url(127.0.0.1)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (or switch the Step to `permissions: "dangerously-skip"`).';
+
 const hasGlobalSkillReadDenial = (
   deniedActions: readonly AgyDeniedAction[]
 ): boolean =>
@@ -667,26 +671,44 @@ const hasGlobalSkillReadDenial = (
     );
   });
 
+const hasBrowserPermissionDenial = (
+  deniedActions: readonly AgyDeniedAction[]
+): boolean =>
+  deniedActions.some((entry) => {
+    const action = entry.action?.trim().toLowerCase() ?? "";
+    const displayName = entry.display_name?.trim().toLowerCase() ?? "";
+
+    return (
+      action === "execute_url" ||
+      action.startsWith("mcp_chrome_devtools_") ||
+      displayName.includes("execute_url") ||
+      displayName.includes("mcp_chrome_devtools_")
+    );
+  });
+
 const buildPermissionRemediationHint = (
   permissions: PromptPermissions,
   deniedActions: readonly AgyDeniedAction[]
 ): string => {
-  if (permissions === "plan" || permissions === "accept-edits") {
-    const baseHint =
-      'Switch this step\'s `permissions` to `"auto"` (or `"dangerously-skip"`) in Hopper Config, or add `permissions.allow` rules in `agy` settings.';
-
-    if (hasGlobalSkillReadDenial(deniedActions)) {
-      return `${baseHint} ${GLOBAL_SKILL_PERMISSION_REMEDIATION_HINT}`;
-    }
-
-    return baseHint;
+  if (permissions === "dangerously-skip") {
+    return "Check explicit `permissions.deny` rules in `agy` settings as well as Workspace/Enterprise Admin Control ceilings (or permission requests offering no allow option).";
   }
 
-  if (permissions === "auto") {
-    return 'Add `permissions.allow` rules in `agy` settings, verify whether your account supports `agy --mode auto` (Workspace/Enterprise accounts may fall back to `request-review`), or switch this step\'s `permissions` to `"dangerously-skip"`.';
+  const hints = [
+    permissions === "auto"
+      ? 'Add `permissions.allow` rules in `agy` settings, verify whether your account supports `agy --mode auto` (Workspace/Enterprise accounts may fall back to `request-review`), or switch this step\'s `permissions` to `"dangerously-skip"`.'
+      : 'Switch this step\'s `permissions` to `"auto"` (or `"dangerously-skip"`) in Hopper Config, or add `permissions.allow` rules in `agy` settings.',
+  ];
+
+  if (permissions !== "auto" && hasGlobalSkillReadDenial(deniedActions)) {
+    hints.push(GLOBAL_SKILL_PERMISSION_REMEDIATION_HINT);
   }
 
-  return "Check explicit `permissions.deny` rules in `agy` settings as well as Workspace/Enterprise Admin Control ceilings (or permission requests offering no allow option).";
+  if (hasBrowserPermissionDenial(deniedActions)) {
+    hints.push(BROWSER_PERMISSION_REMEDIATION_HINT);
+  }
+
+  return hints.join(" ");
 };
 
 const buildPermissionDeniedMessage = (
@@ -957,12 +979,21 @@ const buildAgyAcpArgs = (
   return args;
 };
 
-const guardAcpPromptLeadingSlash = (promptText: string): string => {
-  if (promptText.trimStart().startsWith("/")) {
-    return `<hopper-prompt>\n${promptText}\n</hopper-prompt>`;
-  }
+const HOPPER_TURN_SENTINEL = "<hopper-turn />";
 
-  return promptText;
+const buildAcpPromptBlocks = (
+  promptText: string,
+  slashCommands?: readonly string[]
+): JsonObject[] => {
+  const headerText =
+    slashCommands !== undefined && slashCommands.length > 0
+      ? slashCommands.join(" ")
+      : HOPPER_TURN_SENTINEL;
+
+  return [
+    { type: "text", text: headerText },
+    { type: "text", text: promptText },
+  ];
 };
 
 const defaultAgyAcpProcessSpawner: AgyAcpProcessSpawner = (
@@ -2247,11 +2278,9 @@ const runAcpPromptTurn = async (
       return;
     }
 
-    const guardedPrompt = guardAcpPromptLeadingSlash(options.promptText);
-
     const promptResponse = await sendRequest("session/prompt", {
       sessionId: state.sessionId,
-      prompt: [{ type: "text", text: guardedPrompt }],
+      prompt: buildAcpPromptBlocks(options.promptText, options.slashCommands),
     });
 
     state.stopReason = parseStringField(promptResponse, "stopReason");

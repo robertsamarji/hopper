@@ -763,6 +763,77 @@ describe("Phase 3: Cross-Field & Referential Integrity", () => {
       expect(paths).not.toContain("workspace.copyFiles[0]");
     }
   });
+
+  it("reports Phase 3 validation issues with exact paths for invalid, duplicate, and disallowed slashCommands on steps and outcome handlers", () => {
+    const base = makeBaseConfig();
+    const [implementStep, verifyStep] = base.pipelines.implement.steps;
+
+    if (
+      implementStep === undefined ||
+      implementStep.type !== "prompt" ||
+      verifyStep === undefined ||
+      verifyStep.type !== "command"
+    ) {
+      throw new Error("Expected prompt step 0 and command step 1");
+    }
+
+    const withSlashCommandErrors = {
+      ...base,
+      pipelines: {
+        implement: {
+          conversation: "isolated" as const,
+          steps: [
+            {
+              ...implementStep,
+              slashCommands: ["/browser", "/BROWSER", "/GOAL", "bad cmd"],
+            },
+            {
+              ...verifyStep,
+              onSuccess: {
+                action: "prompt" as const,
+                model: "gemini-4-neon-high",
+                permissions: "auto" as const,
+                timeoutSeconds: 60,
+                slashCommands: ["/grill-me"],
+                prompt: { source: "inline" as const, text: "Check" },
+                maxOutputChars: 1000,
+                // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                then: { action: "continue" as const },
+              },
+              onFail: {
+                ...verifyStep.onFail,
+                slashCommands: ["/tdd", "/TDD", "/plan"],
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const result = validateHopperConfigObject(
+      withSlashCommandErrors,
+      DEFAULT_LOCATION
+    );
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok) {
+      expect(result.phase).toBe("schema");
+      const paths = result.issues.map((i) => i.path);
+      expect(paths).toContain("pipelines.implement.steps[0].slashCommands[1]");
+      expect(paths).toContain("pipelines.implement.steps[0].slashCommands[2]");
+      expect(paths).toContain("pipelines.implement.steps[0].slashCommands[3]");
+      expect(paths).toContain(
+        "pipelines.implement.steps[1].onSuccess.slashCommands[0]"
+      );
+      expect(paths).toContain(
+        "pipelines.implement.steps[1].onFail.slashCommands[1]"
+      );
+      expect(paths).toContain(
+        "pipelines.implement.steps[1].onFail.slashCommands[2]"
+      );
+    }
+  });
 });
 
 describe("formatHopperConfigValidationReport", () => {

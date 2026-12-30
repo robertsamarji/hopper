@@ -268,17 +268,20 @@ describe("createAgyTurnTransport.promptTurn (ACP subprocess)", () => {
     });
   });
 
-  it("wraps prompts starting with / (ignoring leading whitespace) in <hopper-prompt> across all permissions modes", async () => {
+  it("assembles every session/prompt turn unconditionally as two text blocks with slashCommands order preservation, <hopper-turn /> sentinel, mid-body /browser isolation, and shared per-turn scoping", async () => {
     const harness = useHarness({
       acpTurns: [
         { sessionId: "sess-slash-plan", finalChunks: ["ok"] },
-        { sessionId: "sess-slash-auto", finalChunks: ["ok"] },
-        { sessionId: "sess-normal", finalChunks: ["ok"] },
+        { sessionId: "sess-slash-empty", finalChunks: ["ok"] },
+        { sessionId: "sess-slash-ordered", finalChunks: ["ok"] },
+        { sessionId: "sess-shared-1", finalChunks: ["turn 1"] },
+        { sessionId: "sess-shared-1", finalChunks: ["turn 2"] },
       ],
     });
 
     const transport = createAgyTurnTransport();
 
+    // 1. Omitted slashCommands + leading slash in payload -> <hopper-turn /> in prompt[0], raw payload in prompt[1] (no <hopper-prompt>)
     await transport.promptTurn({
       model: "gemini-4-hydrogen-low",
       permissions: "plan",
@@ -289,21 +292,52 @@ describe("createAgyTurnTransport.promptTurn (ACP subprocess)", () => {
       env: harness.env(),
     });
 
-    await transport.promptTurn({
-      model: "gemini-4-hydrogen-low",
-      permissions: "auto",
-      timeoutSeconds: 30,
-      promptText: "/plan something",
-      cwd: harness.rootDir,
-      auth: TOKEN_AUTH,
-      env: harness.env(),
-    });
+    // 2. Empty slashCommands [] + mid-body unbackticked /browser inside <hopper-issue> -> isolated in prompt[1]
+    const midBodyIssuePayload =
+      "<hopper-issue>\nPlease verify /browser behavior without enabling it.\n</hopper-issue>\n\nImplement the fix.";
 
     await transport.promptTurn({
       model: "gemini-4-hydrogen-low",
       permissions: "auto",
       timeoutSeconds: 30,
-      promptText: "Regular prompt with / in the middle",
+      slashCommands: [],
+      promptText: midBodyIssuePayload,
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    // 3. Declared slashCommands preserve order in prompt[0], payload stays untouched in prompt[1]
+    await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      slashCommands: ["/boost", "/browser", "/my-skill"],
+      promptText: "Verify the rendered web routes.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    // 4. Shared conversation Turn 1 with slashCommands -> prompt[0] = "/browser"
+    await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      slashCommands: ["/browser"],
+      promptText: "Run browser verification.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    // 5. Shared conversation Turn 2 via session/resume without slashCommands -> prompt[0] resets to "<hopper-turn />"
+    await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      conversationId: "sess-shared-1",
+      promptText: "Run final verification.",
       cwd: harness.rootDir,
       auth: TOKEN_AUTH,
       env: harness.env(),
@@ -323,28 +357,36 @@ describe("createAgyTurnTransport.promptTurn (ACP subprocess)", () => {
       {
         sessionId: "sess-slash-plan",
         prompt: [
-          {
-            type: "text",
-            text: "<hopper-prompt>\n  /review the diff\n</hopper-prompt>",
-          },
+          { type: "text", text: "<hopper-turn />" },
+          { type: "text", text: "  /review the diff" },
         ],
       },
       {
-        sessionId: "sess-slash-auto",
+        sessionId: "sess-slash-empty",
         prompt: [
-          {
-            type: "text",
-            text: "<hopper-prompt>\n/plan something\n</hopper-prompt>",
-          },
+          { type: "text", text: "<hopper-turn />" },
+          { type: "text", text: midBodyIssuePayload },
         ],
       },
       {
-        sessionId: "sess-normal",
+        sessionId: "sess-slash-ordered",
         prompt: [
-          {
-            type: "text",
-            text: "Regular prompt with / in the middle",
-          },
+          { type: "text", text: "/boost /browser /my-skill" },
+          { type: "text", text: "Verify the rendered web routes." },
+        ],
+      },
+      {
+        sessionId: "sess-shared-1",
+        prompt: [
+          { type: "text", text: "/browser" },
+          { type: "text", text: "Run browser verification." },
+        ],
+      },
+      {
+        sessionId: "sess-shared-1",
+        prompt: [
+          { type: "text", text: "<hopper-turn />" },
+          { type: "text", text: "Run final verification." },
         ],
       },
     ]);
@@ -5196,6 +5238,131 @@ describe("createFakeAgyTurnTransport", () => {
 
     for (const invocation of invocations) {
       expect(invocation.args).not.toContain("--add-dir");
+    }
+  });
+
+  it("appends the targeted /browser remediation hint for mcp_chrome_devtools_* or execute_url denials under plan, accept-edits, and auto, and omits it otherwise", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-browser-plan",
+          permissionRequests: [
+            {
+              name: "execute_url",
+              title: "execute_url(http://localhost:3000)",
+            },
+          ],
+          finalChunks: ["Browser navigation denied."],
+        },
+        {
+          sessionId: "sess-browser-accept",
+          permissionRequests: [
+            {
+              name: "mcp_chrome_devtools_navigate_page",
+              title: "Navigate page",
+            },
+          ],
+          finalChunks: ["MCP browser tool denied."],
+        },
+        {
+          sessionId: "sess-browser-auto",
+          permissionRequests: [
+            {
+              name: "mcp_chrome_devtools_click",
+              title: "Click button",
+            },
+          ],
+          finalChunks: ["MCP click denied."],
+        },
+        {
+          sessionId: "sess-non-browser-auto",
+          permissionRequests: [
+            {
+              name: "command",
+              title: "Bash",
+            },
+          ],
+          finalChunks: ["Shell command denied."],
+        },
+        {
+          sessionId: "sess-browser-ds",
+          permissionRequests: [
+            {
+              name: "execute_url",
+              title: "execute_url(http://127.0.0.1:3000)",
+              options: [{ optionId: "reject-only", kind: "reject_once" }],
+            },
+          ],
+          finalChunks: ["Hard admin deny."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    for (const permissions of ["plan", "accept-edits", "auto"] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- Turns consume sequential scripted ACP responses.
+      const result = await transport.promptTurn({
+        model: "gemini-4-hydrogen-low",
+        permissions,
+        timeoutSeconds: 30,
+        slashCommands: ["/browser"],
+        promptText: "Check localhost.",
+        cwd: harness.rootDir,
+        auth: TOKEN_AUTH,
+        env: harness.env(),
+      });
+
+      expect(result.ok).toBe(false);
+
+      if (!result.ok) {
+        expect(result.kind).toBe("permission-denied");
+        expect(result.message).toContain('"execute_url(localhost)"');
+        expect(result.message).toContain('"execute_url(127.0.0.1)"');
+        expect(result.message).toContain(
+          "~/.gemini/antigravity-cli/settings.json"
+        );
+        expect(result.message).toContain('permissions: "dangerously-skip"');
+      }
+    }
+
+    const nonBrowserResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Run shell.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(nonBrowserResult.ok).toBe(false);
+
+    if (!nonBrowserResult.ok) {
+      expect(nonBrowserResult.kind).toBe("permission-denied");
+      expect(nonBrowserResult.message).not.toContain(
+        '"execute_url(localhost)"'
+      );
+    }
+
+    const dangerouslySkipResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "dangerously-skip",
+      timeoutSeconds: 30,
+      slashCommands: ["/browser"],
+      promptText: "Check localhost.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(dangerouslySkipResult.ok).toBe(false);
+
+    if (!dangerouslySkipResult.ok) {
+      expect(dangerouslySkipResult.kind).toBe("permission-denied");
+      expect(dangerouslySkipResult.message).not.toContain(
+        '"execute_url(localhost)"'
+      );
     }
   });
 });
