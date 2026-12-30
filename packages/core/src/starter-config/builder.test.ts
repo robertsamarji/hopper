@@ -751,6 +751,46 @@ describe("buildStarterConfig", () => {
     }
   });
 
+  it("instructs local/remote branch collision recovery and safe PR superseding in Starter Config and repository ship prompts", async () => {
+    const [starterShip, repoShip] = await loadShipPrompts();
+
+    for (const content of [starterShip, repoShip]) {
+      expect(content).toBeDefined();
+
+      // Force-pushing stays strictly forbidden
+      expect(content).toContain(
+        "never force-push (`--force` or `--force-with-lease`)"
+      );
+      expect(content).toContain("never use `--force` or `--force-with-lease`");
+
+      // Inspects both local and remote <type>/ticket-<n>* refs before creating or pushing
+      expect(content).toContain("refs/heads/<type>/ticket-{{issue.number}}");
+      expect(content).toContain("git for-each-ref");
+      expect(content).toContain("git ls-remote --heads origin");
+
+      // Sequential integer suffix recovery and local branch rename on collision (including resumed Runs)
+      expect(content).toContain("<type>/ticket-{{issue.number}}-2");
+      expect(content).toContain("<type>/ticket-{{issue.number}}-3");
+      expect(content).toContain("git branch -m <new-branch>");
+      expect(content).toContain("git push -u origin <new-branch>");
+      expect(content).toContain("not an ancestor of `HEAD`");
+      expect(content).toContain("non-fast-forward");
+
+      // Discovering colliding open PRs and cross-linking both sides
+      expect(content).toContain("gh pr list --state open --limit 1000");
+      expect(content).toContain("Supersedes #<old>");
+      expect(content).toContain("gh pr comment");
+
+      // Safe superseding lifecycle: wait/watch for confirmed MERGED even with --auto, then close and delete stale branch
+      expect(content).toContain("confirmed `MERGED`");
+      expect(content).toContain("gh pr checks <new> --watch");
+      expect(content).toContain("gh pr view <new> --json state --jq .state");
+      expect(content).toContain("gh pr close");
+      expect(content).toContain("git push origin --delete <old-branch>");
+      expect(content).toContain("leave every `#<old>` PR open");
+    }
+  });
+
   it("validates the repository hopper.json in worktree mode with bun install --frozen-lockfile", async () => {
     const repoRoot = path.resolve(import.meta.dir, "../../../..");
     const loadResult = await loadHopperConfig({ cwd: repoRoot });
