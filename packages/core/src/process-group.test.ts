@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { runAbortableProcess } from "./process-group.ts";
+import { runAbortableProcess, runDetachedProcess } from "./process-group.ts";
 
 describe("runAbortableProcess", () => {
   it("runs a short-lived process with stdin and captures stdout, stderr, and exitCode", async () => {
@@ -75,5 +75,36 @@ describe("runAbortableProcess", () => {
 
     expect(controller.signal.aborted).toBe(false);
     expect(result).toEqual({ status: "timed_out", timeoutMs: 60 });
+  });
+});
+
+describe("runDetachedProcess", () => {
+  it("settles promptly after SIGTERM once the process group exits instead of waiting the full cancel grace period", async () => {
+    const controller = new AbortController();
+
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, 50);
+
+    try {
+      const startedAt = Date.now();
+
+      const result = await runDetachedProcess({
+        command: "/bin/sh",
+        args: ["-c", "sleep 10"],
+        cwd: process.cwd(),
+        env: process.env,
+        timeoutMs: 10_000,
+        cancelGracePeriodMs: 5000,
+        signal: controller.signal,
+      });
+
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(result.status).toBe("interrupted");
+      expect(elapsedMs).toBeLessThan(2000);
+    } finally {
+      clearTimeout(timer);
+    }
   });
 });

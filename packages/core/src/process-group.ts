@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 
 export const DEFAULT_CANCEL_GRACE_PERIOD_MS = 3000;
 export const DEFAULT_TIMEOUT_GRACE_PERIOD_MS = 1000;
+const PROCESS_GROUP_POLL_INTERVAL_MS = 25;
 
 export interface RunDetachedProcessOptions {
   command: string;
@@ -265,6 +266,7 @@ export const runDetachedProcess = async (
 
   let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
   let killTimer: ReturnType<typeof setTimeout> | null = null;
+  let groupPollTimer: ReturnType<typeof setInterval> | null = null;
 
   const listenerController = new AbortController();
 
@@ -282,6 +284,13 @@ export const runDetachedProcess = async (
     }
   };
 
+  const clearGroupPollTimer = (): void => {
+    if (groupPollTimer !== null) {
+      clearInterval(groupPollTimer);
+      groupPollTimer = null;
+    }
+  };
+
   const finish = (result: DetachedProcessResult): void => {
     if (settled) {
       return;
@@ -290,6 +299,7 @@ export const runDetachedProcess = async (
     settled = true;
     clearTimeoutTimer();
     clearKillTimer();
+    clearGroupPollTimer();
     listenerController.abort();
     resolve(result);
   };
@@ -318,6 +328,7 @@ export const runDetachedProcess = async (
 
   const escalateToSigkill = (): void => {
     clearKillTimer();
+    clearGroupPollTimer();
 
     if (settled) {
       return;
@@ -414,7 +425,23 @@ export const runDetachedProcess = async (
         child.pid !== undefined &&
         isProcessGroupAlive(child.pid)
       ) {
+        const pgid = child.pid;
         closedState = { code, stdout, stderr };
+
+        clearGroupPollTimer();
+        groupPollTimer = setInterval(() => {
+          if (
+            settled ||
+            terminationReason === null ||
+            closedState === null ||
+            isProcessGroupAlive(pgid)
+          ) {
+            return;
+          }
+
+          clearGroupPollTimer();
+          settleWithTermination(terminationReason, closedState);
+        }, PROCESS_GROUP_POLL_INTERVAL_MS);
 
         return;
       }
