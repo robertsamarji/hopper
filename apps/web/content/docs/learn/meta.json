@@ -4,6 +4,9 @@
     "why-hopper",
     "steps-and-control-flow",
     "context-and-conversations",
-    "hopper-config-and-preflight"
+    "hopper-config-and-preflight",
+    "flows-and-filtering",
+    "run-store",
+    "environment-and-starter-config"
   ]
 }
