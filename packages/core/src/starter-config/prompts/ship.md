@@ -44,7 +44,7 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
 ## 4. Push and Open or Update Pull Request
 
 1. Push the branch with `git push -u origin <branch>`.
-2. Check for an existing PR on the branch (`gh pr view --json number,url,state`). Write the PR body to a temporary file in the workspace (e.g., `.pr-body.md`), create a ready-for-review PR against `<base>` (`gh pr create --base <base> --title ... --body-file <path>`) or update the existing PR (`gh pr edit --title ... --body-file <path>`), and remove the temporary file afterwards. Never pass `--attach`.
+2. Check for an existing PR on the branch (`gh pr view --json number,url,state`). Pipe the PR body over standard input using a single-quoted heredoc (`<<'EOF'`) to create a ready-for-review PR against `<base>` (`gh pr create --base <base> --title ... --body-file - <<'EOF'`) or update the existing PR (`gh pr edit --title ... --body-file - <<'EOF'`). Do not write a temporary file to the workspace for the PR body. Never pass `--attach`.
 3. PR formatting:
    - Title: Conventional Commit format, strictly under 72 characters.
    - Body must include:
