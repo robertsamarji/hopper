@@ -1,0 +1,239 @@
+---
+title: Environment and Paths
+description: Reference for Hopper environment variables, 6-step GitHub auth precedence, PAT permissions, and cross-platform XDG local storage paths.
+---
+
+Hopper uses environment variables to configure GitHub authentication, standalone binary [Installation](/docs/learn/environment-and-starter-config#installation), terminal output, CI detection, and XDG local storage paths for the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Run Store](/docs/learn/run-store#run-store), and update cache.
+
+Hopper also injects `HOPPER_WORKSPACE_MODE` and `HOPPER_BASE_BRANCH` into child command [Steps](/docs/learn/why-hopper#step) and `agy` turns; see [Worktree lifecycle and environment variables](/docs/reference/config/workspace#worktree-lifecycle) for those runtime variables.
+
+## Environment variables
+
+| Variable | Scope | Default | Description |
+| --- | --- | --- | --- |
+| [`HOPPER_GH_TOKEN`](#hopper-gh-token) | Auth (shell & `.env`) | Unset | Highest-precedence GitHub token for Hopper API calls and child `GH_TOKEN` injection. |
+| [`GH_TOKEN`](#gh-token) | Auth (shell) | Unset | Fallback GitHub token checked after the **Credentials Store**; also injected into child processes. |
+| [`GITHUB_TOKEN`](#github-token) | Auth (shell) | Unset | Fallback GitHub token checked after `GH_TOKEN`. |
+| [`HOPPER_VERSION`](#hopper-version) | `install.sh` | Latest stable release | Pins a specific Hopper release version during **Installation**. |
+| [`HOPPER_INSTALL_DIR`](#hopper-install-dir) | `install.sh` | `~/.local/bin` | Overrides the target directory for the standalone `hopper` binary. |
+| [`HOPPER_RELEASES_URL`](#hopper-releases-url) | `install.sh` | `https://github.com/robertsamarji/hopper/releases` | Overrides the base releases URL used by the installer script. |
+| [`HOPPER_NO_UPDATE_CHECK`](#hopper-no-update-check) | Standalone binary | Unset | Disables the background 24-hour release update check when set to any non-empty value. |
+| [`NO_COLOR`](#no-color) | CLI output | Unset | Disables ANSI color escapes in CLI output whenever defined (even if empty). |
+| [`CI`](#ci) | Runtime & TUI | Unset | Marks execution as CI (`CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `TRAVIS`). |
+| [`XDG_DATA_HOME`](#xdg-data-home) | Storage | `~/.local/share` | Overrides the base directory for the **Credentials Store**. |
+| [`XDG_STATE_HOME`](#xdg-state-home) | Storage | `~/.local/state` | Overrides the base directory for the **Run Store** and worktrees. |
+| [`XDG_CACHE_HOME`](#xdg-cache-home) | Storage | `~/.cache` | Overrides the base directory for the standalone binary update-check cache. |
+
+### `HOPPER_GH_TOKEN` [#hopper-gh-token]
+
+Highest-precedence GitHub personal access token used by Hopper for `github.com` GraphQL/REST calls and injected as [`GH_TOKEN`](#gh-token) into child shell commands and `agy` turns. Hopper checks `HOPPER_GH_TOKEN` in the shell environment first, then in `<git-root>/.env` (fallback `<cwd>/.env`). Values are trimmed; empty or whitespace-only values are ignored.
+
+```bash cli
+HOPPER_GH_TOKEN="$HOPPER_GH_TOKEN" hopper setup --status
+```
+
+| Rule | Value |
+| --- | --- |
+| Precedence | #1 in shell environment, #2 in project `.env` (see [GitHub auth precedence](#github-auth-precedence)) |
+| Child injection | Exported as `GH_TOKEN` to command **Steps** and `agy` turns |
+| Redaction | Automatically collected and replaced with `[REDACTED]` in **Run Context** and **Run Store** captures |
+| Concept | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+### `GH_TOKEN` [#gh-token]
+
+Fallback GitHub token read from the shell environment when [`HOPPER_GH_TOKEN`](#hopper-gh-token) (shell and `.env`) and the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) do not provide a token. Hopper ignores `GH_TOKEN` in project `.env` files. Whenever Hopper resolves any token from sources 1–5 in [GitHub auth precedence](#github-auth-precedence), it sets `GH_TOKEN` in the environment of child shell commands and `agy` turns so `gh` subcommands authenticate consistently.
+
+| Rule | Value |
+| --- | --- |
+| Precedence | #4 in shell environment (ignored in project `.env`) |
+| Child injection | Set automatically on child command **Steps** and `agy` turns when any token source (1–5) is active |
+| Redaction | Automatically collected and replaced with `[REDACTED]` in **Run Context** and **Run Store** captures |
+| Concept | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+### `GITHUB_TOKEN` [#github-token]
+
+Lowest-precedence environment variable GitHub token, checked in the shell environment only when [`HOPPER_GH_TOKEN`](#hopper-gh-token), the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), and [`GH_TOKEN`](#gh-token) are all unset or blank. Hopper ignores `GITHUB_TOKEN` in project `.env` files.
+
+| Rule | Value |
+| --- | --- |
+| Precedence | #5 in shell environment (ignored in project `.env`) |
+| Child injection | Exported as `GH_TOKEN` to child command **Steps** and `agy` turns when selected |
+| Redaction | Automatically collected and replaced with `[REDACTED]` in **Run Context** and **Run Store** captures |
+| Concept | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store), [Setup](/docs/learn/environment-and-starter-config#setup) |
+
+### `HOPPER_VERSION` [#hopper-version]
+
+Pins the release version downloaded by `install.sh`. Accepts a version with or without a leading `v` (for example, `0.1.0` or `v0.1.0`); the installer normalizes bare versions by prefixing `v` and downloads from `<releases-url>/download/<tag>/`. When unset or empty, `install.sh` downloads the latest stable release from `<releases-url>/latest/download/`.
+
+```sh cli
+curl -fsSL https://raw.githubusercontent.com/robertsamarji/hopper/main/install.sh | HOPPER_VERSION=v0.1.0 sh
+```
+
+| Rule | Value |
+| --- | --- |
+| Default | Latest stable GitHub Release |
+| Format | Semver tag with or without leading `v` (`0.1.0` or `v0.1.0`) |
+| Scope | `install.sh` only (use [`hopper upgrade --to`](/docs/reference/cli/upgrade#--to) to change versions after install) |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `HOPPER_INSTALL_DIR` [#hopper-install-dir]
+
+Overrides the target directory where `install.sh` writes the standalone `hopper` executable. Trailing slashes are stripped before staging and atomically moving `hopper` into place with mode `0755`. Required if `HOME` is unset during installation.
+
+```sh cli
+curl -fsSL https://raw.githubusercontent.com/robertsamarji/hopper/main/install.sh | HOPPER_INSTALL_DIR=/usr/local/bin sh
+```
+
+| Rule | Value |
+| --- | --- |
+| Default | `$HOME/.local/bin` |
+| File mode | `0755` (atomic temp-file staging and `mv -f`) |
+| Scope | `install.sh` only |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `HOPPER_RELEASES_URL` [#hopper-releases-url]
+
+Overrides the base GitHub Releases URL used by `install.sh` to fetch the platform archive (`hopper-<os>-<arch>.tar.gz`) and `checksums.txt`. Trailing slashes are stripped. Useful for internal release mirrors or local installer testing.
+
+```sh cli
+curl -fsSL https://raw.githubusercontent.com/robertsamarji/hopper/main/install.sh | HOPPER_RELEASES_URL=https://mirror.example.com/hopper/releases sh
+```
+
+| Rule | Value |
+| --- | --- |
+| Default | `https://github.com/robertsamarji/hopper/releases` |
+| Expected layout | `<url>/latest/download/` or `<url>/download/<version-tag>/` containing `hopper-<os>-<arch>.tar.gz` and `checksums.txt` |
+| Scope | `install.sh` only |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `HOPPER_NO_UPDATE_CHECK` [#hopper-no-update-check]
+
+Disables Hopper's non-blocking 24-hour background release check on standalone binaries whenever set to any non-empty value (for example, `1`). Update checks are also automatically suppressed when running from source, when `stderr` is not a TTY, when [`CI`](#ci) is non-empty, or when invoking [`hopper upgrade`](/docs/reference/cli/upgrade) or [`hopper uninstall`](/docs/reference/cli/uninstall).
+
+```bash cli
+HOPPER_NO_UPDATE_CHECK=1 hopper --version
+```
+
+| Rule | Value |
+| --- | --- |
+| Default | Unset (update check enabled on interactive standalone binaries) |
+| Trigger | Any non-empty value suppresses both the cached notice and background refresh |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+### `NO_COLOR` [#no-color]
+
+Disables ANSI color escape codes in Hopper's terminal output (including progress views and [`hopper runs`](/docs/reference/cli/runs) plain-text output). Following the `NO_COLOR` convention, ANSI colors are enabled only when `stdout` is a TTY and `NO_COLOR` is `undefined` — defining `NO_COLOR` with any value (including an empty string `""`) disables color output.
+
+```bash cli
+NO_COLOR=1 hopper runs --limit 5
+```
+
+| Rule | Value |
+| --- | --- |
+| Default | Unset (ANSI color enabled on TTY `stdout`) |
+| Trigger | Any defined value (`env.NO_COLOR !== undefined`), including `""` |
+| Concept | [Run](/docs/learn/why-hopper#run), [Run Store](/docs/learn/run-store#run-store) |
+
+### `CI` [#ci]
+
+Grouped CI environment detection covering six standard CI provider variables: `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, and `TRAVIS`.
+
+For runtime terminal detection (`isCIEnv`), Hopper treats a variable as active when its trimmed value is non-empty and not `"0"` or `"false"` (case-insensitive). When CI is detected:
+
+- Mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) run unattended (`context: "ci"`) and fail the **Run** cleanly with `unattended-agent-question` instead of prompting interactively.
+- [`hopper runs`](/docs/reference/cli/runs) skips the full-screen OpenTUI and writes plain-text output to `stdout`.
+- Standalone binary background update checks are suppressed whenever `CI` is set to any non-empty value.
+
+| Variable | Recognized by `isCIEnv` | Suppresses update check |
+| --- | --- | --- |
+| `CI` | Yes (truthy if not empty, `"0"`, or `"false"`) | Yes (any non-empty value) |
+| `CONTINUOUS_INTEGRATION` | Yes (truthy if not empty, `"0"`, or `"false"`) | Via non-TTY `stderr` |
+| `GITHUB_ACTIONS` | Yes (truthy if not empty, `"0"`, or `"false"`) | Via non-TTY `stderr` |
+| `GITLAB_CI` | Yes (truthy if not empty, `"0"`, or `"false"`) | Via non-TTY `stderr` |
+| `CIRCLECI` | Yes (truthy if not empty, `"0"`, or `"false"`) | Via non-TTY `stderr` |
+| `TRAVIS` | Yes (truthy if not empty, `"0"`, or `"false"`) | Via non-TTY `stderr` |
+
+Concept: [Agent Question](/docs/learn/steps-and-control-flow#agent-question), [Run Store](/docs/learn/run-store#run-store), [Installation](/docs/learn/environment-and-starter-config#installation).
+
+### `XDG_DATA_HOME` [#xdg-data-home]
+
+Overrides the base directory for Hopper's [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store). Must be a non-empty absolute path; if unset, empty, or relative, Hopper falls back to `~/.local/share`.
+
+| Rule | Value |
+| --- | --- |
+| Default | `~/.local/share` |
+| Resolved file | `$XDG_DATA_HOME/hopper/credentials.json` (`0600` file inside `0700` directory) |
+| Removed by | [`hopper uninstall --purge`](/docs/reference/cli/uninstall#--purge) |
+| Concept | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) |
+
+### `XDG_STATE_HOME` [#xdg-state-home]
+
+Overrides the base directory for Hopper's SQLite [Run Store](/docs/learn/run-store#run-store) and isolated `git worktree` **Workspaces**. Must be a non-empty absolute path; if unset, empty, or relative, Hopper falls back to `~/.local/state`.
+
+```bash cli
+XDG_STATE_HOME=/tmp/hopper-state hopper runs --limit 5
+```
+
+| Rule | Value |
+| --- | --- |
+| Default | `~/.local/state` |
+| Resolved paths | `$XDG_STATE_HOME/hopper/runs.db` (`0600` file, `0700` dir) and `$XDG_STATE_HOME/hopper/worktrees/` (`0700` dir) |
+| Removed by | [`hopper uninstall --purge`](/docs/reference/cli/uninstall#--purge) |
+| Concept | [Run Store](/docs/learn/run-store#run-store), [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) |
+
+### `XDG_CACHE_HOME` [#xdg-cache-home]
+
+Overrides the base directory for Hopper's standalone binary 24-hour update-check cache. Must be a non-empty absolute path; if unset, empty, or relative, Hopper falls back to `~/.cache`.
+
+| Rule | Value |
+| --- | --- |
+| Default | `~/.cache` |
+| Resolved file | `$XDG_CACHE_HOME/hopper/update-check.json` |
+| Removed by | [`hopper uninstall`](/docs/reference/cli/uninstall) (always removed, even without `--purge`) |
+| Concept | [Installation](/docs/learn/environment-and-starter-config#installation) |
+
+## GitHub auth precedence
+
+Hopper targets `github.com` only in v1 (`GH_HOST` and GitHub Enterprise Server are not supported). Hopper resolves GitHub authentication in this exact 6-step order — the first non-empty trimmed value wins:
+
+| Order | Source | Location | Notes |
+| --- | --- | --- | --- |
+| 1 | [`HOPPER_GH_TOKEN`](#hopper-gh-token) | Shell environment | Highest precedence; recommended for CI and one-off overrides. |
+| 2 | [`HOPPER_GH_TOKEN`](#hopper-gh-token) | `<git-root>/.env` (fallback `<cwd>/.env`) | Hopper reads **only** `HOPPER_GH_TOKEN` from `.env`; `GH_TOKEN` and `GITHUB_TOKEN` in `.env` are ignored. |
+| 3 | [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) | `$XDG_DATA_HOME/hopper/credentials.json` | Written by [`hopper setup`](/docs/reference/cli/setup) (`0600`). |
+| 4 | [`GH_TOKEN`](#gh-token) | Shell environment | Checked only when sources 1–3 are absent. |
+| 5 | [`GITHUB_TOKEN`](#github-token) | Shell environment | Checked only when sources 1–4 are absent. |
+| 6 | `gh auth` session | Active `gh` CLI login (`github.com`) | Fallback when no explicit token is resolved. |
+
+When Hopper resolves a token from sources 1–5, it injects `GH_TOKEN` into child shell command **Steps** and `agy` turns so any `gh` invocation inside a **Pipeline** uses the same identity.
+
+## PAT permissions
+
+Create personal access tokens at [github.com/settings/tokens](https://github.com/settings/tokens). Required permissions depend on token type:
+
+| Token type | Required permissions | Notes |
+| --- | --- | --- |
+| **Classic PAT** | `repo` (or `public_repo` for public repositories only) | Grants issue reads/writes, PR creation/merges, and branch pushes. |
+| **Fine-grained PAT** | `Metadata: Read-only`, `Issues: Read and write`, `Pull requests: Read and write`, `Contents: Read and write` | `Issues: Read-only` is sufficient if your **Pipeline** never edits issue bodies or checklists. |
+
+## Local paths
+
+Hopper uses identical XDG Base Directory paths on both supported platforms — **macOS** (`darwin-arm64`, `darwin-x64`) and **glibc Linux** (`linux-x64`, `linux-arm64`). Hopper does not use `~/Library/Application Support` on macOS.
+
+| Artifact | Default path (macOS & glibc Linux) | Override env var | Permissions | Managed by |
+| --- | --- | --- | --- | --- |
+| Standalone binary | `~/.local/bin/hopper` | [`HOPPER_INSTALL_DIR`](#hopper-install-dir) | `0755` | `install.sh`, [`hopper upgrade`](/docs/reference/cli/upgrade), [`hopper uninstall`](/docs/reference/cli/uninstall) |
+| [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) | `~/.local/share/hopper/credentials.json` | [`XDG_DATA_HOME`](#xdg-data-home) | `0600` (`0700` dir) | [`hopper setup`](/docs/reference/cli/setup), [`hopper uninstall --purge`](/docs/reference/cli/uninstall#--purge) |
+| [Run Store](/docs/learn/run-store#run-store) | `~/.local/state/hopper/runs.db` | [`XDG_STATE_HOME`](#xdg-state-home) | `0600` (`0700` dir, SQLite WAL) | [`hopper issue`](/docs/reference/cli/issue), [`hopper flow`](/docs/reference/cli/flow), [`hopper runs`](/docs/reference/cli/runs), [`hopper uninstall --purge`](/docs/reference/cli/uninstall#--purge) |
+| Worktrees | `~/.local/state/hopper/worktrees/<owner>-<repo>/<run-slug>` | [`XDG_STATE_HOME`](#xdg-state-home) | `0700` dir | `workspace.mode: "worktree"`, [`hopper uninstall --purge`](/docs/reference/cli/uninstall#--purge) |
+| Update cache | `~/.cache/hopper/update-check.json` | [`XDG_CACHE_HOME`](#xdg-cache-home) | Default umask | Standalone binary update check, [`hopper uninstall`](/docs/reference/cli/uninstall) |
+| [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) | `<git-root>/hopper.json` (fallback `<cwd>/hopper.json`) | None | Project-scoped | [`hopper init`](/docs/reference/cli/init) / version control |
+| [Starter Config](/docs/learn/environment-and-starter-config#starter-config) prompts | `<git-root>/.hopper/prompts/*.md` | None | Project-scoped | [`hopper init`](/docs/reference/cli/init) / version control |
+| Project `.env` | `<git-root>/.env` (fallback `<cwd>/.env`) | None | Project-scoped | User-managed (Hopper reads `HOPPER_GH_TOKEN` only; never modified by Hopper) |
+
+## Related
+
+- [Environment and Starter Config](/docs/learn/environment-and-starter-config)
+- [Run Store](/docs/learn/run-store)
+- [Set up Hopper on SSH, headless machines, and CI](/docs/guides/headless-and-ci-setup)
+- [Workspace reference](/docs/reference/config/workspace)

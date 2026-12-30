@@ -1,0 +1,260 @@
+---
+title: Templates and Prompt XML
+description: Reference for the {{issue.number}} template variable, injected Hopper XML tags, prompt payload assembly order, and secret redaction and output truncation rules.
+---
+
+During a [Run](/docs/learn/why-hopper#run), Hopper substitutes the `{{issue.number}}` template variable in prompt and command strings and automatically prepends structured XML blocks for the [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble), [Run Context](/docs/learn/context-and-conversations#run-context), and command [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) output before sending a prompt turn to `agy acp`.
+
+## Template variables
+
+| Variable | Expanded in | Replacement |
+| --- | --- | --- |
+| [`{{issue.number}}`](#issue-number) | Inline prompts, prompt files, command **Steps**, command **Outcome Handlers** | Positive integer GitHub issue number (for example, `42`). |
+
+### `{{issue.number}}` [#issue-number]
+
+Exact literal token replaced with the target GitHub issue's positive integer number (`String(issueNumber)`). Hopper performs substitution in:
+
+- Inline prompt text ([`prompt.text`](/docs/reference/config/pipelines-and-steps#prompt-inline)) on prompt **Steps** and prompt **Outcome Handlers**
+- Preloaded prompt files ([`prompt.path`](/docs/reference/config/pipelines-and-steps#prompt-file)) on prompt **Steps** and prompt **Outcome Handlers**
+- Command strings ([`command`](/docs/reference/config/pipelines-and-steps#command)) on command **Steps** and command **Outcome Handlers**
+
+`{{issue.number}}` is the only template variable in Hopper v1. Rich issue fields, comments, and parent issues are injected automatically via XML, and occurrences of `{{issue.number}}` inside fetched GitHub issue titles, bodies, or comments are preserved literally without expansion.
+
+```json not-checked
+"prompt": {
+  "source": "inline",
+  "text": "Implement issue #{{issue.number}} and run the test suite."
+}
+```
+
+| Rule | Value |
+| --- | --- |
+| Syntax | Exact token `{{issue.number}}` (no whitespace inside braces) |
+| Value | Positive integer (`>= 1`) formatted as decimal digits without a `#` prefix |
+| Scope | Prompt text, prompt files, and shell commands in `hopper.json` |
+| Concept | [Step](/docs/learn/why-hopper#step), [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) |
+
+## Injected XML tags
+
+| Tag | Injected when | Purpose |
+| --- | --- | --- |
+| [`<hopper-issue>`](#hopper-issue) | Every prompt turn (`isolated`) or first prompt turn (`shared`) | Full target GitHub issue metadata, labels, body, and comments. |
+| [`<hopper-parent-issue>`](#hopper-parent-issue) | Same as `<hopper-issue>`, when the target issue has a native parent issue | Full parent GitHub issue metadata, labels, body, and comments. |
+| [`<hopper-run-context>`](#hopper-run-context) | One or more `<step-context>` entries are due for the turn | Ordered handoff summaries, **Agent Question** exchanges, and command outcomes. |
+| [`<step-context>`](#step-context) | Inside `<hopper-run-context>` | Individual prompt or command **Step** visit record. |
+| [`<hopper-trigger-command>`](#hopper-trigger-command) | Prompt **Outcome Handlers** (`onSuccess` / `onFail` with `action: "prompt"`) | Triggering command status, command line, and redacted tail output. |
+| [`<hopper-prompt>`](#hopper-prompt) | Final assembled payload's `trimStart()` text begins with `/` | Prevents leading slashes from invoking `agy` slash commands. |
+
+### `<hopper-issue>` [#hopper-issue]
+
+Top-level [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) element containing the target GitHub issue fetched via GraphQL (including all paginated [Labels](/docs/learn/flows-and-filtering#label) and comments). Injected on every prompt turn in `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) and on the first prompt turn only in `shared` **Conversation Mode**.
+
+```xml not-checked
+<hopper-issue number="42" url="https://github.com/owner/repo/issues/42" state="OPEN" issue-type="Task">
+<title>Add retry backoff to webhook dispatcher</title>
+<labels>
+<label>ready-for-agent</label>
+</labels>
+<body>
+Issue body text...
+</body>
+<comments>
+<comment author="octocat" timestamp="2026-01-15T10:30:00Z">
+Clarification comment...
+</comment>
+</comments>
+</hopper-issue>
+```
+
+| Attribute / Child | Presence | Description |
+| --- | --- | --- |
+| `number` | Required | Positive integer GitHub issue number. |
+| `url` | Required | XML-attribute-escaped canonical GitHub issue URL. |
+| `state` | Required | Issue state returned by GitHub (for example, `OPEN` or `CLOSED`). |
+| `issue-type` | Optional | Present only when the issue has a native GitHub [Issue Type](/docs/learn/flows-and-filtering#issue-type). |
+| `<title>` | Required | Issue title. |
+| `<labels>` | Required | `<label>...</label>` children, or self-closing `<labels />` when empty. |
+| `<body>` | Required | Issue Markdown body, or self-closing `<body />` when empty. |
+| `<comments>` | Required | `<comment author="..." timestamp="...">` children (`author="unknown"` when null), or `<comments />` when empty. |
+| Concept | — | [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble), [Label](/docs/learn/flows-and-filtering#label), [Issue Type](/docs/learn/flows-and-filtering#issue-type) |
+
+### `<hopper-parent-issue>` [#hopper-parent-issue]
+
+Top-level [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) element injected immediately after [`<hopper-issue>`](#hopper-issue) (separated by a blank line) whenever the target issue is a native GitHub sub-issue. Supports parent issues in the same repository or another repository returned by GitHub GraphQL. Omitted when the target issue has no parent.
+
+Uses the exact same attributes (`number`, `url`, `state`, optional `issue-type`) and child elements (`<title>`, `<labels>`, `<body>`, `<comments>`) as [`<hopper-issue>`](#hopper-issue).
+
+```xml not-checked
+<hopper-parent-issue number="10" url="https://github.com/owner/repo/issues/10" state="OPEN" issue-type="Feature">
+<title>Webhook delivery reliability</title>
+<labels />
+<body>
+Parent specification body...
+</body>
+<comments />
+</hopper-parent-issue>
+```
+
+| Rule | Value |
+| --- | --- |
+| Injected when | Target issue has a native GitHub `parent` issue; follows the same `isolated` vs `shared` timing as `<hopper-issue>` |
+| Structure | Identical attributes and child elements to [`<hopper-issue>`](#hopper-issue) |
+| Concept | [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) |
+
+### `<hopper-run-context>` [#hopper-run-context]
+
+Container element wrapping one or more ordered [`<step-context>`](#step-context) children representing prior [Step](/docs/learn/why-hopper#step) results in the current **Run**. Omitted entirely when no entries are queued for the turn.
+
+- In `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode): includes every accumulated **Run Context** entry from the start of the **Run**.
+- In `shared` **Conversation Mode**: includes only incremental command **Step** entries recorded since the previous prompt turn (tracked via a delivery cursor).
+
+```xml not-checked
+<hopper-run-context>
+<step-context name="implement" type="prompt" visit="1">
+Implemented retry backoff in src/webhooks.ts and added unit tests.
+</step-context>
+<step-context name="test" type="command" visit="1" attempts="1" status="succeeded" exit-code="0">
+<command>bun test</command>
+</step-context>
+</hopper-run-context>
+```
+
+| Rule | Value |
+| --- | --- |
+| Children | One or more [`<step-context>`](#step-context) elements in execution order |
+| Omitted when | Zero entries are due for the turn |
+| Concept | [Run Context](/docs/learn/context-and-conversations#run-context), [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) |
+
+### `<step-context>` [#step-context]
+
+Child element of [`<hopper-run-context>`](#hopper-run-context) describing a single completed prompt or command **Step** visit.
+
+**Prompt Step (`type="prompt"`)**: emitted when an `isolated` prompt **Step** uses [`addToContext.mode: "summarize"`](/docs/reference/config/pipelines-and-steps#addtocontext-summarize). Contains the redacted handoff summary and, when mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) occurred, an `<agent-questions>` block of `<exchange round="...">` and `<question prompt="...">` elements (using `skipped="true"` for skipped questions).
+
+```xml not-checked
+<step-context name="implement" type="prompt" visit="1">
+Updated API pagination cursor handling in packages/core/src/issues.ts.
+<agent-questions>
+<exchange round="1">
+<question prompt="Which default page size should be used?">100</question>
+<question prompt="Add metrics logging?" skipped="true" />
+</exchange>
+</agent-questions>
+</step-context>
+```
+
+**Command Step (`type="command"`)**: emitted when [`addToContext.mode`](/docs/reference/config/pipelines-and-steps#addtocontext) is `"basic"` or `"full"`. Always includes `<command>` (redacted); includes `<error>` when `status="error"`; and in `"full"` mode adds `<stdout>` and `<stderr>` (or `<stdout />` / `<stderr />` when empty) redacted and tail-truncated to `maxOutputChars`.
+
+```xml not-checked
+<step-context name="test" type="command" visit="1" attempts="2" status="succeeded" exit-code="0">
+<command>bun test</command>
+<stdout>
+42 pass, 0 fail
+</stdout>
+<stderr />
+</step-context>
+```
+
+| Attribute | Applies to | Description |
+| --- | --- | --- |
+| `name` | Both | XML-escaped **Step** `name` from `hopper.json`. |
+| `type` | Both | `"prompt"` or `"command"`. |
+| `visit` | Both | 1-indexed visit count for this **Step** within the **Run** (increments on `jump` revisits). |
+| `attempts` | `command` | Total attempts executed during this visit (including `retry` attempts). |
+| `status` | `command` | `"succeeded"`, `"failed"`, `"timed_out"`, `"interrupted"`, or `"error"`. |
+| `exit-code` | `command` | Present when `status="succeeded"` (`"0"`) or `status="failed"` with a numeric exit code. |
+| `signal` | `command` | Present when `status="failed"` and the process terminated via a signal. |
+| `timeout-seconds` | `command` | Present when `status="timed_out"`. |
+| Concept | — | [Run Context](/docs/learn/context-and-conversations#run-context), [Step](/docs/learn/why-hopper#step), [Agent Question](/docs/learn/steps-and-control-flow#agent-question) |
+
+### `<hopper-trigger-command>` [#hopper-trigger-command]
+
+Element injected exclusively into prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) (`onSuccess` or `onFail` with [`action: "prompt"`](/docs/reference/config/outcome-handlers#handler-prompt)). Carries the triggering command's outcome metadata, redacted command line, optional `<error>` message, and redacted `stdout` and `stderr` streams each independently tail-truncated to the handler's `maxOutputChars`.
+
+```xml not-checked
+<hopper-trigger-command status="failed" exit-code="1">
+<command>bun test</command>
+<stdout>
+[... truncated 4120 chars ...]
+FAIL packages/core/src/retry.test.ts > backs off exponentially
+</stdout>
+<stderr />
+</hopper-trigger-command>
+```
+
+| Attribute / Child | Presence | Description |
+| --- | --- | --- |
+| `status` | Required | `"succeeded"`, `"failed"`, `"timed_out"`, `"interrupted"`, or `"error"`. |
+| `exit-code` | Conditional | Present on `succeeded` (`"0"`) or `failed` with a numeric exit code. |
+| `signal` | Conditional | Present on `failed` when killed by a signal. |
+| `timeout-seconds` | Conditional | Present on `timed_out`. |
+| `<command>` | Required | Redacted shell command string that triggered the handler. |
+| `<error>` | Conditional | Redacted error message when `status="error"`. |
+| `<stdout>` / `<stderr>` | Required | Redacted, tail-truncated output streams (or self-closing `<stdout />` / `<stderr />` when empty). |
+| Concept | — | [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) |
+
+### `<hopper-prompt>` [#hopper-prompt]
+
+Automatic safety wrapper applied by the `agy acp` transport across all [Permission Modes](/docs/learn/steps-and-control-flow#permission-mode) whenever the final assembled prompt payload's `trimStart()` text begins with `/`. Wrapping prevents leading slashes from being interpreted as interactive `agy` slash commands.
+
+```xml not-checked
+<hopper-prompt>
+/review the diff for issue #42
+</hopper-prompt>
+```
+
+| Rule | Value |
+| --- | --- |
+| Trigger | `assembledPrompt.trimStart().startsWith("/")` |
+| Scope | All prompt **Steps** and prompt **Outcome Handlers** across all **Permission Modes** |
+| Concept | [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), [Step](/docs/learn/why-hopper#step) |
+
+## Assembly order
+
+Before every prompt **Step** or prompt **Outcome Handler** turn, Hopper assembles the payload in this exact order (joining present sections with `\n\n`):
+
+| Position | Section | Included when |
+| --- | --- | --- |
+| 1 | [`<hopper-issue>`](#hopper-issue) | Every prompt turn in `isolated` **Conversation Mode**; first prompt turn only in `shared` **Conversation Mode**. |
+| 2 | [`<hopper-parent-issue>`](#hopper-parent-issue) | Same as position 1, when the target issue is a native GitHub sub-issue. |
+| 3 | [`<hopper-run-context>`](#hopper-run-context) | At least one [`<step-context>`](#step-context) entry is queued for the turn. |
+| 4 | [`<hopper-trigger-command>`](#hopper-trigger-command) | Prompt **Outcome Handlers** (`onSuccess` / `onFail` with `action: "prompt"`) only. |
+| 5 | Resolved prompt text | Always included after [`{{issue.number}}`](#issue-number) substitution on the inline text or preloaded prompt file. |
+
+After joining positions 1–5, if the resulting payload's `trimStart()` text starts with `/`, the `agy` transport wraps the entire payload in [`<hopper-prompt>`](#hopper-prompt) before sending it over ACP.
+
+## Redaction and truncation
+
+**Secret redaction**
+
+Hopper applies a two-stage secret redactor (replacing matches with `[REDACTED]`) to command strings, `stdout`, `stderr`, command error messages, prompt handoff summaries, resolved **Agent Question** exchanges, and [Run Store](/docs/learn/run-store#run-store) captures:
+
+1. **Exact known literals**: Any non-empty secret of at least `8` characters collected from the resolved GitHub auth token, `HOPPER_GH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, and all tokens stored in the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) (`github.token` and `providers.*.*`), applied longest-first.
+2. **Pattern matching**: Built-in patterns matching common credential formats:
+
+| Pattern | Example prefix |
+| --- | --- |
+| HTTP `Authorization` headers | `Authorization: Bearer ...`, `Authorization: Basic ...` |
+| GitHub fine-grained PATs | `github_pat_...` |
+| GitHub classic / OAuth / app tokens | `ghp_...`, `gho_...`, `ghu_...`, `ghs_...`, `ghr_...` |
+| API keys (`sk-`, Google, Slack, AWS) | `sk-...` (16+ chars), `AIza...` (35 chars), `xox[baprs]-...`, `AKIA...` (16 uppercase/digits) |
+
+**Output truncation**
+
+- **Prompt XML tail truncation**: Both `<step-context>` (`addToContext.mode: "full"`) and [`<hopper-trigger-command>`](#hopper-trigger-command) cap `stdout` and `stderr` independently to the configured `maxOutputChars` after redaction. When a stream exceeds `maxOutputChars`, Hopper keeps the trailing `maxOutputChars` characters prefixed by a single marker line:
+
+```text output
+[... truncated 4120 chars ...]
+<last maxOutputChars characters of output>
+```
+
+- **Run Store capture limit**: The local SQLite **Run Store** caps persisted text captures at `65,536` characters per field using head or tail truncation and records `truncated` and `omittedChars` metadata alongside the stored text.
+
+## Related
+
+- [Context and conversations](/docs/learn/context-and-conversations)
+- [Steps and control flow](/docs/learn/steps-and-control-flow)
+- [Pipelines and Steps reference](/docs/reference/config/pipelines-and-steps)
+- [Outcome Handlers reference](/docs/reference/config/outcome-handlers)
+- [Customize the Starter Config](/docs/guides/customize-starter-config)
