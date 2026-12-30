@@ -372,7 +372,8 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
       expect(worktreesDirMode).toBe(0o700);
       expect(repoDirMode).toBe(0o700);
 
-      // Verify agy acp and agy summarize received worktree cwd and --add-dir <gitCommonDir>
+      // Verify agy acp (auto) received worktree cwd and --add-dir <gitCommonDir>,
+      // while agy summarize received worktree cwd and omitted --add-dir.
       const invocations = harness
         .readTranscript()
         .filter(
@@ -382,12 +383,16 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
         );
 
       expect(invocations).toHaveLength(2);
+      const [acpInvocation, summarizeInvocation] = invocations;
 
-      for (const invocation of invocations) {
-        expect(invocation.cwd).toBe(cmdCwd ?? "");
-        expect(invocation.args).toContain("--add-dir");
-        expect(invocation.args).toContain(fixture.gitCommonDir);
-      }
+      expect(acpInvocation?.mode).toBe("acp");
+      expect(acpInvocation?.cwd).toBe(cmdCwd ?? "");
+      expect(acpInvocation?.args).toContain("--add-dir");
+      expect(acpInvocation?.args).toContain(fixture.gitCommonDir);
+
+      expect(summarizeInvocation?.mode).toBe("print");
+      expect(summarizeInvocation?.cwd).toBe(cmdCwd ?? "");
+      expect(summarizeInvocation?.args).not.toContain("--add-dir");
 
       // Verify Run Store recorded main repo root as projectRoot
       const runs = store.listRuns();
@@ -1876,6 +1881,620 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
       expect(listRepoWorktrees(xdgContinue)).toHaveLength(1);
     } finally {
       storeContinue.close();
+    }
+  });
+});
+
+describe("worktree --add-dir scoping across Permission Modes, Outcome Handlers, and summarization", () => {
+  it('passes --add-dir <gitCommonDir> only on permissions: "auto" prompt Steps and prompt Outcome Handlers, and omits it on plan, accept-edits, dangerously-skip, and isolated summarization turns', async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        { sessionId: "sess-plan", finalChunks: ["Plan done."] },
+        { sessionId: "sess-accept", finalChunks: ["Accept-edits done."] },
+        { sessionId: "sess-auto", finalChunks: ["Auto done."] },
+        { sessionId: "sess-skip", finalChunks: ["Skip done."] },
+        { sessionId: "sess-handler-plan", finalChunks: ["Handler plan done."] },
+        { sessionId: "sess-handler-auto", finalChunks: ["Handler auto done."] },
+      ],
+      printTurns: [
+        {
+          conversationId: "sess-auto",
+          response: "Summarized auto turn.",
+        },
+      ],
+    });
+
+    activeHarnesses.push(harness);
+
+    writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), {
+      implement: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "PlanStep",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "plan",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+          {
+            name: "AcceptEditsStep",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "accept-edits",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Edit #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+          {
+            name: "AutoStep",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "auto",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Auto #{{issue.number}}" },
+            addToContext: {
+              mode: "summarize",
+              model: "gemini-4-hydrogen-low",
+              timeoutSeconds: 30,
+            },
+          },
+          {
+            name: "DangerouslySkipStep",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "dangerously-skip",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Skip #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+          {
+            name: "CmdWithPlanHandler",
+            type: "command",
+            command: "true",
+            timeoutSeconds: 30,
+            addToContext: { mode: "none" },
+            onSuccess: {
+              action: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "plan",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Review cmd output" },
+              maxOutputChars: 1000,
+              // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+              then: { action: "continue" },
+            },
+            onFail: { action: "stop", outcome: "fail" },
+          },
+          {
+            name: "CmdWithAutoHandler",
+            type: "command",
+            command: "false",
+            timeoutSeconds: 30,
+            addToContext: { mode: "none" },
+            onSuccess: { action: "continue" },
+            onFail: {
+              action: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "auto",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Repair cmd failure" },
+              maxOutputChars: 1000,
+              // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+              then: { action: "continue" },
+            },
+          },
+        ],
+      },
+    });
+
+    const store = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs.db"),
+    });
+
+    try {
+      const fake = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: {
+          ...harness.env(),
+          XDG_STATE_HOME: fixture.xdgStateHome,
+        },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeIssueContext(51),
+            }),
+        },
+        agy: {
+          readiness: makeReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store },
+      });
+
+      const result = await executeIssue(["51"], { yes: true }, fake.host);
+      expect(result.exitCode).toBe(0);
+
+      const invocations = harness
+        .readTranscript()
+        .filter(
+          (entry) =>
+            entry.kind === "invocation" &&
+            (entry.mode === "acp" || entry.mode === "print")
+        );
+
+      // Order: plan, accept-edits, auto, summarize(print), dangerously-skip, handler(plan), handler(auto)
+      expect(invocations).toHaveLength(7);
+
+      const [
+        planStep,
+        acceptEditsStep,
+        autoStep,
+        summarizeTurn,
+        dangerouslySkipStep,
+        planHandler,
+        autoHandler,
+      ] = invocations;
+
+      expect(planStep?.mode).toBe("acp");
+      expect(planStep?.args).not.toContain("--add-dir");
+
+      expect(acceptEditsStep?.mode).toBe("acp");
+      expect(acceptEditsStep?.args).not.toContain("--add-dir");
+
+      expect(autoStep?.mode).toBe("acp");
+      expect(autoStep?.args).toContain("--add-dir");
+      expect(autoStep?.args).toContain(fixture.gitCommonDir);
+
+      expect(summarizeTurn?.mode).toBe("print");
+      expect(summarizeTurn?.args).not.toContain("--add-dir");
+
+      expect(dangerouslySkipStep?.mode).toBe("acp");
+      expect(dangerouslySkipStep?.args).not.toContain("--add-dir");
+
+      expect(planHandler?.mode).toBe("acp");
+      expect(planHandler?.args).not.toContain("--add-dir");
+
+      expect(autoHandler?.mode).toBe("acp");
+      expect(autoHandler?.args).toContain("--add-dir");
+      expect(autoHandler?.args).toContain(fixture.gitCommonDir);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+const runShadowingScenario = async (params: {
+  fixture: GitFixture;
+  pipelines: HopperConfig["pipelines"];
+  acpTurnCount: number;
+  printTurnCount?: number;
+  issueNumber?: number;
+  keepWorktree?: boolean;
+}) => {
+  const harness = createFakeAgyHarness({
+    acpTurns: Array.from({ length: params.acpTurnCount }, (_, index) => ({
+      sessionId: `sess-shadow-${index + 1}`,
+      finalChunks: ["Done."],
+    })),
+    printTurns: Array.from(
+      { length: params.printTurnCount ?? 0 },
+      (_, index) => ({
+        conversationId: `sess-shadow-${index + 1}`,
+        response: "Summary.",
+      })
+    ),
+  });
+
+  activeHarnesses.push(harness);
+
+  writeHopperConfig(
+    params.fixture.cloneDir,
+    makeWorktreeConfig(),
+    params.pipelines
+  );
+
+  const store = createRunStore({
+    dbPath: path.join(
+      params.fixture.rootDir,
+      `runs-${params.issueNumber ?? 60}.db`
+    ),
+  });
+
+  try {
+    const fake = createFakeRunHost({
+      cwd: params.fixture.cloneDir,
+      env: {
+        ...harness.env(),
+        XDG_STATE_HOME: params.fixture.xdgStateHome,
+      },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true,
+            context: makeIssueContext(params.issueNumber ?? 60),
+          }),
+      },
+      agy: {
+        readiness: makeReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+      shell: { runCommandProcess: defaultShellCommandProcessRunner },
+      store: { kind: "borrowed", store },
+    });
+
+    const result = await executeIssue(
+      [String(params.issueNumber ?? 60)],
+      { yes: true, keepWorktree: params.keepWorktree },
+      fake.host
+    );
+
+    return {
+      exitCode: result.exitCode,
+      stderrText: fake.stderrLines.join("\n"),
+      stderrLines: fake.stderrLines,
+      runs: store.listRuns(),
+    };
+  } finally {
+    store.close();
+  }
+};
+
+const AUTO_STEP_PIPELINE: HopperConfig["pipelines"] = {
+  implement: {
+    conversation: "isolated",
+    steps: [
+      {
+        name: "Implement",
+        type: "prompt",
+        model: "gemini-4-hydrogen-low",
+        permissions: "auto",
+        timeoutSeconds: 30,
+        prompt: { source: "inline", text: "Fix #{{issue.number}}" },
+        addToContext: { mode: "none" },
+      },
+    ],
+  },
+};
+
+describe("worktree main-repo customization shadowing startup notice", () => {
+  it("emits a concise non-blocking startup notice when a tracked customization file (AGENTS.md) is dirty in main checkout", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+    writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Original\n");
+    runGitSync(fixture.cloneDir, ["add", "AGENTS.md"]);
+    runGitSync(fixture.cloneDir, ["commit", "-m", "add AGENTS.md"]);
+    runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+
+    // Make AGENTS.md dirty in <main-repo>
+    writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Modified\n");
+
+    const outcome = await runShadowingScenario({
+      fixture,
+      pipelines: AUTO_STEP_PIPELINE,
+      acpTurnCount: 1,
+      issueNumber: 61,
+    });
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stderrText).toContain("agy 1.6.5");
+    expect(outcome.stderrText).toContain("--add-dir");
+    expect(outcome.stderrText).toContain("shadow");
+    expect(outcome.stderrText).toContain("AGENTS.md");
+  });
+
+  it("emits a startup notice for an untracked skill under .agents/skills when the only auto turn is a prompt Outcome Handler", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+    const skillDir = path.join(fixture.cloneDir, ".agents", "skills", "local");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(path.join(skillDir, "SKILL.md"), "# Local untracked skill\n");
+
+    const pipelines: HopperConfig["pipelines"] = {
+      implement: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "Check",
+            type: "command",
+            command: "true",
+            timeoutSeconds: 30,
+            addToContext: { mode: "none" },
+            onSuccess: {
+              action: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "auto",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Follow up" },
+              maxOutputChars: 1000,
+              // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+              then: { action: "continue" },
+            },
+            onFail: { action: "stop", outcome: "fail" },
+          },
+        ],
+      },
+    };
+
+    const outcome = await runShadowingScenario({
+      fixture,
+      pipelines,
+      acpTurnCount: 1,
+      issueNumber: 62,
+    });
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stderrText).toContain("agy 1.6.5");
+    expect(outcome.stderrText).toContain("--add-dir");
+    expect(outcome.stderrText).toContain("shadow");
+    expect(outcome.stderrText).toContain(".agents/skills");
+  });
+
+  it("emits a startup notice for a gitignored skill under .agent/skills", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+    writeFileSync(
+      path.join(fixture.cloneDir, ".gitignore"),
+      ".agent/skills/\n"
+    );
+    runGitSync(fixture.cloneDir, ["add", ".gitignore"]);
+    runGitSync(fixture.cloneDir, ["commit", "-m", "ignore .agent/skills"]);
+    runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+
+    const ignoredSkillDir = path.join(
+      fixture.cloneDir,
+      ".agent",
+      "skills",
+      "private"
+    );
+
+    mkdirSync(ignoredSkillDir, { recursive: true });
+    writeFileSync(
+      path.join(ignoredSkillDir, "SKILL.md"),
+      "# Ignored local skill\n"
+    );
+
+    const outcome = await runShadowingScenario({
+      fixture,
+      pipelines: AUTO_STEP_PIPELINE,
+      acpTurnCount: 1,
+      issueNumber: 63,
+    });
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stderrText).toContain("agy 1.6.5");
+    expect(outcome.stderrText).toContain("--add-dir");
+    expect(outcome.stderrText).toContain("shadow");
+    expect(outcome.stderrText).toContain(".agent/skills");
+  });
+
+  it("emits a startup notice for committed customization differences against origin/<base> even when main checkout is clean", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+    const agentsDir = path.join(fixture.cloneDir, ".agents");
+    mkdirSync(agentsDir, { recursive: true });
+    writeFileSync(path.join(agentsDir, "skills.json"), '{"skills":[]}\n');
+    runGitSync(fixture.cloneDir, ["add", ".agents/skills.json"]);
+    runGitSync(fixture.cloneDir, [
+      "commit",
+      "-m",
+      "local commit ahead of origin/main",
+    ]);
+
+    const outcome = await runShadowingScenario({
+      fixture,
+      pipelines: AUTO_STEP_PIPELINE,
+      acpTurnCount: 1,
+      issueNumber: 64,
+    });
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stderrText).toContain("agy 1.6.5");
+    expect(outcome.stderrText).toContain("--add-dir");
+    expect(outcome.stderrText).toContain("shadow");
+    expect(outcome.stderrText).toContain(".agents/skills.json");
+  });
+
+  it("stays silent when customization paths are clean (even if unrelated files are dirty) or when the selected Pipeline has no auto prompt turns", async () => {
+    // Case A: Unrelated dirty file, customization paths clean, auto turn present -> silent
+    const cleanFixture = createGitRepoFixture({ defaultBranch: "main" });
+    writeFileSync(
+      path.join(cleanFixture.cloneDir, "README.md"),
+      "# Dirty unrelated file\n"
+    );
+
+    const cleanOutcome = await runShadowingScenario({
+      fixture: cleanFixture,
+      pipelines: AUTO_STEP_PIPELINE,
+      acpTurnCount: 1,
+      issueNumber: 65,
+    });
+
+    expect(cleanOutcome.exitCode).toBe(0);
+    expect(cleanOutcome.stderrText).not.toContain("shadow");
+    expect(cleanOutcome.stderrText).not.toContain("agy 1.6.5");
+
+    // Case B: Diverged customization paths, but Pipeline has only plan / accept-edits / dangerously-skip + summarize -> silent
+    const noAutoFixture = createGitRepoFixture({ defaultBranch: "main" });
+    writeFileSync(
+      path.join(noAutoFixture.cloneDir, "AGENTS.md"),
+      "# Untracked\n"
+    );
+
+    const noAutoPipelines: HopperConfig["pipelines"] = {
+      implement: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "Plan",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "plan",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+            addToContext: {
+              mode: "summarize",
+              model: "gemini-4-hydrogen-low",
+              timeoutSeconds: 30,
+            },
+          },
+          {
+            name: "Edit",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "accept-edits",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Edit #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+          {
+            name: "Ship",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "dangerously-skip",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+        ],
+      },
+    };
+
+    const noAutoOutcome = await runShadowingScenario({
+      fixture: noAutoFixture,
+      pipelines: noAutoPipelines,
+      acpTurnCount: 3,
+      printTurnCount: 1,
+      issueNumber: 66,
+    });
+
+    expect(noAutoOutcome.exitCode).toBe(0);
+    expect(noAutoOutcome.stderrText).not.toContain("shadow");
+    expect(noAutoOutcome.stderrText).not.toContain("agy 1.6.5");
+  });
+
+  it("emits the startup notice during worktree attachment (--resume) when main checkout diverges and Pipeline has an auto turn", async () => {
+    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+    const pipelines: HopperConfig["pipelines"] = {
+      implement: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "Step1",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "auto",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Step 1 #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+          {
+            name: "Step2",
+            type: "prompt",
+            model: "gemini-4-hydrogen-low",
+            permissions: "auto",
+            timeoutSeconds: 30,
+            prompt: { source: "inline", text: "Step 2 #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+        ],
+      },
+    };
+
+    writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), pipelines);
+
+    const store = createRunStore({
+      dbPath: path.join(fixture.rootDir, "runs-attach.db"),
+    });
+
+    try {
+      // First run: Step1 succeeds, Step2 fails -> worktree preserved
+      const harness1 = createFakeAgyHarness({
+        acpTurns: [
+          { sessionId: "sess-r1", finalChunks: ["Step 1 ok."] },
+          { sessionId: "sess-r2", exitCode: 1, stderr: "boom" },
+        ],
+      });
+
+      activeHarnesses.push(harness1);
+
+      const fake1 = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...harness1.env(), XDG_STATE_HOME: fixture.xdgStateHome },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(67) }),
+        },
+        agy: {
+          readiness: makeReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store },
+      });
+
+      const firstRes = await executeIssue(["67"], { yes: true }, fake1.host);
+      expect(firstRes.exitCode).toBe(1);
+      expect(fake1.stderrLines.join("\n")).not.toContain("shadow");
+
+      // Now introduce a customization divergence in <main-repo> before resuming
+      writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Diverged\n");
+
+      const [firstRun] = store.listRuns();
+      expect(firstRun?.worktreePath).toBeTruthy();
+
+      const harness2 = createFakeAgyHarness({
+        acpTurns: [{ sessionId: "sess-r2-ok", finalChunks: ["Step 2 ok."] }],
+      });
+
+      activeHarnesses.push(harness2);
+
+      const fake2 = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...harness2.env(), XDG_STATE_HOME: fixture.xdgStateHome },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(67) }),
+        },
+        agy: {
+          readiness: makeReadyAgyReadiness(),
+          transport: createAgyTurnTransport(),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+        store: { kind: "borrowed", store },
+      });
+
+      const resumeRes = await executeIssue(
+        ["67"],
+        { yes: true, resume: true },
+        fake2.host
+      );
+
+      expect(resumeRes.exitCode).toBe(0);
+      expect(fake2.stderrLines.join("\n")).toContain("agy 1.6.5");
+      expect(fake2.stderrLines.join("\n")).toContain("--add-dir");
+      expect(fake2.stderrLines.join("\n")).toContain("shadow");
+      expect(fake2.stderrLines.join("\n")).toContain("AGENTS.md");
+
+      const resumedRun = store
+        .listRuns()
+        .find((run) => run.id !== firstRun?.id);
+
+      expect(resumedRun?.resumedFromRunId).toBe(firstRun?.id ?? null);
+      expect(resumedRun?.worktreePath).toBe(firstRun?.worktreePath ?? null);
+    } finally {
+      store.close();
     }
   });
 });

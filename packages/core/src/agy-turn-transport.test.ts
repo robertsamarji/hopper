@@ -4952,25 +4952,18 @@ describe("createFakeAgyTurnTransport", () => {
     expect(promptError).toContain("promptTurn was called without a stub");
   });
 
-  it("passes --add-dir to both agy acp and agy summarize invocations only when addDirs is provided", async () => {
+  it('passes --add-dir to agy acp only for permissions: "auto" when addDirs is provided, and omits it for plan, accept-edits, dangerously-skip, and summarizeTurn', async () => {
     const harness = useHarness({
       acpTurns: [
-        {
-          sessionId: "sess-add-dir-1",
-          finalChunks: ["Done."],
-        },
-        {
-          sessionId: "sess-no-add-dir-1",
-          finalChunks: ["Done."],
-        },
+        { sessionId: "sess-add-dir-auto", finalChunks: ["Done."] },
+        { sessionId: "sess-add-dir-plan", finalChunks: ["Done."] },
+        { sessionId: "sess-add-dir-accept", finalChunks: ["Done."] },
+        { sessionId: "sess-add-dir-skip", finalChunks: ["Done."] },
+        { sessionId: "sess-no-add-dir-auto", finalChunks: ["Done."] },
       ],
       printTurns: [
         {
-          conversationId: "sess-add-dir-1",
-          response: "Summary with add-dir.",
-        },
-        {
-          conversationId: "sess-no-add-dir-1",
+          conversationId: "sess-add-dir-auto",
           response: "Summary without add-dir.",
         },
       ],
@@ -4978,30 +4971,26 @@ describe("createFakeAgyTurnTransport", () => {
 
     const transport = createAgyTurnTransport();
 
-    const withAddDirPrompt = await transport.promptTurn({
-      model: "gemini-4-hydrogen-low",
-      permissions: "auto",
-      timeoutSeconds: 30,
-      promptText: "Work in worktree",
-      cwd: harness.rootDir,
-      addDirs: ["/tmp/repo/.git"],
-      auth: TOKEN_AUTH,
-      env: harness.env(),
-    });
+    for (const permissions of [
+      "auto",
+      "plan",
+      "accept-edits",
+      "dangerously-skip",
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- Preserve deterministic invocation ordering in the fake agy transcript.
+      const res = await transport.promptTurn({
+        model: "gemini-4-hydrogen-low",
+        permissions,
+        timeoutSeconds: 30,
+        promptText: `Work in ${permissions}`,
+        cwd: harness.rootDir,
+        addDirs: ["/tmp/repo/.git"],
+        auth: TOKEN_AUTH,
+        env: harness.env(),
+      });
 
-    expect(withAddDirPrompt.ok).toBe(true);
-
-    const withAddDirSummary = await transport.summarizeTurn({
-      conversationId: "sess-add-dir-1",
-      model: "gemini-4-hydrogen-low",
-      timeoutSeconds: 30,
-      cwd: harness.rootDir,
-      addDirs: ["/tmp/repo/.git"],
-      auth: TOKEN_AUTH,
-      env: harness.env(),
-    });
-
-    expect(withAddDirSummary.ok).toBe(true);
+      expect(res.ok).toBe(true);
+    }
 
     const withoutAddDirPrompt = await transport.promptTurn({
       model: "gemini-4-hydrogen-low",
@@ -5015,8 +5004,8 @@ describe("createFakeAgyTurnTransport", () => {
 
     expect(withoutAddDirPrompt.ok).toBe(true);
 
-    const withoutAddDirSummary = await transport.summarizeTurn({
-      conversationId: "sess-no-add-dir-1",
+    const summaryResult = await transport.summarizeTurn({
+      conversationId: "sess-add-dir-auto",
       model: "gemini-4-hydrogen-low",
       timeoutSeconds: 30,
       cwd: harness.rootDir,
@@ -5024,22 +5013,189 @@ describe("createFakeAgyTurnTransport", () => {
       env: harness.env(),
     });
 
-    expect(withoutAddDirSummary.ok).toBe(true);
+    expect(summaryResult.ok).toBe(true);
 
     const calls = harness
       .readTranscript()
       .filter((entry) => entry.kind === "invocation");
 
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(6);
 
-    const [acpWith, sumWith, acpWithout, sumWithout] = calls;
+    const [
+      acpAutoWith,
+      acpPlanWith,
+      acpAcceptWith,
+      acpSkipWith,
+      acpAutoWithout,
+      sumCall,
+    ] = calls;
 
-    expect(acpWith?.args).toContain("--add-dir");
-    expect(acpWith?.args).toContain("/tmp/repo/.git");
-    expect(sumWith?.args).toContain("--add-dir");
-    expect(sumWith?.args).toContain("/tmp/repo/.git");
+    expect(acpAutoWith?.args).toContain("--add-dir");
+    expect(acpAutoWith?.args).toContain("/tmp/repo/.git");
 
-    expect(acpWithout?.args).not.toContain("--add-dir");
-    expect(sumWithout?.args).not.toContain("--add-dir");
+    expect(acpPlanWith?.args).not.toContain("--add-dir");
+    expect(acpAcceptWith?.args).not.toContain("--add-dir");
+    expect(acpSkipWith?.args).not.toContain("--add-dir");
+    expect(acpAutoWithout?.args).not.toContain("--add-dir");
+    expect(sumCall?.args).not.toContain("--add-dir");
+  });
+
+  it("appends the targeted global-skill remediation hint for read_file/read denials on .agents/skills/ or .gemini/skills/ under plan and accept-edits, and omits it otherwise", async () => {
+    const harness = useHarness({
+      acpTurns: [
+        {
+          sessionId: "sess-skill-plan-agents",
+          permissionRequests: [
+            {
+              name: "read_file",
+              title: "Read /Users/alice/.agents/skills/my-skill/SKILL.md",
+            },
+          ],
+          finalChunks: ["Could not read skill."],
+        },
+        {
+          sessionId: "sess-skill-accept-gemini",
+          permissionRequests: [
+            {
+              name: "read",
+              title: "Read /Users/alice/.gemini/skills/other-skill/SKILL.md",
+            },
+          ],
+          finalChunks: ["Could not read skill."],
+        },
+        {
+          sessionId: "sess-skill-auto",
+          permissionRequests: [
+            {
+              name: "read_file",
+              title: "Read /Users/alice/.agents/skills/my-skill/SKILL.md",
+            },
+          ],
+          finalChunks: ["Could not read skill."],
+        },
+        {
+          sessionId: "sess-skill-write",
+          permissionRequests: [
+            {
+              name: "write_file",
+              title: "Write /Users/alice/.agents/skills/my-skill/SKILL.md",
+            },
+          ],
+          finalChunks: ["Could not write skill."],
+        },
+        {
+          sessionId: "sess-skill-recommended-path",
+          permissionRequests: [
+            {
+              name: "read_file",
+              title: "Read /Users/alice/.gemini/config/skills/shared/SKILL.md",
+            },
+          ],
+          finalChunks: ["Could not read skill."],
+        },
+      ],
+    });
+
+    const transport = createAgyTurnTransport();
+
+    const planAgentsResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "plan",
+      timeoutSeconds: 30,
+      promptText: "Use global skill.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(planAgentsResult.ok).toBe(false);
+
+    if (!planAgentsResult.ok) {
+      expect(planAgentsResult.kind).toBe("permission-denied");
+      expect(planAgentsResult.message).toContain("~/.gemini/config/skills/");
+      expect(planAgentsResult.message).toContain("permissions.allow");
+      expect(planAgentsResult.message).toContain("read_file(<abs-path>)");
+      expect(planAgentsResult.message).toContain('permissions: "auto"');
+    }
+
+    const acceptGeminiResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "accept-edits",
+      timeoutSeconds: 30,
+      promptText: "Use global skill.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(acceptGeminiResult.ok).toBe(false);
+
+    if (!acceptGeminiResult.ok) {
+      expect(acceptGeminiResult.kind).toBe("permission-denied");
+      expect(acceptGeminiResult.message).toContain("~/.gemini/config/skills/");
+      expect(acceptGeminiResult.message).toContain("read_file(<abs-path>)");
+      expect(acceptGeminiResult.message).toContain('permissions: "auto"');
+    }
+
+    const autoResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "auto",
+      timeoutSeconds: 30,
+      promptText: "Use global skill.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(autoResult.ok).toBe(false);
+
+    if (!autoResult.ok) {
+      expect(autoResult.kind).toBe("permission-denied");
+      expect(autoResult.message).not.toContain("~/.gemini/config/skills/");
+    }
+
+    const writeResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "plan",
+      timeoutSeconds: 30,
+      promptText: "Write skill.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(writeResult.ok).toBe(false);
+
+    if (!writeResult.ok) {
+      expect(writeResult.kind).toBe("permission-denied");
+      expect(writeResult.message).not.toContain("~/.gemini/config/skills/");
+    }
+
+    const recommendedPathResult = await transport.promptTurn({
+      model: "gemini-4-hydrogen-low",
+      permissions: "plan",
+      timeoutSeconds: 30,
+      promptText: "Read recommended path.",
+      cwd: harness.rootDir,
+      auth: TOKEN_AUTH,
+      env: harness.env(),
+    });
+
+    expect(recommendedPathResult.ok).toBe(false);
+
+    if (!recommendedPathResult.ok) {
+      expect(recommendedPathResult.kind).toBe("permission-denied");
+      expect(recommendedPathResult.message).not.toContain(
+        "~/.gemini/config/skills/"
+      );
+    }
+
+    const invocations = harness
+      .readTranscript()
+      .filter((entry) => entry.kind === "invocation" && entry.mode === "acp");
+
+    for (const invocation of invocations) {
+      expect(invocation.args).not.toContain("--add-dir");
+    }
   });
 });

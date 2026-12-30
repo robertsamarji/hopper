@@ -612,6 +612,28 @@ const buildWorktreeFailurePipelineResult = (
         runContext: [],
       };
 
+const pipelineHasAutoPromptTurns = (pipeline: Pipeline): boolean => {
+  for (const step of pipeline.steps) {
+    if (step.type === "prompt") {
+      if (step.permissions === "auto") {
+        return true;
+      }
+
+      continue;
+    }
+
+    if (
+      (step.onSuccess.action === "prompt" &&
+        step.onSuccess.permissions === "auto") ||
+      (step.onFail.action === "prompt" && step.onFail.permissions === "auto")
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 const finalizeRunWorktree = async (
   provisionedWorktree: ProvisionedWorktree,
   workspace: ResolvedWorkspaceExecution,
@@ -696,6 +718,10 @@ export const createRunExecutionSession = async (
     ...storeOptions,
   });
 
+  const hasAutoPromptTurns = pipelineHasAutoPromptTurns(
+    options.selectedPipeline
+  );
+
   const fetchDefaultBranch = async (): Promise<string | null> =>
     await host.github.fetchDefaultBranch({
       repo: options.originRepo,
@@ -739,6 +765,7 @@ export const createRunExecutionSession = async (
       forceKillSignal: signals.forceKillSignal,
       redactor,
       fetchDefaultBranch,
+      checkMainRepoCustomizationShadowing: hasAutoPromptTurns,
       onNotice: host.tty.stderr,
     });
 
@@ -788,6 +815,7 @@ export const createRunExecutionSession = async (
       redactor,
       fetchDefaultBranch,
       runCommandProcess: host.shell.runCommandProcess,
+      checkMainRepoCustomizationShadowing: hasAutoPromptTurns,
       onNotice: host.tty.stderr,
     });
   };
@@ -903,7 +931,9 @@ export const createRunExecutionSession = async (
 
       executionCwd = provisionedWorktree.worktreePath;
       executionEnv = provisionedWorktree.env;
-      agyAddDirs = [provisionedWorktree.gitCommonDir];
+      agyAddDirs = hasAutoPromptTurns
+        ? [provisionedWorktree.gitCommonDir]
+        : undefined;
     }
 
     const initialState =
