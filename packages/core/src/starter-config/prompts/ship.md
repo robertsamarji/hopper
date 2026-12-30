@@ -75,5 +75,10 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
      - Once merged, fetch and return to `<base>`: `git fetch origin <base> && git checkout <base> && git pull --ff-only`.
 3. **If any criterion is `BLOCKED`, or if CI/merge fails**:
    - Leave the PR open (never use `--admin`) and report the exact blocker or failure.
+   - Perform a best-effort triage label handoff on `#{{issue.number}}`:
+     - Inspect the issue's current labels (`gh issue view {{issue.number}} --json labels --jq '[.labels[].name]'`) and remove `ready-for-agent` (`gh issue edit {{issue.number}} --remove-label "ready-for-agent"`) only if it is present on the issue.
+     - Check whether `ready-for-human` already exists in the repository (`gh api repos/{owner}/{repo}/labels/ready-for-human`) and add `ready-for-human` (`gh issue edit {{issue.number}} --add-label "ready-for-human"`) only if that label exists.
+     - This label swap is best-effort: never create missing labels (never run `gh label create`) and never fail or abort `ship` if either label is absent or cannot be updated.
+   - Post a concise comment on `#{{issue.number}}` (via `gh issue comment {{issue.number}} --body-file - <<'EOF'`) linking the open pull request and summarizing the exact blocker or failure.
    - If `HOPPER_WORKSPACE_MODE=worktree`, stay on the pushed ticket branch and skip `git checkout <base> && git pull --ff-only`.
    - If `HOPPER_WORKSPACE_MODE=in-place` (or unset) and `git status --porcelain` is empty, fetch and return to `<base>`: `git fetch origin <base> && git checkout <base> && git pull --ff-only`.

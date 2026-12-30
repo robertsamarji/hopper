@@ -56,6 +56,21 @@ const collectConfigFilePromptPaths = (config: HopperConfig): Set<string> => {
   return paths;
 };
 
+const loadShipPrompts = async (): Promise<[string | undefined, string]> => {
+  const repoRoot = path.resolve(import.meta.dir, "../../../..");
+
+  const starterShip = getStarterConfigPromptAssets().find(
+    (asset) => asset.relativePath === ".hopper/prompts/ship.md"
+  )?.content;
+
+  const repoShip = await readFile(
+    path.join(repoRoot, ".hopper/prompts/ship.md"),
+    "utf-8"
+  );
+
+  return [starterShip, repoShip];
+};
+
 describe("resolveStarterDefaultPipeline", () => {
   it("exports canonical pipeline names and resolves exact case-sensitive aliases", () => {
     expect(STARTER_CONFIG_ISOLATED_PIPELINE).toBe(
@@ -687,16 +702,7 @@ describe("buildStarterConfig", () => {
   });
 
   it("requires piping PR bodies via stdin (--body-file -) with a single-quoted heredoc in Starter Config and repository ship prompts", async () => {
-    const repoRoot = path.resolve(import.meta.dir, "../../../..");
-
-    const starterShip = getStarterConfigPromptAssets().find(
-      (asset) => asset.relativePath === ".hopper/prompts/ship.md"
-    )?.content;
-
-    const repoShip = await readFile(
-      path.join(repoRoot, ".hopper/prompts/ship.md"),
-      "utf-8"
-    );
+    const [starterShip, repoShip] = await loadShipPrompts();
 
     for (const content of [starterShip, repoShip]) {
       expect(content).toBeDefined();
@@ -713,6 +719,34 @@ describe("buildStarterConfig", () => {
       expect(content).not.toContain("--body-file <path>");
       expect(content).not.toContain("Write the PR body to a temporary file");
       expect(content).not.toContain("write_file");
+    }
+  });
+
+  it("instructs best-effort triage label swap and blocker comment when ship leaves a PR unmerged", async () => {
+    const [starterShip, repoShip] = await loadShipPrompts();
+
+    for (const content of [starterShip, repoShip]) {
+      expect(content).toBeDefined();
+
+      const unmergedSection = content?.split(
+        "3. **If any criterion is `BLOCKED`, or if CI/merge fails**:"
+      )[1];
+
+      expect(unmergedSection).toBeDefined();
+      expect(unmergedSection).toContain("ready-for-agent");
+      expect(unmergedSection).toContain("--remove-label");
+      expect(unmergedSection).toContain("only if it is present on the issue");
+      expect(unmergedSection).toContain("ready-for-human");
+      expect(unmergedSection).toContain("--add-label");
+      expect(unmergedSection).toContain("only if that label exists");
+      expect(unmergedSection).toContain("best-effort");
+      expect(unmergedSection).toContain("never create missing labels");
+      expect(unmergedSection).toContain("never fail or abort `ship`");
+      expect(unmergedSection).toContain("gh issue comment {{issue.number}}");
+      expect(unmergedSection).toContain("linking the open pull request");
+      expect(unmergedSection).toContain(
+        "summarizing the exact blocker or failure"
+      );
     }
   });
 
