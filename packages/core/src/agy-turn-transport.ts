@@ -655,7 +655,7 @@ const buildPermissionRemediationHint = (
     return 'Add `permissions.allow` rules in `agy` settings, verify whether your account supports `agy --mode auto` (Workspace/Enterprise accounts may fall back to `request-review`), or switch this step\'s `permissions` to `"dangerously-skip"`.';
   }
 
-  return "Check explicit `permissions.deny` rules in `agy` settings.";
+  return "Check explicit `permissions.deny` rules in `agy` settings as well as Workspace/Enterprise Admin Control ceilings (or permission requests offering no allow option).";
 };
 
 const buildPermissionDeniedMessage = (
@@ -1294,8 +1294,29 @@ const createAcpTwoStageTeardown = (
   return { clear, schedule, forceKill };
 };
 
+const findPermissionOptionId = (
+  options: readonly z.infer<typeof PermissionOptionSchema>[],
+  kind: "allow_once" | "allow_always" | "reject_once"
+): string | null => {
+  const match = options.find(
+    (opt) =>
+      opt.kind === kind &&
+      opt.optionId !== undefined &&
+      opt.optionId.trim().length > 0
+  );
+
+  return match?.optionId ?? null;
+};
+
+const findAutoApproveOptionId = (
+  options: readonly z.infer<typeof PermissionOptionSchema>[]
+): string | null =>
+  findPermissionOptionId(options, "allow_once") ??
+  findPermissionOptionId(options, "allow_always");
+
 const handleAcpPermissionRequest = (
   msg: JsonRpcMessage,
+  permissions: PromptPermissions,
   deniedActions: AgyDeniedAction[],
   redactor: SecretRedactor,
   sendJsonRpc: (payload: JsonObject) => void
@@ -1304,9 +1325,37 @@ const handleAcpPermissionRequest = (
     return;
   }
 
+  const requestId = msg.id;
+
+  const sendPermissionSelection = (optionId: string): void => {
+    sendJsonRpc({
+      id: requestId,
+      result: {
+        outcome: {
+          outcome: "selected",
+          optionId,
+        },
+      },
+    });
+  };
+
   const parsedParams = RequestPermissionParamsSchema.safeParse(
     msg.params ?? {}
   );
+
+  const permissionOptions = parsedParams.success
+    ? (parsedParams.data.options ?? [])
+    : [];
+
+  if (permissions === "dangerously-skip") {
+    const approveOptionId = findAutoApproveOptionId(permissionOptions);
+
+    if (approveOptionId !== null) {
+      sendPermissionSelection(approveOptionId);
+
+      return;
+    }
+  }
 
   const toolCall = parsedParams.success
     ? parsedParams.data.toolCall
@@ -1320,23 +1369,10 @@ const handleAcpPermissionRequest = (
     display_name: redactor.redact(rawDisplayName),
   });
 
-  const permissionOptions = parsedParams.success
-    ? (parsedParams.data.options ?? [])
-    : [];
-
   const rejectOption =
-    permissionOptions.find((opt) => opt.kind === "reject_once")?.optionId ??
-    "deny";
+    findPermissionOptionId(permissionOptions, "reject_once") ?? "deny";
 
-  sendJsonRpc({
-    id: msg.id,
-    result: {
-      outcome: {
-        outcome: "selected",
-        optionId: rejectOption,
-      },
-    },
-  });
+  sendPermissionSelection(rejectOption);
 };
 
 const isAgySoftQuotaWarningBanner = (trimmedResponse: string): boolean => {
@@ -1858,6 +1894,7 @@ const settleAcpPendingResponse = (
 
 const createAcpLineDispatcher =
   (ctx: {
+    permissions: PromptPermissions;
     state: AcpSessionState;
     redactor: SecretRedactor;
     sendJsonRpc: (payload: JsonObject) => void;
@@ -1885,6 +1922,7 @@ const createAcpLineDispatcher =
     if (msg.method === "session/request_permission") {
       handleAcpPermissionRequest(
         msg,
+        ctx.permissions,
         ctx.state.deniedActions,
         ctx.redactor,
         ctx.sendJsonRpc
@@ -2067,6 +2105,7 @@ const runAcpPromptTurn = async (
   });
 
   const handleIncomingLine = createAcpLineDispatcher({
+    permissions: options.permissions,
     state,
     redactor,
     sendJsonRpc,

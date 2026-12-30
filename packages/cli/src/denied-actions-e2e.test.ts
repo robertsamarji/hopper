@@ -505,4 +505,179 @@ describe("denied_actions end-to-end surfacing", () => {
       store.close();
     }
   });
+
+  test('auto-approves session/request_permission end-to-end under permissions: "dangerously-skip" with clean Run Store status and no stderr warnings', async () => {
+    const projectDir = makeTempProject(
+      makePromptPipelineConfig("dangerously-skip")
+    );
+
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-ds-approved",
+          permissionRequests: [
+            {
+              id: "perm-allow-once",
+              name: "write_file",
+              title: "WriteFile",
+              options: [
+                { optionId: "allow-once-id", kind: "allow_once" },
+                { optionId: "reject-once-id", kind: "reject_once" },
+              ],
+            },
+            {
+              id: "perm-allow-always",
+              name: "command",
+              title: "Bash",
+              options: [
+                { optionId: "allow-always-id", kind: "allow_always" },
+                { optionId: "reject-once-id", kind: "reject_once" },
+              ],
+            },
+          ],
+          finalChunks: ["Shipped pull request cleanly."],
+        },
+      ],
+    });
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["135"], {}, fake.host);
+
+      expect(result.exitCode).toBe(0);
+      expect(fake.stderrLines).toEqual([]);
+
+      const runs = store.listRuns();
+      expect(runs).toHaveLength(1);
+      const runId = runs[0]?.id ?? "";
+
+      const saved = store.getRun(runId);
+      expect(saved).not.toBeNull();
+
+      if (saved !== null) {
+        expect(saved.status).toBe("succeeded");
+        expect(saved.steps).toHaveLength(1);
+        expect(saved.steps[0]?.detail.stepType).toBe("prompt");
+
+        if (saved.steps[0]?.detail.stepType === "prompt") {
+          expect(saved.steps[0].detail.conversationId).toBe("conv-ds-approved");
+          expect(saved.steps[0].detail.failure).toBeNull();
+          expect(saved.steps[0].detail.response?.text).toBe(
+            "Shipped pull request cleanly."
+          );
+        }
+      }
+
+      const permissionReplies = harness
+        .readTranscript()
+        .filter(
+          (entry) =>
+            entry.kind === "wire" &&
+            entry.direction === "in" &&
+            (entry.message.id === "perm-allow-once" ||
+              entry.message.id === "perm-allow-always")
+        )
+        .map((entry) => (entry.kind === "wire" ? entry.message.result : null));
+
+      expect(permissionReplies).toEqual([
+        { outcome: { outcome: "selected", optionId: "allow-once-id" } },
+        { outcome: { outcome: "selected", optionId: "allow-always-id" } },
+      ]);
+    } finally {
+      harness.cleanup();
+      store.close();
+    }
+  });
+
+  test('fails with permission-denied and updated remediation hint under permissions: "dangerously-skip" when no allow option is offered', async () => {
+    const projectDir = makeTempProject(
+      makePromptPipelineConfig("dangerously-skip")
+    );
+
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-ds-denied",
+          permissionRequests: [
+            {
+              id: "perm-deny-only",
+              name: "command",
+              title: "Bash",
+              options: [{ optionId: "reject-only", kind: "reject_once" }],
+            },
+          ],
+          finalChunks: ["Denied by admin policy."],
+        },
+      ],
+    });
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["135"], {}, fake.host);
+
+      expect(result.exitCode).toBe(1);
+
+      const liveOutput = fake.stdoutLines.join("\n");
+      expect(liveOutput).toContain('permissions: "dangerously-skip"');
+      expect(liveOutput).toContain("permissions.deny");
+      expect(liveOutput).toContain("Workspace/Enterprise Admin Control");
+
+      const runId = store.listRuns()[0]?.id ?? "";
+      const saved = store.getRun(runId);
+      expect(saved).not.toBeNull();
+
+      if (saved !== null) {
+        expect(saved.status).toBe("failed");
+        expect(saved.steps).toHaveLength(1);
+
+        if (saved.steps[0]?.detail.stepType === "prompt") {
+          expect(saved.steps[0].detail.failure?.kind).toBe("permission-denied");
+          expect(saved.steps[0].detail.failure?.deniedActions).toEqual([
+            { action: "command", display_name: "Bash" },
+          ]);
+        }
+      }
+    } finally {
+      harness.cleanup();
+      store.close();
+    }
+  });
 });
