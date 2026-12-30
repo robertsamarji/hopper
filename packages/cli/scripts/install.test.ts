@@ -283,6 +283,7 @@ describe("install.sh", () => {
       HOPPER_VERSION: undefined,
     });
 
+    expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
     expect(server.requests).toEqual([
       `/latest/download/${fixture.archiveName}`,
@@ -521,6 +522,8 @@ exit 1
       "uname",
       "mktemp",
       "tar",
+      "gzip",
+      "gunzip",
       "chmod",
       "mv",
       "cp",
@@ -573,10 +576,14 @@ exit 1
       HOPPER_INSTALL_DIR: installDir,
     });
 
+    expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
     expect(server.requests).toEqual([
       `/latest/download/${fixture.archiveName}`,
       "/latest/download/checksums.txt",
     ]);
+    expect(await readInstalledVersion(path.join(installDir, "hopper"))).toBe(
+      "hopper 0.1.0"
+    );
   });
 });
