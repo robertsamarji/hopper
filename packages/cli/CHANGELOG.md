@@ -1,5 +1,16 @@
 # @hopper/cli
 
+## 0.4.0
+
+### Minor Changes
+
+- Auto-approve `agy acp` permission requests when `dangerously-skip` is enabled and pipe `ship` PR bodies via stdin to avoid argument-length and escaping issues.
+
+### Patch Changes
+
+- Updated dependencies
+  - @hopper/core@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes
