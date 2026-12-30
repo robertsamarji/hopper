@@ -1,5 +1,13 @@
 # @hopper/cli
 
+## 0.4.1
+
+### Patch Changes
+
+- Verify squash- and rebase-merged worktrees via 3-way merge against `origin/<base>` when the base branch advances, and poll process group exit after child close.
+- Updated dependencies
+  - @hopper/core@0.4.1
+
 ## 0.4.0
 
 ### Minor Changes
