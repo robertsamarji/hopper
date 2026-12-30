@@ -680,4 +680,87 @@ describe("denied_actions end-to-end surfacing", () => {
       store.close();
     }
   });
+
+  test('surfaces the targeted global-skill remediation hint end-to-end under permissions: "plan" without passing global skill directories via --add-dir', async () => {
+    const projectDir = makeTempProject(makePromptPipelineConfig("plan"));
+    const store = createRunStore({ dbPath: path.join(projectDir, "runs.db") });
+
+    const harness = createFakeAgyHarness({
+      acpTurns: [
+        {
+          sessionId: "conv-global-skill-deny",
+          permissionRequests: [
+            {
+              name: "read_file",
+              title: "Read /Users/alice/.agents/skills/my-skill/SKILL.md",
+            },
+          ],
+          finalChunks: ["Permission denied reading global skill."],
+        },
+      ],
+    });
+
+    const fake = createFakeRunHost({
+      cwd: projectDir,
+      env: harness.env(),
+      tty: { stdoutIsTTY: false },
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () => await Promise.resolve({ kind: "gh-cli" }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext() }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: createAgyTurnTransport(),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["135"], {}, fake.host);
+
+      expect(result.exitCode).toBe(1);
+
+      const liveOutput = fake.stdoutLines.join("\n");
+      expect(liveOutput).toContain("~/.gemini/config/skills/");
+      expect(liveOutput).toContain("permissions.allow");
+      expect(liveOutput).toContain("read_file(<abs-path>)");
+      expect(liveOutput).toContain('permissions: "auto"');
+
+      const acpInvocation = harness
+        .readTranscript()
+        .find((entry) => entry.kind === "invocation" && entry.mode === "acp");
+
+      expect(
+        acpInvocation?.kind === "invocation" ? acpInvocation.args : []
+      ).not.toContain("--add-dir");
+
+      const runId = store.listRuns()[0]?.id ?? "";
+      const show = inspectRunShow(store, runId);
+      expect(show.plainText).toContain("Failure (permission-denied):");
+      expect(show.plainText).toContain("~/.gemini/config/skills/");
+      expect(show.plainText).toContain("read_file(<abs-path>)");
+
+      const saved = store.getRun(runId);
+      expect(saved).not.toBeNull();
+
+      if (saved !== null) {
+        expect(saved.status).toBe("failed");
+
+        const rows = buildAccordionRows(
+          saved,
+          buildDefaultExpandedNodes(saved)
+        );
+
+        const failureRow = rows.find((row) => row.id === "step:1:failure");
+        expect(failureRow?.expanded).toBe(true);
+        expect(failureRow?.bodyText).toContain("~/.gemini/config/skills/");
+      }
+    } finally {
+      harness.cleanup();
+      store.close();
+    }
+  });
 });

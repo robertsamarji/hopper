@@ -43,6 +43,18 @@ const FALLBACK_BASE_BRANCH = "main";
 const UNSAFE_PATH_SEGMENT_PATTERN = /[^A-Za-z0-9._-]+/gu;
 const ORIGIN_PREFIX = "origin/";
 const SHELL_SAFE_TOKEN_PATTERN = /^[A-Za-z0-9_./:-]+$/u;
+const LINE_SPLIT_PATTERN = /\r?\n/u;
+const GIT_PORCELAIN_STATUS_PREFIX_LENGTH = 3;
+const MAX_SHADOWING_NOTICE_PATHS = 5;
+
+const AGY_CUSTOMIZATION_PATHS = [
+  ".agents/skills",
+  ".agent/skills",
+  "_agents/skills",
+  "_agent/skills",
+  ".agents/skills.json",
+  "AGENTS.md",
+] as const;
 
 export interface ProvisionWorktreeOptions {
   projectRoot: string;
@@ -58,6 +70,7 @@ export interface ProvisionWorktreeOptions {
   redactor: SecretRedactor;
   fetchDefaultBranch: () => Promise<string | null>;
   runCommandProcess?: ShellCommandProcessRunner;
+  checkMainRepoCustomizationShadowing?: boolean;
   onNotice: (line: string) => void;
 }
 
@@ -73,6 +86,7 @@ export interface AttachWorktreeOptions {
   forceKillSignal?: AbortSignal;
   redactor: SecretRedactor;
   fetchDefaultBranch: () => Promise<string | null>;
+  checkMainRepoCustomizationShadowing?: boolean;
   onNotice: (line: string) => void;
 }
 
@@ -1265,6 +1279,113 @@ const runWorktreeSetupCommand = async (options: {
   };
 };
 
+const parsePorcelainStatusPaths = (stdout: string): string[] => {
+  const paths: string[] = [];
+
+  for (const line of stdout.split(LINE_SPLIT_PATTERN)) {
+    if (line.length <= GIT_PORCELAIN_STATUS_PREFIX_LENGTH) {
+      continue;
+    }
+
+    const rawPath = line.slice(GIT_PORCELAIN_STATUS_PREFIX_LENGTH).trim();
+
+    if (rawPath.length > 0) {
+      paths.push(rawPath);
+    }
+  }
+
+  return paths;
+};
+
+const formatShadowedPathsSummary = (paths: readonly string[]): string => {
+  if (paths.length <= MAX_SHADOWING_NOTICE_PATHS) {
+    return paths.join(", ");
+  }
+
+  const shown = paths.slice(0, MAX_SHADOWING_NOTICE_PATHS).join(", ");
+  const remaining = paths.length - MAX_SHADOWING_NOTICE_PATHS;
+
+  return `${shown}, and ${remaining} more`;
+};
+
+const maybeWarnMainRepoCustomizationShadowing = async (
+  ctx: Pick<
+    WorktreeLifecycleContext,
+    "projectRoot" | "baseBranch" | "gitEnv" | "redactor" | "onNotice"
+  >,
+  options: {
+    checkMainRepoCustomizationShadowing?: boolean;
+    signal?: AbortSignal;
+    forceKillSignal?: AbortSignal;
+  }
+): Promise<void> => {
+  if (options.checkMainRepoCustomizationShadowing !== true) {
+    return;
+  }
+
+  const diverged = new Set<string>();
+
+  const statusResult = await runGit({
+    args: [
+      "status",
+      "--porcelain",
+      "--ignored=matching",
+      "--",
+      ...AGY_CUSTOMIZATION_PATHS,
+    ],
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+  });
+
+  if (statusResult.status === "exited" && statusResult.exitCode === 0) {
+    for (const entry of parsePorcelainStatusPaths(statusResult.stdout)) {
+      diverged.add(entry);
+    }
+  }
+
+  if (isAnySignalAborted(options.signal, options.forceKillSignal)) {
+    return;
+  }
+
+  const diffResult = await runGit({
+    args: [
+      "diff",
+      "--name-only",
+      `origin/${ctx.baseBranch}`,
+      "--",
+      ...AGY_CUSTOMIZATION_PATHS,
+    ],
+    cwd: ctx.projectRoot,
+    env: ctx.gitEnv,
+    signal: options.signal,
+    forceKillSignal: options.forceKillSignal,
+  });
+
+  if (diffResult.status === "exited" && diffResult.exitCode === 0) {
+    for (const line of diffResult.stdout.split(LINE_SPLIT_PATTERN)) {
+      const trimmed = line.trim();
+
+      if (trimmed.length > 0) {
+        diverged.add(trimmed);
+      }
+    }
+  }
+
+  if (diverged.size === 0) {
+    return;
+  }
+
+  const sortedPaths = [...diverged].toSorted();
+
+  ctx.onNotice(
+    ctx.redactor.redact(
+      `Notice: Main checkout has customization differences from origin/${ctx.baseBranch} (${formatShadowedPathsSummary(sortedPaths)}). During permissions: "auto" turns in worktree mode, agy 1.6.5 --add-dir upward traversal will shadow worktree copies with the main checkout's files.`
+    )
+  );
+};
+
 export const provisionWorktree = async (
   options: ProvisionWorktreeOptions
 ): Promise<ProvisionWorktreeResult> => {
@@ -1450,6 +1571,8 @@ export const provisionWorktree = async (
     keepWorktree: options.keepWorktree,
     cleanup: options.worktreeConfig.cleanup,
   });
+
+  await maybeWarnMainRepoCustomizationShadowing(lifecycleCtx, options);
 
   return {
     ok: true,
@@ -1641,6 +1764,8 @@ export const attachWorktree = async (
     keepWorktree: options.keepWorktree,
     cleanup: options.worktreeConfig.cleanup,
   });
+
+  await maybeWarnMainRepoCustomizationShadowing(lifecycleCtx, options);
 
   return {
     ok: true,

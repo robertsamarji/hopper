@@ -366,7 +366,6 @@ interface AgyTurnBaseOptions {
   cwd: string;
   auth: ResolvedGitHubAuth;
   env?: NodeJS.ProcessEnv;
-  addDirs?: readonly string[];
   signal?: AbortSignal;
   forceKillSignal?: AbortSignal;
   cancelGracePeriodMs?: number;
@@ -377,6 +376,7 @@ interface AgyTurnBaseOptions {
 export interface AgyPromptTurnOptions extends AgyTurnBaseOptions {
   permissions: PromptPermissions;
   promptText: string;
+  addDirs?: readonly string[];
   conversationId?: string;
   onSessionEstablished?: (sessionId: string) => void | Promise<void>;
   onAgentQuestion?: (
@@ -644,11 +644,42 @@ export const formatDeniedActionsSummary = (
   return parts.join(", ");
 };
 
+const GLOBAL_SKILL_READ_ACTIONS = new Set(["read_file", "read"]);
+
+const GLOBAL_SKILL_PERMISSION_REMEDIATION_HINT =
+  'For user-global skills under `.agents/skills/` or `.gemini/skills/`, install them under `~/.gemini/config/skills/` (the Antigravity-recommended shared path), add `read_file(<abs-path>)` to `permissions.allow` in `agy` `settings.json`, or switch the Step to `permissions: "auto"`.';
+
+const hasGlobalSkillReadDenial = (
+  deniedActions: readonly AgyDeniedAction[]
+): boolean =>
+  deniedActions.some((entry) => {
+    const action = entry.action?.trim().toLowerCase() ?? "";
+
+    if (!GLOBAL_SKILL_READ_ACTIONS.has(action)) {
+      return false;
+    }
+
+    const displayName = (entry.display_name ?? "").replaceAll("\\", "/");
+
+    return (
+      displayName.includes(".agents/skills/") ||
+      displayName.includes(".gemini/skills/")
+    );
+  });
+
 const buildPermissionRemediationHint = (
-  permissions: PromptPermissions
+  permissions: PromptPermissions,
+  deniedActions: readonly AgyDeniedAction[]
 ): string => {
   if (permissions === "plan" || permissions === "accept-edits") {
-    return 'Switch this step\'s `permissions` to `"auto"` (or `"dangerously-skip"`) in Hopper Config, or add `permissions.allow` rules in `agy` settings.';
+    const baseHint =
+      'Switch this step\'s `permissions` to `"auto"` (or `"dangerously-skip"`) in Hopper Config, or add `permissions.allow` rules in `agy` settings.';
+
+    if (hasGlobalSkillReadDenial(deniedActions)) {
+      return `${baseHint} ${GLOBAL_SKILL_PERMISSION_REMEDIATION_HINT}`;
+    }
+
+    return baseHint;
   }
 
   if (permissions === "auto") {
@@ -664,7 +695,7 @@ const buildPermissionDeniedMessage = (
   redactor: SecretRedactor
 ): string => {
   const summary = formatDeniedActionsSummary(deniedActions);
-  const hint = buildPermissionRemediationHint(permissions);
+  const hint = buildPermissionRemediationHint(permissions, deniedActions);
 
   return redactor.redact(
     `\`agy\` prompt turn denied actions under \`permissions: "${permissions}"\`: ${summary}. ${hint}`
@@ -917,8 +948,10 @@ const buildAgyAcpArgs = (
       ? ["agy", "acp", "--dangerously-skip-permissions"]
       : ["agy", "acp"];
 
-  for (const dir of addDirs ?? []) {
-    args.push("--add-dir", dir);
+  if (permissions === "auto") {
+    for (const dir of addDirs ?? []) {
+      args.push("--add-dir", dir);
+    }
   }
 
   return args;
@@ -2325,32 +2358,24 @@ const runAcpPromptTurn = async (
 const buildIsolatedSummarizeArgs = (
   options: Pick<
     AgySummarizeTurnOptions,
-    "model" | "timeoutSeconds" | "conversationId" | "addDirs"
+    "model" | "timeoutSeconds" | "conversationId"
   >
-): string[] => {
-  const args = [
-    "agy",
-    "--input-format",
-    "text",
-    "--output-format",
-    "json",
-    "--disable-slash-commands",
-    "--model",
-    options.model,
-    "--print-timeout",
-    `${options.timeoutSeconds}s`,
-    "--mode",
-    "auto",
-    "--conversation",
-    options.conversationId,
-  ];
-
-  for (const dir of options.addDirs ?? []) {
-    args.push("--add-dir", dir);
-  }
-
-  return args;
-};
+): string[] => [
+  "agy",
+  "--input-format",
+  "text",
+  "--output-format",
+  "json",
+  "--disable-slash-commands",
+  "--model",
+  options.model,
+  "--print-timeout",
+  `${options.timeoutSeconds}s`,
+  "--mode",
+  "auto",
+  "--conversation",
+  options.conversationId,
+];
 
 const defaultAgyPrintProcessRunner: AgyPrintProcessRunner = async (
   args,
