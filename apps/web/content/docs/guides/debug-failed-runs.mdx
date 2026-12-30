@@ -65,13 +65,17 @@ When a **Run** fails with [`retry-exhausted`](/docs/reference/cli/overview#failu
 
 ### `permission-denied`
 
-When a **Run** fails with [`permission-denied`](/docs/reference/cli/overview#failure-kinds), `agy` requested an interactive tool permission that is disallowed by the **Step**'s configured [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode), so Hopper auto-rejected the request and failed the turn.
+A **Run** fails with [`permission-denied`](/docs/reference/cli/overview#failure-kinds) when Hopper rejects an interactive `session/request_permission` prompt from `agy`. Under [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), and [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto), every interactive prompt is rejected. Under [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip), Hopper rejects only when `agy` offers no allow option.
 
-1. Inspect the failing **Step**'s [`permissions`](/docs/reference/config/pipelines-and-steps#permissions) value and failure message via [`hopper runs show`](/docs/reference/cli/runs#runs-show) with [`--format`](/docs/reference/cli/runs#--format) `json`.
-2. Match the **Permission Mode** to what the **Step** actually needs:
-   - `"plan"` denies shell commands (including `git` and `gh`). Use `"auto"` if the **Step** runs shell commands inside the OS sandbox.
-   - `"accept-edits"` allows workspace file edits only. Use `"auto"` if the **Step** runs local tools.
-   - `"auto"` runs inside `agy`'s OS sandbox. Use `"dangerously-skip"` only for **Steps** that require outbound network access blocked by the sandbox (such as `git push` and `gh pr create` in `ship`).
+1. Inspect the failing **Step**'s [`permissions`](/docs/reference/config/pipelines-and-steps#permissions) value, `deniedActions`, and failure message via [`hopper runs show`](/docs/reference/cli/runs#runs-show) with [`--format`](/docs/reference/cli/runs#--format) `json`.
+2. Match the [Permission Mode](/docs/learn/steps-and-control-flow#permission-mode) to what the **Step** needs:
+   - [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan) denies shell commands (including `git` and `gh`). Use [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) if the **Step** runs shell commands inside the OS sandbox.
+   - [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits) allows workspace file edits only. Use [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) if the **Step** runs local tools.
+   - [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto) runs inside `agy`'s OS sandbox. Add `permissions.allow` rules in `agy` settings, verify whether your account supports `agy --mode auto`, or switch to [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip) for **Steps** that need outbound network access (such as `git push` and `gh pr create` in `ship`).
+3. If the failing **Step** already uses [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip), check the three causes that still trigger `permission-denied` (see [`permissions: "dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip)):
+   - **Explicit `permissions.deny` rules**: Check your user or project `agy` settings for `permissions.deny` rules blocking the tool or command in `deniedActions`.
+   - **Google Workspace/Enterprise Admin Control ceilings**: Organization policies can cap what `--dangerously-skip-permissions` may run. Verify whether an admin ceiling blocks the requested tool.
+   - **Permission prompt offering no allow option**: If `agy` sent a `session/request_permission` request with only `reject_once`, empty options, or malformed parameters, Hopper rejects it rather than fabricating an allow option ID. Check the `deniedActions` entry and adjust the prompt or `agy` policy so the tool is permitted.
 
 ### Preserved worktrees and dirty or unpushed exits
 
