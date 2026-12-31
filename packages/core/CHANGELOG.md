@@ -1,5 +1,11 @@
 # @hopper/core
 
+## 0.6.1
+
+### Patch Changes
+
+- Strip `HOPPER_BASE_BRANCH` in in-place Runs and harden worktree tests (#353).
+
 ## 0.6.0
 
 ### Minor Changes
