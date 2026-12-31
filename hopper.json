@@ -121,7 +121,7 @@
             "action": "prompt",
             "model": "gemini-4-neon-medium",
             "permissions": "auto",
-            "timeoutSeconds": 300,
+            "timeoutSeconds": 600,
             "prompt": {
               "source": "file",
               "path": ".hopper/prompts/fix-checks.md"
@@ -275,7 +275,7 @@
             "action": "prompt",
             "model": "gemini-4-neon-medium",
             "permissions": "auto",
-            "timeoutSeconds": 300,
+            "timeoutSeconds": 600,
             "prompt": {
               "source": "file",
               "path": ".hopper/prompts/fix-checks.md"
@@ -386,7 +386,7 @@
             "action": "prompt",
             "model": "gemini-4-neon-medium",
             "permissions": "auto",
-            "timeoutSeconds": 300,
+            "timeoutSeconds": 600,
             "prompt": {
               "source": "file",
               "path": ".hopper/prompts/fix-checks.md"
@@ -504,7 +504,7 @@
             "action": "prompt",
             "model": "gemini-4-neon-medium",
             "permissions": "auto",
-            "timeoutSeconds": 300,
+            "timeoutSeconds": 600,
             "prompt": {
               "source": "file",
               "path": ".hopper/prompts/fix-checks.md"
