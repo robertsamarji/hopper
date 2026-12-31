@@ -10,6 +10,7 @@ import {
   MARKETING_NAV_LINKS,
   PIPELINE_STAGES,
   SAFETY_GUARANTEES,
+  SAMPLE_GITHUB_ISSUE,
 } from "./marketing-data";
 
 const FORBIDDEN_DRIFT_PATTERNS = [
@@ -81,7 +82,7 @@ describe("marketing data contract", () => {
     ]);
   });
 
-  it("splits Pipeline stages into You Decide and Automated by Hopper with Checks & Tests selected by default", () => {
+  it("splits Pipeline stages into a GitHub Issue and Automated by Hopper with Checks & Tests selected by default", () => {
     const humanStages = PIPELINE_STAGES.filter(
       (stage) => stage.owner === "human"
     );
@@ -91,9 +92,7 @@ describe("marketing data contract", () => {
     );
 
     expect(humanStages.map((stage) => stage.label)).toEqual([
-      "Grill",
-      "To Spec",
-      "To Tickets",
+      SAMPLE_GITHUB_ISSUE.title,
     ]);
     expect(hopperStages.map((stage) => stage.label)).toEqual([
       "Implement",
