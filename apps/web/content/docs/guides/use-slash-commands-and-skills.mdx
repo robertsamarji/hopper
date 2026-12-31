@@ -37,7 +37,7 @@ To activate one or more **Slash Commands** for a specific turn, declare [`slashC
 }
 ```
 
-Prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) (`onSuccess` or `onFail` with [`action: "prompt"`](/docs/reference/config/outcome-handlers#handler-prompt)) accept the same optional [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) field:
+Prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) ([`onSuccess`](/docs/reference/config/pipelines-and-steps#onsuccess) or [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) with [`action: "prompt"`](/docs/reference/config/outcome-handlers#handler-prompt)) accept the same optional [`slashCommands`](/docs/reference/config/pipelines-and-steps#slashcommands) field:
 
 ```json schema="OnFailPromptHandlerSchema"
 {
@@ -91,7 +91,7 @@ When an attended **Pipeline** declares `"/browser"` in [`slashCommands`](/docs/r
 
 ## 3. Keep locally installed skills reliable across Workspaces
 
-Locally installed skills require zero **Hopper Config** declarations—`agy` discovers them automatically—but path placement matters under stricter **Permission Modes** and [`workspace.mode: "worktree"`](/docs/reference/config/workspace#mode-worktree):
+Locally installed skills require zero [Hopper Config](/docs/learn/hopper-config-and-preflight#hopper-config) declarations—`agy` discovers them automatically—but path placement matters under stricter **Permission Modes** and [`workspace.mode: "worktree"`](/docs/reference/config/workspace#mode-worktree):
 
 - **User-global skills**: Install shared personal skills under `~/.gemini/config/skills/` (the Antigravity-recommended shared path), which `agy` can read across [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan), [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits), [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto), and [`"dangerously-skip"`](/docs/reference/config/pipelines-and-steps#permissions-dangerously-skip). Skills placed under `~/.agents/skills/` or `~/.gemini/skills/` can fail with `permission-denied` under [`"plan"`](/docs/reference/config/pipelines-and-steps#permissions-plan) or [`"accept-edits"`](/docs/reference/config/pipelines-and-steps#permissions-accept-edits) unless you allow them explicitly or switch to [`"auto"`](/docs/reference/config/pipelines-and-steps#permissions-auto).
 - **Git-tracked repo-local skills**: Committed skills under `.agents/skills/` (and `.agents/skills.json`) are checked out into every linked worktree automatically.

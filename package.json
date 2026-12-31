@@ -26,6 +26,8 @@
     "rules:check": "bun scripts/sync-rules.ts --check",
     "schema:generate": "bun scripts/generate-schema.ts",
     "schema:check": "bun scripts/generate-schema.ts --check",
+    "docs:check": "bun scripts/docs-check/index.ts",
+    "docs:urls:update": "bun scripts/docs-check/update-urls.ts",
     "clean": "turbo run clean && rm -rf node_modules",
     "changeset": "changeset",
     "version": "changeset version",
@@ -42,6 +44,7 @@
     "chrome-devtools-mcp": "1.17.0",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-tsdoc": "^0.5.4",
+    "next-validate-link": "^1.6.8",
     "turbo": "latest",
     "typescript": "^7.1.2",
     "ultracite": "8.4.0"

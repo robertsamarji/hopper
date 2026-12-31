@@ -50,6 +50,9 @@ jobs:
       - name: Run tests
         run: bun run test
 
+      - name: Verify documentation site
+        run: bun run docs:check
+
   web-build:
     name: Build @hopper/web
     runs-on: ubuntu-latest

@@ -896,15 +896,13 @@ export const createRunExecutionSession = async (
     let provisionedWorktree: ProvisionedWorktree | null = attachedWorktree;
     let executionCwd = options.projectRoot;
 
-    let executionEnv: NodeJS.ProcessEnv = {};
+    const { [HOPPER_BASE_BRANCH_ENV]: _omittedBaseBranch, ...restEnv } =
+      host.env;
 
-    for (const [key, value] of Object.entries(host.env)) {
-      if (key !== HOPPER_BASE_BRANCH_ENV) {
-        executionEnv[key] = value;
-      }
-    }
-
-    executionEnv[HOPPER_WORKSPACE_MODE_ENV] = "in-place";
+    let executionEnv: NodeJS.ProcessEnv = {
+      ...restEnv,
+      [HOPPER_WORKSPACE_MODE_ENV]: "in-place",
+    };
 
     let agyAddDirs: readonly string[] | undefined;
 

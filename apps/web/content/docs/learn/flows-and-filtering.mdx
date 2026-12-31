@@ -64,7 +64,7 @@ Expand the fold below to inspect a complete, validated `hopper.json` pairing thi
 
 <Accordions>
   <Accordion title="How Flow Filter precedence and single-issue warnings work">
-    All **Label** and **Issue Type** comparisons are case-insensitive, and exclusion rules always take precedence over [`includeLabels`](/docs/reference/config/flow-filter#includelabels). During [Preflight](/docs/learn/hopper-config-and-preflight#preflight), Hopper rejects duplicate entries inside `includeLabels.labels`, `excludeLabels.labels`, or `excludeIssueTypes.types`, as well as any **Label** that appears in both `includeLabels` and `excludeLabels`. When you run [`hopper issue`](/docs/reference/cli/issue) directly against a single issue that fails the **Flow Filter**, Hopper prints an exclusion warning and asks for confirmation rather than silently blocking your manual override.
+    All **Label** and **Issue Type** comparisons are case-insensitive, and exclusion rules always take precedence over [`includeLabels`](/docs/reference/config/flow-filter#includelabels). During [Preflight](/docs/learn/hopper-config-and-preflight#preflight), Hopper rejects duplicate entries inside `includeLabels.labels`, `excludeLabels.labels`, or `excludeIssueTypes.types`, as well as any **Label** that appears in both [`includeLabels`](/docs/reference/config/flow-filter#includelabels) and [`excludeLabels`](/docs/reference/config/flow-filter#excludelabels). When you run [`hopper issue`](/docs/reference/cli/issue) directly against a single issue that fails the **Flow Filter**, Hopper prints an exclusion warning and asks for confirmation rather than silently blocking your manual override.
   </Accordion>
 </Accordions>
 

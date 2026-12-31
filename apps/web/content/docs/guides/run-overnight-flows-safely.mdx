@@ -43,11 +43,11 @@ The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) 
 
 - Each **Run** executes in an isolated detached `git worktree` under `$XDG_STATE_HOME/hopper/worktrees/<owner>-<repo>/<run-slug>` starting from freshly fetched `origin/<base>`, so local edits in your main checkout never collide with overnight **Flows**.
 - After each **Run**, Hopper verifies that the worktree has no uncommitted changes and no unpushed commits relative to `origin/<base>` or upstream. Under `requireCleanExit: true`, a dirty or unpushed exit fails the **Run** instead of silently succeeding, and Hopper never deletes a dirty or unpushed worktree (even under `cleanup: "always"`).
-- Avoid passing `--in-place` for unattended overnight **Flows**. Use `--keep-worktree` only when you intentionally want to keep clean worktrees for inspection.
+- Avoid passing [`--in-place`](/docs/reference/cli/flow#--in-place) for unattended overnight **Flows**. Use [`--keep-worktree`](/docs/reference/cli/flow#--keep-worktree) only when you intentionally want to keep clean worktrees for inspection.
 
 ## 3. Remove Section 6 auto-merge from `.hopper/prompts/ship.md`
 
-The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) `ship` prompt merges the PR automatically in Section 6 when zero acceptance criteria are `BLOCKED`. To wake up to open PRs instead, replace Section 6 in `.hopper/prompts/ship.md` with a PR-only return step that respects `HOPPER_WORKSPACE_MODE` and `HOPPER_BASE_BRANCH`:
+The [Starter Config](/docs/learn/environment-and-starter-config#starter-config) `ship` prompt merges the PR automatically in Section 6 when zero acceptance criteria are `BLOCKED`. To wake up to open PRs instead, replace Section 6 in `.hopper/prompts/ship.md` with a PR-only return step that respects [`HOPPER_WORKSPACE_MODE`](/docs/reference/config/workspace#worktree-lifecycle) and [`HOPPER_BASE_BRANCH`](/docs/reference/config/workspace#worktree-lifecycle):
 
 ```markdown not-checked
 ## 6. Leave the Pull Request Open and Workspace-Aware Teardown

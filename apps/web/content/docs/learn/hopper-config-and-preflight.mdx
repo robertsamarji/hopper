@@ -27,7 +27,7 @@ Expand the fold below to inspect a complete, validated minimal `hopper.json`. Re
 
 <Accordions>
   <Accordion title="Config discovery, strict JSON, and editor autocomplete">
-    Hopper resolves `hopper.json` at `<git-root>/hopper.json` (falling back to `<cwd>/hopper.json` outside a Git repository). The file must be strict JSON with no comments or trailing commas. Adding the optional [`$schema`](/docs/reference/config/hopper-json#schema) field pointing to `schemas/hopper.v1.schema.json` enables Draft 2020-12 editor autocomplete and inline validation without affecting runtime behavior (Hopper never fetches the `$schema` URL at runtime).
+    Hopper resolves `hopper.json` at `<git-root>/hopper.json` (falling back to `<cwd>/hopper.json` outside a Git repository). The file must be strict JSON with no comments or trailing commas. Adding the optional [`$schema`](/docs/reference/config/hopper-json#schema) field pointing to `schemas/hopper.v1.schema.json` enables Draft 2020-12 editor autocomplete and inline validation without affecting runtime behavior (Hopper never fetches the [`$schema`](/docs/reference/config/hopper-json#schema) URL at runtime).
   </Accordion>
 </Accordions>
 

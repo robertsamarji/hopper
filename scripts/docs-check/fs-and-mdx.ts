@@ -3,6 +3,31 @@ import path from "node:path";
 
 export const FENCE_OPEN_PATTERN = /^[ \t]*```(?<header>[^\r\n]*)$/u;
 export const FENCE_CLOSE_PATTERN = /^[ \t]*```[ \t]*$/u;
+export const HEADING_LINE_PATTERN = /^#{1,6}\s/u;
+
+export interface StrippedFrontmatter {
+  readonly body: string;
+  readonly lineOffset: number;
+}
+
+export const stripFrontmatter = (mdx: string): StrippedFrontmatter => {
+  const lines = mdx.split(/\r?\n/u);
+
+  if (lines[0]?.trim() !== "---") {
+    return { body: mdx, lineOffset: 0 };
+  }
+
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i]?.trim() === "---") {
+      return {
+        body: lines.slice(i + 1).join("\n"),
+        lineOffset: i + 1,
+      };
+    }
+  }
+
+  return { body: mdx, lineOffset: 0 };
+};
 
 export const forEachNonFencedLine = (
   mdx: string,
