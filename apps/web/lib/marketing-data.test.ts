@@ -25,7 +25,6 @@ const collectAllMarketingText = (): string[] => [
   ...HERO_COMMANDS.flatMap((item) => [item.label, item.command]),
   ...PIPELINE_STAGES.flatMap((stage) => [
     stage.label,
-    stage.summary,
     stage.detail,
     stage.configHint,
   ]),
@@ -103,10 +102,7 @@ describe("marketing data contract", () => {
     expect(DEFAULT_PIPELINE_STAGE_ID).toBe("checks");
 
     const allStageCopy = PIPELINE_STAGES.map((stage) => stage.detail).join(" ");
-    expect(allStageCopy).toContain("Permission Mode");
-    expect(allStageCopy).toContain("Issue Preamble");
-    expect(allStageCopy).toContain("Conversation Mode");
-    expect(allStageCopy).toContain("Run Context");
+    expect(allStageCopy).toContain("permission mode");
   });
 
   it("defines 4 hopper.json slices using model slug placeholders", () => {

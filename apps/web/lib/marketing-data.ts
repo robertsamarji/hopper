@@ -61,7 +61,6 @@ export interface PipelineStageDetail {
   label: string;
   owner: "human" | "hopper";
   kind: "issue" | "prompt" | "command" | "ship";
-  summary: string;
   detail: string;
   configHint: string;
 }
@@ -71,12 +70,11 @@ export const PIPELINE_STAGES = [
     configHint:
       'includeLabels: ["ready-for-agent"],\nskipParentIssues: true,\nskipBlockedIssues: true,\nskipIssuesWithOpenPr: true',
     detail:
-      "Hopper matches eligible open issues and runs a pipeline of AI agent prompt and shell command steps that you've configured against them. In isolated mode, it injects the issue, its parent (if extant) and prior step summaries as context into every prompt step. In shared mode, it injects that issue context into the first prompt step and subsequent prompt steps share a single conversation.",
+      "Hopper matches eligible open issues and runs a pipeline of AI agent prompt and shell command steps that you've configured against them.",
     id: "issue",
     kind: "issue",
     label: SAMPLE_GITHUB_ISSUE.title,
     owner: "human",
-    summary: "",
   },
   {
     configHint: '"conversation": "isolated",\n...\n"prompt": {\n  "source": "inline",\n  "text": "Implement issue #{{issue.number}} using the /tdd skill."\n}',
@@ -86,7 +84,6 @@ export const PIPELINE_STAGES = [
     kind: "prompt",
     label: "Implement",
     owner: "hopper",
-    summary: "",
   },
   {
     configHint: '"command": "bun run fix && bun run check && bun run test",\n"addToContext": {\n  "mode": "basic"\n},\n"onFail": {\n  "action": "prompt",\n  "prompt": {\n    "source": "file",\n    "path": ".hopper/prompts/fix-checks.md"\n  },',
@@ -96,7 +93,6 @@ export const PIPELINE_STAGES = [
     kind: "command",
     label: "Checks & Tests",
     owner: "hopper",
-    summary: "",
   },
   {
     configHint: '"conversation": "isolated",\n...\n"prompt": {\n  "source": "file",\n  "path": ".hopper/prompts/review-verify.md"\n},\n"addToContext": {\n  "mode": "summarize",\n}',
@@ -106,7 +102,6 @@ export const PIPELINE_STAGES = [
     kind: "prompt",
     label: "Review & Verify",
     owner: "hopper",
-    summary: "",
   },
   {
     configHint: '"type": "prompt",\n"model": "gemini-helium-low",\n"permissions": "dangerously-skip",\n"prompt": { \n  "source": "file",  \n  "path": ".hopper/prompts/ship.md"\n}',
@@ -116,7 +111,6 @@ export const PIPELINE_STAGES = [
     kind: "prompt",
     label: "Ship",
     owner: "hopper",
-    summary: "",
   },
 ] as const satisfies readonly PipelineStageDetail[];
 
