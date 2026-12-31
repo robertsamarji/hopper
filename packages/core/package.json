@@ -16,7 +16,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts && tsc --emitDeclarationOnly",
-    "test": "bun test --pass-with-no-tests",
+    "test": "bun test --only-failures --pass-with-no-tests",
     "typecheck": "bun check",
     "clean": "rm -rf dist"
   },
