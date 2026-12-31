@@ -17,6 +17,7 @@ import path from "node:path";
 
 import { createAgyTurnTransport } from "./agy-turn-transport.ts";
 import { defaultShellCommandProcessRunner } from "./command-runner.ts";
+import type { ShellCommandProcessRunner } from "./command-runner.ts";
 import type { OpenRepositoryIssue } from "./flow-filter.ts";
 import { executeFlow } from "./flow.ts";
 import type { ResolvedGitHubAuth } from "./github-auth.ts";
@@ -33,6 +34,7 @@ import type { FakeAgyHarness } from "./testing/fake-agy-harness.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 import { createFakeRunHost } from "./testing/fake-run-host.ts";
+import { WORKTREE_INTEGRATION_TEST_TIMEOUT_MS } from "./testing/worktree-test-timeouts.ts";
 import { resolveWorktreesRootDir } from "./workspace.ts";
 
 const TEST_REPO = { owner: "acme", repo: "widgets" } as const;
@@ -45,6 +47,22 @@ const TEST_AUTH: ResolvedGitHubAuth = {
 
 const tempDirs: string[] = [];
 const activeHarnesses: FakeAgyHarness[] = [];
+
+const ABORT_ON_START_DELAY_MS = 50;
+
+const createAbortOnStartCommandRunner =
+  (abortController: AbortController): ShellCommandProcessRunner =>
+  async (...args) => {
+    const timer = setTimeout(() => {
+      abortController.abort();
+    }, ABORT_ON_START_DELAY_MS);
+
+    try {
+      return await defaultShellCommandProcessRunner(...args);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
 const makeTempDir = (prefix: string): string => {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -253,857 +271,38 @@ const listRepoWorktrees = (xdgStateHome: string): string[] => {
 };
 
 describe("worktree Workspace provisioning, bootstrapping, and isolated Run execution", () => {
-  it("provisions a detached-HEAD worktree at origin/main with 0o700 state dirs, passes worktree cwd/env/--add-dir to command + agy turns, records main projectRoot in Run Store, and tears down on completion", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+  it(
+    "provisions a detached-HEAD worktree at origin/main with 0o700 state dirs, passes worktree cwd/env/--add-dir to command + agy turns, records main projectRoot in Run Store, and tears down on completion",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
-    const harness = createFakeAgyHarness({
-      acpTurns: [
-        {
-          sessionId: "sess-wt-1",
-          finalChunks: ["Implemented in worktree."],
-        },
-      ],
-      printTurns: [
-        {
-          conversationId: "sess-wt-1",
-          response: "Summary of worktree turn.",
-        },
-      ],
-    });
-
-    activeHarnesses.push(harness);
-
-    const captureFile = path.join(fixture.rootDir, "step-capture.txt");
-
-    writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), {
-      implement: {
-        conversation: "isolated",
-        steps: [
+      const harness = createFakeAgyHarness({
+        acpTurns: [
           {
-            name: "Inspect",
-            type: "command",
-            command: `printf '%s|%s|%s|%s|%s' "$(pwd)" "$HOPPER_WORKSPACE_MODE" "$HOPPER_BASE_BRANCH" "$(git rev-parse HEAD)" "$(git symbolic-ref -q HEAD || echo DETACHED)" > "${captureFile}"`,
-            timeoutSeconds: 30,
-            addToContext: { mode: "basic" },
-            onSuccess: { action: "continue" },
-            onFail: { action: "stop", outcome: "fail" },
-          },
-          {
-            name: "Implement",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "auto",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Fix #{{issue.number}}" },
-            addToContext: {
-              mode: "summarize",
-              model: "gemini-4-hydrogen-low",
-              timeoutSeconds: 30,
-            },
+            sessionId: "sess-wt-1",
+            finalChunks: ["Implemented in worktree."],
           },
         ],
-      },
-    });
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: {
-          ...harness.env(),
-          XDG_STATE_HOME: fixture.xdgStateHome,
-        },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(42),
-            }),
-        },
-        agy: {
-          readiness: makeReadyAgyReadiness(),
-          transport: createAgyTurnTransport(),
-        },
-        shell: {
-          runCommandProcess: defaultShellCommandProcessRunner,
-        },
-        store: { kind: "borrowed", store },
-      });
-
-      const result = await executeIssue(["42"], { yes: true }, fake.host);
-      expect(result.exitCode).toBe(0);
-
-      // Verify command Step ran in the worktree with env vars and detached HEAD at origin/main
-      const [cmdCwd, modeEnv, baseEnv, headSha, refState] = readFileSync(
-        captureFile,
-        "utf-8"
-      ).split("|");
-
-      const expectedWorktreesPrefix = path.join(
-        fixture.xdgStateHome,
-        "hopper",
-        "worktrees",
-        `${TEST_REPO.owner}-${TEST_REPO.repo}`
-      );
-
-      expect(cmdCwd).toBeDefined();
-      expect(realpathSync(path.dirname(cmdCwd ?? ""))).toBe(
-        realpathSync(expectedWorktreesPrefix)
-      );
-      expect(cmdCwd).not.toBe(fixture.cloneDir);
-      expect(modeEnv).toBe("worktree");
-      expect(baseEnv).toBe("main");
-      expect(headSha).toBe(fixture.initialCommit);
-      expect(refState).toBe("DETACHED");
-
-      // Verify 0o700 permissions on state and worktrees directories
-      const stateDirMode =
-        statSync(path.join(fixture.xdgStateHome, "hopper")).mode % 0o1000;
-
-      const worktreesDirMode =
-        statSync(path.join(fixture.xdgStateHome, "hopper", "worktrees")).mode %
-        0o1000;
-
-      const repoDirMode = statSync(expectedWorktreesPrefix).mode % 0o1000;
-
-      expect(stateDirMode).toBe(0o700);
-      expect(worktreesDirMode).toBe(0o700);
-      expect(repoDirMode).toBe(0o700);
-
-      // Verify agy acp (auto) received worktree cwd and --add-dir <gitCommonDir>,
-      // while agy summarize received worktree cwd and omitted --add-dir.
-      const invocations = harness
-        .readTranscript()
-        .filter(
-          (entry) =>
-            entry.kind === "invocation" &&
-            (entry.mode === "acp" || entry.mode === "print")
-        );
-
-      expect(invocations).toHaveLength(2);
-      const [acpInvocation, summarizeInvocation] = invocations;
-
-      expect(acpInvocation?.mode).toBe("acp");
-      expect(acpInvocation?.cwd).toBe(cmdCwd ?? "");
-      expect(acpInvocation?.args).toContain("--add-dir");
-      expect(acpInvocation?.args).toContain(fixture.gitCommonDir);
-
-      expect(summarizeInvocation?.mode).toBe("print");
-      expect(summarizeInvocation?.cwd).toBe(cmdCwd ?? "");
-      expect(summarizeInvocation?.args).not.toContain("--add-dir");
-
-      // Verify Run Store recorded main repo root as projectRoot
-      const runs = store.listRuns();
-      expect(runs).toHaveLength(1);
-      expect(runs[0]?.projectRoot).toBe(fixture.cloneDir);
-      expect(runs[0]?.status).toBe("succeeded");
-
-      // Verify baseline teardown removed the worktree
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("preserves the worktree when --keep-worktree is passed and prints removal hint", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig(),
-      makeCommandOnlyPipeline("true")
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(43),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const result = await executeIssue(
-        ["43"],
-        { yes: true, keepWorktree: true },
-        fake.host
-      );
-
-      expect(result.exitCode).toBe(0);
-      const remaining = listRepoWorktrees(fixture.xdgStateHome);
-      expect(remaining).toHaveLength(1);
-      expect(
-        fake.stderrLines.some((line) => line.includes("git worktree remove"))
-      ).toBe(true);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("resolves non-main default branch (master) from origin/HEAD", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "master" });
-    const captureFile = path.join(fixture.rootDir, "branch-capture.txt");
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig(),
-      makeCommandOnlyPipeline(
-        `printf '%s|%s' "$HOPPER_BASE_BRANCH" "$(cat README.md)" > "${captureFile}"`
-      )
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(1),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const result = await executeIssue(["1"], { yes: true }, fake.host);
-      expect(result.exitCode).toBe(0);
-      expect(readFileSync(captureFile, "utf-8")).toBe("master|# master");
-    } finally {
-      store.close();
-    }
-  });
-
-  it("falls back to GitHub default branch and then main when origin/HEAD is unset", async () => {
-    // 1. Unset origin/HEAD -> GitHub default branch returns "develop"
-    const fixtureDevelop = createGitRepoFixture({ defaultBranch: "develop" });
-    runGitSync(fixtureDevelop.cloneDir, [
-      "remote",
-      "set-head",
-      "origin",
-      "--delete",
-    ]);
-
-    const captureDevelop = path.join(fixtureDevelop.rootDir, "develop.txt");
-
-    writeHopperConfig(
-      fixtureDevelop.cloneDir,
-      makeWorktreeConfig(),
-      makeCommandOnlyPipeline(
-        `printf '%s' "$HOPPER_BASE_BRANCH" > "${captureDevelop}"`
-      )
-    );
-
-    const storeDevelop = createRunStore({
-      dbPath: path.join(fixtureDevelop.rootDir, "runs.db"),
-    });
-
-    try {
-      const fakeDevelop = createFakeRunHost({
-        cwd: fixtureDevelop.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixtureDevelop.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          fetchDefaultBranch: async () => await Promise.resolve("develop"),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(2),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store: storeDevelop },
-      });
-
-      const result = await executeIssue(["2"], { yes: true }, fakeDevelop.host);
-      expect(result.exitCode).toBe(0);
-      expect(readFileSync(captureDevelop, "utf-8")).toBe("develop");
-    } finally {
-      storeDevelop.close();
-    }
-
-    // 2. Unset origin/HEAD + GitHub returns null -> falls back to "main"
-    const fixtureMain = createGitRepoFixture({ defaultBranch: "main" });
-    runGitSync(fixtureMain.cloneDir, [
-      "remote",
-      "set-head",
-      "origin",
-      "--delete",
-    ]);
-
-    const captureMain = path.join(fixtureMain.rootDir, "main.txt");
-
-    writeHopperConfig(
-      fixtureMain.cloneDir,
-      makeWorktreeConfig(),
-      makeCommandOnlyPipeline(
-        `printf '%s' "$HOPPER_BASE_BRANCH" > "${captureMain}"`
-      )
-    );
-
-    const storeMain = createRunStore({
-      dbPath: path.join(fixtureMain.rootDir, "runs.db"),
-    });
-
-    try {
-      const fakeMain = createFakeRunHost({
-        cwd: fixtureMain.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixtureMain.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          fetchDefaultBranch: async () => await Promise.resolve(null),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(3),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store: storeMain },
-      });
-
-      const result = await executeIssue(["3"], { yes: true }, fakeMain.host);
-      expect(result.exitCode).toBe(0);
-      expect(readFileSync(captureMain, "utf-8")).toBe("main");
-    } finally {
-      storeMain.close();
-    }
-  });
-
-  it("supports explicit baseBranch.mode branch and fails fast when git fetch fails", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-
-    // Push a second branch `release/v2` to bare origin
-    runGitSync(fixture.cloneDir, ["checkout", "-b", "release/v2"]);
-    writeFileSync(path.join(fixture.cloneDir, "VERSION"), "2.0.0\n");
-    runGitSync(fixture.cloneDir, ["add", "VERSION"]);
-    runGitSync(fixture.cloneDir, ["commit", "-m", "release v2"]);
-    runGitSync(fixture.cloneDir, ["push", "origin", "release/v2"]);
-    runGitSync(fixture.cloneDir, ["checkout", "main"]);
-
-    const captureFile = path.join(fixture.rootDir, "explicit.txt");
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig({
-        baseBranch: { mode: "branch", name: "release/v2" },
-      }),
-      makeCommandOnlyPipeline(
-        `printf '%s|%s' "$HOPPER_BASE_BRANCH" "$(cat VERSION)" > "${captureFile}"`
-      )
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(4),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const okResult = await executeIssue(["4"], { yes: true }, fake.host);
-      expect(okResult.exitCode).toBe(0);
-      expect(readFileSync(captureFile, "utf-8")).toBe("release/v2|2.0.0");
-
-      // Now configure a nonexistent branch so `git fetch origin nonexistent` fails fast
-      const stepRanMarker = path.join(fixture.rootDir, "step-ran.txt");
-
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({
-          baseBranch: { mode: "branch", name: "does-not-exist" },
-        }),
-        makeCommandOnlyPipeline(`touch "${stepRanMarker}"`)
-      );
-
-      const failResult = await executeIssue(["4"], { yes: true }, fake.host);
-      expect(failResult.exitCode).toBe(1);
-      expect(existsSync(stepRanMarker)).toBe(false);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("snapshots config and prompt files from a dirty main checkout without leaking dirty or untracked files into the worktree", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-
-    // Dirty tracked file + untracked local file + uncommitted prompt file in main checkout
-    writeFileSync(
-      path.join(fixture.cloneDir, "README.md"),
-      "LOCAL UNCOMMITTED EDIT\n"
-    );
-    writeFileSync(
-      path.join(fixture.cloneDir, "UNTRACKED_LOCAL.txt"),
-      "do-not-leak\n"
-    );
-    mkdirSync(path.join(fixture.cloneDir, ".hopper", "prompts"), {
-      recursive: true,
-    });
-    writeFileSync(
-      path.join(fixture.cloneDir, ".hopper", "prompts", "impl.md"),
-      "Custom uncommitted prompt for #{{issue.number}}"
-    );
-
-    const captureFile = path.join(fixture.rootDir, "isolation.txt");
-    let capturedPrompt = "";
-
-    const fakeAgy = createFakeAgyTurnTransport({
-      promptTurn: async (opts) => {
-        capturedPrompt = opts.promptText;
-
-        return await Promise.resolve({
-          ok: true,
-          conversationId: "conv-iso",
-          response: "ok",
-          stderr: "",
-          activeExecutionMs: 10,
-          humanWaitMs: 0,
-        });
-      },
-    });
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig({ requireCleanExit: false }),
-      {
-        implement: {
-          conversation: "shared",
-          steps: [
-            {
-              name: "CheckIsolation",
-              type: "command",
-              command: `printf '%s|%s' "$(cat README.md)" "$(test -f UNTRACKED_LOCAL.txt && echo LEAKED || echo CLEAN)" > "${captureFile}" && echo "worktree edit" > README.md`,
-              timeoutSeconds: 30,
-              addToContext: { mode: "basic" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "PromptStep",
-              type: "prompt",
-              model: "gemini-4-hydrogen-low",
-              permissions: "auto",
-              timeoutSeconds: 30,
-              prompt: { source: "file", path: ".hopper/prompts/impl.md" },
-            },
-          ],
-        },
-      }
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(7),
-            }),
-        },
-        agy: {
-          readiness: makeReadyAgyReadiness(),
-          transport: fakeAgy.transport,
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const result = await executeIssue(["7"], { yes: true }, fake.host);
-      expect(result.exitCode).toBe(0);
-
-      // Worktree saw clean committed README.md and no untracked file
-      expect(readFileSync(captureFile, "utf-8")).toBe("# main|CLEAN");
-      // Prompt was snapshotted from the uncommitted file in main checkout
-      expect(capturedPrompt).toContain("Custom uncommitted prompt for #7");
-      // Main checkout's dirty edits and untracked files remained untouched
-      expect(
-        readFileSync(path.join(fixture.cloneDir, "README.md"), "utf-8")
-      ).toBe("LOCAL UNCOMMITTED EDIT\n");
-      expect(
-        readFileSync(
-          path.join(fixture.cloneDir, "UNTRACKED_LOCAL.txt"),
-          "utf-8"
-        )
-      ).toBe("do-not-leak\n");
-    } finally {
-      store.close();
-    }
-  });
-
-  it("rebases sequential hopper flow Runs onto the latest origin/<base> commit and records main projectRoot in Run Store", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    const logFile = path.join(fixture.rootDir, "flow-log.txt");
-
-    // Step 1 on issue #10 pushes a new commit to origin/main; issue #11 verifies it starts from that commit.
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig(),
-      makeCommandOnlyPipeline(
-        [
-          `if [ ! -f issue-10.txt ]; then`,
-          `  echo "from-issue-10" > issue-10.txt`,
-          `  git add issue-10.txt`,
-          `  git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "ship issue 10"`,
-          `  git push origin HEAD:refs/heads/main`,
-          `  echo "run1:pushed" >> "${logFile}"`,
-          `else`,
-          `  echo "run2:saw-$(cat issue-10.txt)" >> "${logFile}"`,
-          `fi`,
-        ].join("\n")
-      )
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const openIssues = [makeOpenIssue(10), makeOpenIssue(11)];
-
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({ ok: true, issues: openIssues }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const result = await executeFlow([], { yes: true }, fake.host);
-      expect(result.exitCode).toBe(0);
-
-      expect(readFileSync(logFile, "utf-8").trim().split("\n")).toEqual([
-        "run1:pushed",
-        "run2:saw-from-issue-10",
-      ]);
-
-      const runs = store.listRuns();
-      expect(runs).toHaveLength(2);
-
-      for (const run of runs) {
-        expect(run.projectRoot).toBe(fixture.cloneDir);
-        expect(run.status).toBe("succeeded");
-      }
-
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("copies present copyFiles before setup, skips missing entries with a notice, and rejects symlink escapes", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-
-    writeFileSync(
-      path.join(fixture.cloneDir, ".gitignore"),
-      ".env\nconfig/local.json\n"
-    );
-    runGitSync(fixture.cloneDir, ["add", ".gitignore"]);
-    runGitSync(fixture.cloneDir, ["commit", "-m", "ignore local files"]);
-    runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
-
-    writeFileSync(path.join(fixture.cloneDir, ".env"), "SECRET_KEY=ok\n");
-    mkdirSync(path.join(fixture.cloneDir, "config"), { recursive: true });
-    writeFileSync(
-      path.join(fixture.cloneDir, "config", "local.json"),
-      '{"ok":true}\n'
-    );
-
-    const setupCapture = path.join(fixture.rootDir, "setup-saw.txt");
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig({
-        copyFiles: [".env", "config/local.json", ".env.missing"],
-        setup: {
-          mode: "command",
-          command: `printf '%s|%s|%s' "$(cat .env)" "$(cat config/local.json)" "$HOPPER_WORKSPACE_MODE:$HOPPER_BASE_BRANCH" > "${setupCapture}"`,
-          timeoutSeconds: 30,
-        },
-      }),
-      makeCommandOnlyPipeline("test -f .env && test -f config/local.json")
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(20),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const okResult = await executeIssue(["20"], { yes: true }, fake.host);
-      expect(okResult.exitCode).toBe(0);
-      expect(readFileSync(setupCapture, "utf-8")).toBe(
-        'SECRET_KEY=ok|{"ok":true}|worktree:main'
-      );
-      expect(
-        fake.stderrLines.some((line) => line.includes(".env.missing"))
-      ).toBe(true);
-
-      // Now test symlink pointing outside projectRoot -> rejected before copying or running Step 1
-      const outsideSecret = path.join(fixture.rootDir, "outside-secret.txt");
-      writeFileSync(outsideSecret, "TOP_SECRET\n");
-      symlinkSync(outsideSecret, path.join(fixture.cloneDir, "escape-link"));
-
-      const stepRan = path.join(fixture.rootDir, "symlink-step-ran.txt");
-
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({ copyFiles: [".env", "escape-link"] }),
-        makeCommandOnlyPipeline(`touch "${stepRan}"`)
-      );
-
-      const escapeResult = await executeIssue(
-        ["20"],
-        { yes: true, keepWorktree: true },
-        fake.host
-      );
-
-      expect(escapeResult.exitCode).toBe(1);
-      expect(existsSync(stepRan)).toBe(false);
-
-      // Even with --keep-worktree, .env must not have been partially copied before rejecting escape-link
-      const preservedDirs = listRepoWorktrees(fixture.xdgStateHome);
-      expect(preservedDirs).toHaveLength(1);
-
-      const preservedPath = path.join(
-        resolveWorktreesRootDir({
-          env: { XDG_STATE_HOME: fixture.xdgStateHome },
-        }),
-        `${TEST_REPO.owner}-${TEST_REPO.repo}`,
-        preservedDirs[0] ?? ""
-      );
-
-      expect(existsSync(path.join(preservedPath, ".env"))).toBe(false);
-      expect(existsSync(path.join(preservedPath, "escape-link"))).toBe(false);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("aborts before Step 1 on setup command non-zero exit, timeout, and AbortSignal cancellation", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    const stepRan = path.join(fixture.rootDir, "setup-fail-step.txt");
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      // 1. Non-zero exit
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({
-          setup: {
-            mode: "command",
-            command: "echo 'setup broke' >&2 && exit 7",
-            timeoutSeconds: 30,
+        printTurns: [
+          {
+            conversationId: "sess-wt-1",
+            response: "Summary of worktree turn.",
           },
-        }),
-        makeCommandOnlyPipeline(`touch "${stepRan}"`)
-      );
-
-      const fakeFail = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(30),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
+        ],
       });
 
-      const failRes = await executeIssue(["30"], { yes: true }, fakeFail.host);
-      expect(failRes.exitCode).toBe(1);
-      expect(existsSync(stepRan)).toBe(false);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      activeHarnesses.push(harness);
 
-      // 2. Timeout
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({
-          setup: {
-            mode: "command",
-            command: "sleep 5",
-            timeoutSeconds: 1,
-          },
-        }),
-        makeCommandOnlyPipeline(`touch "${stepRan}"`)
-      );
+      const captureFile = path.join(fixture.rootDir, "step-capture.txt");
 
-      const timeoutRes = await executeIssue(
-        ["30"],
-        { yes: true },
-        fakeFail.host
-      );
-
-      expect(timeoutRes.exitCode).toBe(1);
-      expect(existsSync(stepRan)).toBe(false);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-
-      // 3. Cancellation via AbortSignal during setup
-      writeHopperConfig(
-        fixture.cloneDir,
-        makeWorktreeConfig({
-          setup: {
-            mode: "command",
-            command: "sleep 10",
-            timeoutSeconds: 30,
-          },
-        }),
-        makeCommandOnlyPipeline(`touch "${stepRan}"`)
-      );
-
-      const abortController = new AbortController();
-
-      const fakeCancel = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        signals: { externalSignal: abortController.signal },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(31),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const timer = setTimeout(() => {
-        abortController.abort();
-      }, 250);
-
-      const cancelRes = await executeIssue(
-        ["31"],
-        { yes: true },
-        fakeCancel.host
-      );
-
-      clearTimeout(timer);
-
-      expect(cancelRes.exitCode).toBe(130);
-      expect(existsSync(stepRan)).toBe(false);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("overrides workspace.mode worktree with --in-place, skips worktree creation, and omits --add-dir from agy", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-
-    const harness = createFakeAgyHarness({
-      acpTurns: [
-        {
-          sessionId: "sess-inplace-1",
-          finalChunks: ["Done in place."],
-        },
-      ],
-      printTurns: [
-        {
-          conversationId: "sess-inplace-1",
-          response: "Summary in place.",
-        },
-      ],
-    });
-
-    activeHarnesses.push(harness);
-
-    const captureFile = path.join(fixture.rootDir, "inplace.txt");
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig({
-        setup: { mode: "command", command: "exit 99", timeoutSeconds: 10 },
-      }),
-      {
+      writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), {
         implement: {
           conversation: "isolated",
           steps: [
             {
               name: "Inspect",
               type: "command",
-              command: `printf '%s|%s|%s' "$(pwd)" "$HOPPER_WORKSPACE_MODE" "\${HOPPER_BASE_BRANCH:-UNSET}" > "${captureFile}"`,
+              command: `printf '%s|%s|%s|%s|%s' "$(pwd)" "$HOPPER_WORKSPACE_MODE" "$HOPPER_BASE_BRANCH" "$(git rev-parse HEAD)" "$(git symbolic-ref -q HEAD || echo DETACHED)" > "${captureFile}"`,
               timeoutSeconds: 30,
               addToContext: { mode: "basic" },
               onSuccess: { action: "continue" },
@@ -1124,87 +323,954 @@ describe("worktree Workspace provisioning, bootstrapping, and isolated Run execu
             },
           ],
         },
-      }
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: {
-          ...harness.env(),
-          XDG_STATE_HOME: fixture.xdgStateHome,
-        },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(50),
-            }),
-        },
-        agy: {
-          readiness: makeReadyAgyReadiness(),
-          transport: createAgyTurnTransport(),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
       });
 
-      const result = await executeIssue(
-        ["50"],
-        { yes: true, inPlace: true },
-        fake.host
-      );
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
 
-      expect(result.exitCode).toBe(0);
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: {
+            ...harness.env(),
+            HOPPER_BASE_BRANCH: "outer-worktree-base",
+            XDG_STATE_HOME: fixture.xdgStateHome,
+          },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(42),
+              }),
+          },
+          agy: {
+            readiness: makeReadyAgyReadiness(),
+            transport: createAgyTurnTransport(),
+          },
+          shell: {
+            runCommandProcess: defaultShellCommandProcessRunner,
+          },
+          store: { kind: "borrowed", store },
+        });
 
-      const [cmdCwd, modeEnv, baseEnv] = readFileSync(
-        captureFile,
-        "utf-8"
-      ).split("|");
+        const result = await executeIssue(["42"], { yes: true }, fake.host);
+        expect(result.exitCode).toBe(0);
 
-      expect(cmdCwd).toBe(fixture.cloneDir);
-      expect(modeEnv).toBe("in-place");
-      expect(baseEnv).toBe("UNSET");
+        // Verify command Step ran in the worktree with env vars and detached HEAD at origin/main
+        const [cmdCwd, modeEnv, baseEnv, headSha, refState] = readFileSync(
+          captureFile,
+          "utf-8"
+        ).split("|");
 
-      // No worktrees directory was created
-      expect(
-        existsSync(
-          resolveWorktreesRootDir({
-            env: { XDG_STATE_HOME: fixture.xdgStateHome },
-          })
-        )
-      ).toBe(false);
-
-      // agy acp and agy summarize omitted --add-dir
-      const invocations = harness
-        .readTranscript()
-        .filter(
-          (entry) =>
-            entry.kind === "invocation" &&
-            (entry.mode === "acp" || entry.mode === "print")
+        const expectedWorktreesPrefix = path.join(
+          fixture.xdgStateHome,
+          "hopper",
+          "worktrees",
+          `${TEST_REPO.owner}-${TEST_REPO.repo}`
         );
 
-      expect(invocations).toHaveLength(2);
+        expect(cmdCwd).toBeDefined();
+        expect(realpathSync(path.dirname(cmdCwd ?? ""))).toBe(
+          realpathSync(expectedWorktreesPrefix)
+        );
+        expect(cmdCwd).not.toBe(fixture.cloneDir);
+        expect(modeEnv).toBe("worktree");
+        expect(baseEnv).toBe("main");
+        expect(headSha).toBe(fixture.initialCommit);
+        expect(refState).toBe("DETACHED");
 
-      for (const invocation of invocations) {
-        expect(invocation.cwd).toBe(fixture.cloneDir);
-        expect(invocation.args).not.toContain("--add-dir");
+        // Verify 0o700 permissions on state and worktrees directories
+        const stateDirMode =
+          statSync(path.join(fixture.xdgStateHome, "hopper")).mode % 0o1000;
+
+        const worktreesDirMode =
+          statSync(path.join(fixture.xdgStateHome, "hopper", "worktrees"))
+            .mode % 0o1000;
+
+        const repoDirMode = statSync(expectedWorktreesPrefix).mode % 0o1000;
+
+        expect(stateDirMode).toBe(0o700);
+        expect(worktreesDirMode).toBe(0o700);
+        expect(repoDirMode).toBe(0o700);
+
+        // Verify agy acp (auto) received worktree cwd and --add-dir <gitCommonDir>,
+        // while agy summarize received worktree cwd and omitted --add-dir.
+        const invocations = harness
+          .readTranscript()
+          .filter(
+            (entry) =>
+              entry.kind === "invocation" &&
+              (entry.mode === "acp" || entry.mode === "print")
+          );
+
+        expect(invocations).toHaveLength(2);
+        const [acpInvocation, summarizeInvocation] = invocations;
+
+        expect(acpInvocation?.mode).toBe("acp");
+        expect(acpInvocation?.cwd).toBe(cmdCwd ?? "");
+        expect(acpInvocation?.args).toContain("--add-dir");
+        expect(acpInvocation?.args).toContain(fixture.gitCommonDir);
+
+        expect(summarizeInvocation?.mode).toBe("print");
+        expect(summarizeInvocation?.cwd).toBe(cmdCwd ?? "");
+        expect(summarizeInvocation?.args).not.toContain("--add-dir");
+
+        // Verify Run Store recorded main repo root as projectRoot
+        const runs = store.listRuns();
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.projectRoot).toBe(fixture.cloneDir);
+        expect(runs[0]?.status).toBe("succeeded");
+
+        // Verify baseline teardown removed the worktree
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "preserves the worktree when --keep-worktree is passed and prints removal hint",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig(),
+        makeCommandOnlyPipeline("true")
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(43),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const result = await executeIssue(
+          ["43"],
+          { yes: true, keepWorktree: true },
+          fake.host
+        );
+
+        expect(result.exitCode).toBe(0);
+        const remaining = listRepoWorktrees(fixture.xdgStateHome);
+        expect(remaining).toHaveLength(1);
+        expect(
+          fake.stderrLines.some((line) => line.includes("git worktree remove"))
+        ).toBe(true);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "resolves non-main default branch (master) from origin/HEAD",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "master" });
+      const captureFile = path.join(fixture.rootDir, "branch-capture.txt");
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig(),
+        makeCommandOnlyPipeline(
+          `printf '%s|%s' "$HOPPER_BASE_BRANCH" "$(cat README.md)" > "${captureFile}"`
+        )
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(1),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const result = await executeIssue(["1"], { yes: true }, fake.host);
+        expect(result.exitCode).toBe(0);
+        expect(readFileSync(captureFile, "utf-8")).toBe("master|# master");
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "falls back to GitHub default branch and then main when origin/HEAD is unset",
+    async () => {
+      // 1. Unset origin/HEAD -> GitHub default branch returns "develop"
+      const fixtureDevelop = createGitRepoFixture({ defaultBranch: "develop" });
+      runGitSync(fixtureDevelop.cloneDir, [
+        "remote",
+        "set-head",
+        "origin",
+        "--delete",
+      ]);
+
+      const captureDevelop = path.join(fixtureDevelop.rootDir, "develop.txt");
+
+      writeHopperConfig(
+        fixtureDevelop.cloneDir,
+        makeWorktreeConfig(),
+        makeCommandOnlyPipeline(
+          `printf '%s' "$HOPPER_BASE_BRANCH" > "${captureDevelop}"`
+        )
+      );
+
+      const storeDevelop = createRunStore({
+        dbPath: path.join(fixtureDevelop.rootDir, "runs.db"),
+      });
+
+      try {
+        const fakeDevelop = createFakeRunHost({
+          cwd: fixtureDevelop.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixtureDevelop.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            fetchDefaultBranch: async () => await Promise.resolve("develop"),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(2),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store: storeDevelop },
+        });
+
+        const result = await executeIssue(
+          ["2"],
+          { yes: true },
+          fakeDevelop.host
+        );
+
+        expect(result.exitCode).toBe(0);
+        expect(readFileSync(captureDevelop, "utf-8")).toBe("develop");
+      } finally {
+        storeDevelop.close();
       }
 
-      // Run Store recorded main repo root
-      const runs = store.listRuns();
-      expect(runs).toHaveLength(1);
-      expect(runs[0]?.projectRoot).toBe(fixture.cloneDir);
-    } finally {
-      store.close();
-    }
-  });
+      // 2. Unset origin/HEAD + GitHub returns null -> falls back to "main"
+      const fixtureMain = createGitRepoFixture({ defaultBranch: "main" });
+      runGitSync(fixtureMain.cloneDir, [
+        "remote",
+        "set-head",
+        "origin",
+        "--delete",
+      ]);
+
+      const captureMain = path.join(fixtureMain.rootDir, "main.txt");
+
+      writeHopperConfig(
+        fixtureMain.cloneDir,
+        makeWorktreeConfig(),
+        makeCommandOnlyPipeline(
+          `printf '%s' "$HOPPER_BASE_BRANCH" > "${captureMain}"`
+        )
+      );
+
+      const storeMain = createRunStore({
+        dbPath: path.join(fixtureMain.rootDir, "runs.db"),
+      });
+
+      try {
+        const fakeMain = createFakeRunHost({
+          cwd: fixtureMain.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixtureMain.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            fetchDefaultBranch: async () => await Promise.resolve(null),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(3),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store: storeMain },
+        });
+
+        const result = await executeIssue(["3"], { yes: true }, fakeMain.host);
+        expect(result.exitCode).toBe(0);
+        expect(readFileSync(captureMain, "utf-8")).toBe("main");
+      } finally {
+        storeMain.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "supports explicit baseBranch.mode branch and fails fast when git fetch fails",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+      // Push a second branch `release/v2` to bare origin
+      runGitSync(fixture.cloneDir, ["checkout", "-b", "release/v2"]);
+      writeFileSync(path.join(fixture.cloneDir, "VERSION"), "2.0.0\n");
+      runGitSync(fixture.cloneDir, ["add", "VERSION"]);
+      runGitSync(fixture.cloneDir, ["commit", "-m", "release v2"]);
+      runGitSync(fixture.cloneDir, ["push", "origin", "release/v2"]);
+      runGitSync(fixture.cloneDir, ["checkout", "main"]);
+
+      const captureFile = path.join(fixture.rootDir, "explicit.txt");
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({
+          baseBranch: { mode: "branch", name: "release/v2" },
+        }),
+        makeCommandOnlyPipeline(
+          `printf '%s|%s' "$HOPPER_BASE_BRANCH" "$(cat VERSION)" > "${captureFile}"`
+        )
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(4),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const okResult = await executeIssue(["4"], { yes: true }, fake.host);
+        expect(okResult.exitCode).toBe(0);
+        expect(readFileSync(captureFile, "utf-8")).toBe("release/v2|2.0.0");
+
+        // Now configure a nonexistent branch so `git fetch origin nonexistent` fails fast
+        const stepRanMarker = path.join(fixture.rootDir, "step-ran.txt");
+
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({
+            baseBranch: { mode: "branch", name: "does-not-exist" },
+          }),
+          makeCommandOnlyPipeline(`touch "${stepRanMarker}"`)
+        );
+
+        const failResult = await executeIssue(["4"], { yes: true }, fake.host);
+        expect(failResult.exitCode).toBe(1);
+        expect(existsSync(stepRanMarker)).toBe(false);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "snapshots config and prompt files from a dirty main checkout without leaking dirty or untracked files into the worktree",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+      // Dirty tracked file + untracked local file + uncommitted prompt file in main checkout
+      writeFileSync(
+        path.join(fixture.cloneDir, "README.md"),
+        "LOCAL UNCOMMITTED EDIT\n"
+      );
+      writeFileSync(
+        path.join(fixture.cloneDir, "UNTRACKED_LOCAL.txt"),
+        "do-not-leak\n"
+      );
+      mkdirSync(path.join(fixture.cloneDir, ".hopper", "prompts"), {
+        recursive: true,
+      });
+      writeFileSync(
+        path.join(fixture.cloneDir, ".hopper", "prompts", "impl.md"),
+        "Custom uncommitted prompt for #{{issue.number}}"
+      );
+
+      const captureFile = path.join(fixture.rootDir, "isolation.txt");
+      let capturedPrompt = "";
+
+      const fakeAgy = createFakeAgyTurnTransport({
+        promptTurn: async (opts) => {
+          capturedPrompt = opts.promptText;
+
+          return await Promise.resolve({
+            ok: true,
+            conversationId: "conv-iso",
+            response: "ok",
+            stderr: "",
+            activeExecutionMs: 10,
+            humanWaitMs: 0,
+          });
+        },
+      });
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({ requireCleanExit: false }),
+        {
+          implement: {
+            conversation: "shared",
+            steps: [
+              {
+                name: "CheckIsolation",
+                type: "command",
+                command: `printf '%s|%s' "$(cat README.md)" "$(test -f UNTRACKED_LOCAL.txt && echo LEAKED || echo CLEAN)" > "${captureFile}" && echo "worktree edit" > README.md`,
+                timeoutSeconds: 30,
+                addToContext: { mode: "basic" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "PromptStep",
+                type: "prompt",
+                model: "gemini-4-hydrogen-low",
+                permissions: "auto",
+                timeoutSeconds: 30,
+                prompt: { source: "file", path: ".hopper/prompts/impl.md" },
+              },
+            ],
+          },
+        }
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(7),
+              }),
+          },
+          agy: {
+            readiness: makeReadyAgyReadiness(),
+            transport: fakeAgy.transport,
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const result = await executeIssue(["7"], { yes: true }, fake.host);
+        expect(result.exitCode).toBe(0);
+
+        // Worktree saw clean committed README.md and no untracked file
+        expect(readFileSync(captureFile, "utf-8")).toBe("# main|CLEAN");
+        // Prompt was snapshotted from the uncommitted file in main checkout
+        expect(capturedPrompt).toContain("Custom uncommitted prompt for #7");
+        // Main checkout's dirty edits and untracked files remained untouched
+        expect(
+          readFileSync(path.join(fixture.cloneDir, "README.md"), "utf-8")
+        ).toBe("LOCAL UNCOMMITTED EDIT\n");
+        expect(
+          readFileSync(
+            path.join(fixture.cloneDir, "UNTRACKED_LOCAL.txt"),
+            "utf-8"
+          )
+        ).toBe("do-not-leak\n");
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "rebases sequential hopper flow Runs onto the latest origin/<base> commit and records main projectRoot in Run Store",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+      const logFile = path.join(fixture.rootDir, "flow-log.txt");
+
+      // Step 1 on issue #10 pushes a new commit to origin/main; issue #11 verifies it starts from that commit.
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig(),
+        makeCommandOnlyPipeline(
+          [
+            `if [ ! -f issue-10.txt ]; then`,
+            `  echo "from-issue-10" > issue-10.txt`,
+            `  git add issue-10.txt`,
+            `  git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "ship issue 10"`,
+            `  git push origin HEAD:refs/heads/main`,
+            `  echo "run1:pushed" >> "${logFile}"`,
+            `else`,
+            `  echo "run2:saw-$(cat issue-10.txt)" >> "${logFile}"`,
+            `fi`,
+          ].join("\n")
+        )
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const openIssues = [makeOpenIssue(10), makeOpenIssue(11)];
+
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchOpenIssues: async () =>
+              await Promise.resolve({ ok: true, issues: openIssues }),
+            fetchIssueContext: async ({ issueNumber }) =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const result = await executeFlow([], { yes: true }, fake.host);
+        expect(result.exitCode).toBe(0);
+
+        expect(readFileSync(logFile, "utf-8").trim().split("\n")).toEqual([
+          "run1:pushed",
+          "run2:saw-from-issue-10",
+        ]);
+
+        const runs = store.listRuns();
+        expect(runs).toHaveLength(2);
+
+        for (const run of runs) {
+          expect(run.projectRoot).toBe(fixture.cloneDir);
+          expect(run.status).toBe("succeeded");
+        }
+
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "copies present copyFiles before setup, skips missing entries with a notice, and rejects symlink escapes",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+      writeFileSync(
+        path.join(fixture.cloneDir, ".gitignore"),
+        ".env\nconfig/local.json\n"
+      );
+      runGitSync(fixture.cloneDir, ["add", ".gitignore"]);
+      runGitSync(fixture.cloneDir, ["commit", "-m", "ignore local files"]);
+      runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+
+      writeFileSync(path.join(fixture.cloneDir, ".env"), "SECRET_KEY=ok\n");
+      mkdirSync(path.join(fixture.cloneDir, "config"), { recursive: true });
+      writeFileSync(
+        path.join(fixture.cloneDir, "config", "local.json"),
+        '{"ok":true}\n'
+      );
+
+      const setupCapture = path.join(fixture.rootDir, "setup-saw.txt");
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({
+          copyFiles: [".env", "config/local.json", ".env.missing"],
+          setup: {
+            mode: "command",
+            command: `printf '%s|%s|%s' "$(cat .env)" "$(cat config/local.json)" "$HOPPER_WORKSPACE_MODE:$HOPPER_BASE_BRANCH" > "${setupCapture}"`,
+            timeoutSeconds: 30,
+          },
+        }),
+        makeCommandOnlyPipeline("test -f .env && test -f config/local.json")
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(20),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const okResult = await executeIssue(["20"], { yes: true }, fake.host);
+        expect(okResult.exitCode).toBe(0);
+        expect(readFileSync(setupCapture, "utf-8")).toBe(
+          'SECRET_KEY=ok|{"ok":true}|worktree:main'
+        );
+        expect(
+          fake.stderrLines.some((line) => line.includes(".env.missing"))
+        ).toBe(true);
+
+        // Now test symlink pointing outside projectRoot -> rejected before copying or running Step 1
+        const outsideSecret = path.join(fixture.rootDir, "outside-secret.txt");
+        writeFileSync(outsideSecret, "TOP_SECRET\n");
+        symlinkSync(outsideSecret, path.join(fixture.cloneDir, "escape-link"));
+
+        const stepRan = path.join(fixture.rootDir, "symlink-step-ran.txt");
+
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({ copyFiles: [".env", "escape-link"] }),
+          makeCommandOnlyPipeline(`touch "${stepRan}"`)
+        );
+
+        const escapeResult = await executeIssue(
+          ["20"],
+          { yes: true, keepWorktree: true },
+          fake.host
+        );
+
+        expect(escapeResult.exitCode).toBe(1);
+        expect(existsSync(stepRan)).toBe(false);
+
+        // Even with --keep-worktree, .env must not have been partially copied before rejecting escape-link
+        const preservedDirs = listRepoWorktrees(fixture.xdgStateHome);
+        expect(preservedDirs).toHaveLength(1);
+
+        const preservedPath = path.join(
+          resolveWorktreesRootDir({
+            env: { XDG_STATE_HOME: fixture.xdgStateHome },
+          }),
+          `${TEST_REPO.owner}-${TEST_REPO.repo}`,
+          preservedDirs[0] ?? ""
+        );
+
+        expect(existsSync(path.join(preservedPath, ".env"))).toBe(false);
+        expect(existsSync(path.join(preservedPath, "escape-link"))).toBe(false);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "aborts before Step 1 on setup command non-zero exit, timeout, and AbortSignal cancellation",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+      const stepRan = path.join(fixture.rootDir, "setup-fail-step.txt");
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        // 1. Non-zero exit
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({
+            setup: {
+              mode: "command",
+              command: "echo 'setup broke' >&2 && exit 7",
+              timeoutSeconds: 30,
+            },
+          }),
+          makeCommandOnlyPipeline(`touch "${stepRan}"`)
+        );
+
+        const fakeFail = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(30),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const failRes = await executeIssue(
+          ["30"],
+          { yes: true },
+          fakeFail.host
+        );
+
+        expect(failRes.exitCode).toBe(1);
+        expect(existsSync(stepRan)).toBe(false);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+
+        // 2. Timeout
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({
+            setup: {
+              mode: "command",
+              command: "sleep 5",
+              timeoutSeconds: 1,
+            },
+          }),
+          makeCommandOnlyPipeline(`touch "${stepRan}"`)
+        );
+
+        const timeoutRes = await executeIssue(
+          ["30"],
+          { yes: true },
+          fakeFail.host
+        );
+
+        expect(timeoutRes.exitCode).toBe(1);
+        expect(existsSync(stepRan)).toBe(false);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+
+        // 3. Cancellation via AbortSignal during setup
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({
+            setup: {
+              mode: "command",
+              command: "sleep 10",
+              timeoutSeconds: 30,
+            },
+          }),
+          makeCommandOnlyPipeline(`touch "${stepRan}"`)
+        );
+
+        const abortController = new AbortController();
+
+        const fakeCancel = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          signals: { externalSignal: abortController.signal },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(31),
+              }),
+          },
+          shell: {
+            runCommandProcess: createAbortOnStartCommandRunner(abortController),
+          },
+          store: { kind: "borrowed", store },
+        });
+
+        const cancelRes = await executeIssue(
+          ["31"],
+          { yes: true },
+          fakeCancel.host
+        );
+
+        expect(cancelRes.exitCode).toBe(130);
+        expect(existsSync(stepRan)).toBe(false);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "overrides workspace.mode worktree with --in-place, skips worktree creation, and omits --add-dir from agy",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+      const harness = createFakeAgyHarness({
+        acpTurns: [
+          {
+            sessionId: "sess-inplace-1",
+            finalChunks: ["Done in place."],
+          },
+        ],
+        printTurns: [
+          {
+            conversationId: "sess-inplace-1",
+            response: "Summary in place.",
+          },
+        ],
+      });
+
+      activeHarnesses.push(harness);
+
+      const captureFile = path.join(fixture.rootDir, "inplace.txt");
+
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({
+          setup: { mode: "command", command: "exit 99", timeoutSeconds: 10 },
+        }),
+        {
+          implement: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "Inspect",
+                type: "command",
+                command: `printf '%s|%s|%s' "$(pwd)" "$HOPPER_WORKSPACE_MODE" "\${HOPPER_BASE_BRANCH:-UNSET}" > "${captureFile}"`,
+                timeoutSeconds: 30,
+                addToContext: { mode: "basic" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "Implement",
+                type: "prompt",
+                model: "gemini-4-hydrogen-low",
+                permissions: "auto",
+                timeoutSeconds: 30,
+                prompt: { source: "inline", text: "Fix #{{issue.number}}" },
+                addToContext: {
+                  mode: "summarize",
+                  model: "gemini-4-hydrogen-low",
+                  timeoutSeconds: 30,
+                },
+              },
+            ],
+          },
+        }
+      );
+
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: {
+            ...harness.env(),
+            HOPPER_BASE_BRANCH: "outer-worktree-base",
+            XDG_STATE_HOME: fixture.xdgStateHome,
+          },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(50),
+              }),
+          },
+          agy: {
+            readiness: makeReadyAgyReadiness(),
+            transport: createAgyTurnTransport(),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const result = await executeIssue(
+          ["50"],
+          { yes: true, inPlace: true },
+          fake.host
+        );
+
+        expect(result.exitCode).toBe(0);
+
+        const [cmdCwd, modeEnv, baseEnv] = readFileSync(
+          captureFile,
+          "utf-8"
+        ).split("|");
+
+        expect(cmdCwd).toBe(fixture.cloneDir);
+        expect(modeEnv).toBe("in-place");
+        expect(baseEnv).toBe("UNSET");
+
+        // No worktrees directory was created
+        expect(
+          existsSync(
+            resolveWorktreesRootDir({
+              env: { XDG_STATE_HOME: fixture.xdgStateHome },
+            })
+          )
+        ).toBe(false);
+
+        // agy acp and agy summarize omitted --add-dir
+        const invocations = harness
+          .readTranscript()
+          .filter(
+            (entry) =>
+              entry.kind === "invocation" &&
+              (entry.mode === "acp" || entry.mode === "print")
+          );
+
+        expect(invocations).toHaveLength(2);
+
+        for (const invocation of invocations) {
+          expect(invocation.cwd).toBe(fixture.cloneDir);
+          expect(invocation.args).not.toContain("--add-dir");
+        }
+
+        // Run Store recorded main repo root
+        const runs = store.listRuns();
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.projectRoot).toBe(fixture.cloneDir);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 });
 
 const localBranchExists = (repoDir: string, branchName: string): boolean => {
@@ -1265,26 +1331,20 @@ const runCleanCleanupScenario = async (options: {
             context: makeIssueContext(300),
           }),
       },
-      shell: { runCommandProcess: defaultShellCommandProcessRunner },
+      shell: {
+        runCommandProcess:
+          options.outcome === "interrupted"
+            ? createAbortOnStartCommandRunner(abortController)
+            : defaultShellCommandProcessRunner,
+      },
       store: { kind: "borrowed", store },
     });
-
-    const timer =
-      options.outcome === "interrupted"
-        ? setTimeout(() => {
-            abortController.abort();
-          }, 250)
-        : null;
 
     const result = await executeIssue(
       ["300"],
       { yes: true, keepWorktree: options.keepWorktree },
       fake.host
     );
-
-    if (timer !== null) {
-      clearTimeout(timer);
-    }
 
     return {
       exitCode: result.exitCode,
@@ -1295,8 +1355,6 @@ const runCleanCleanupScenario = async (options: {
     store.close();
   }
 };
-
-const WORKTREE_HYGIENE_TEST_TIMEOUT_MS = 15_000;
 
 describe("post-Run worktree hygiene gate, cleanup policies, and local branch cleanup", () => {
   it(
@@ -1463,68 +1521,79 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
         store.close();
       }
     },
-    WORKTREE_HYGIENE_TEST_TIMEOUT_MS
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
   );
 
-  it("never deletes the base branch or a ticket branch checked out in another worktree during teardown", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+  it(
+    "never deletes the base branch or a ticket branch checked out in another worktree during teardown",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
-    // Switch main checkout away from `main` so worktree can check out `main` cleanly
-    runGitSync(fixture.cloneDir, ["checkout", "--detach", "HEAD"]);
-
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
-      makeCommandOnlyPipeline("git checkout main")
-    );
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
-
-      const baseRes = await executeIssue(["104"], { yes: true }, fake.host);
-      expect(baseRes.exitCode).toBe(0);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-      expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
-
-      // Now check out `feat/shared-105` in the main checkout and also in the worktree
-      // via `--ignore-other-worktrees`; teardown must NOT delete it since it is checked out elsewhere.
-      runGitSync(fixture.cloneDir, ["checkout", "-b", "feat/shared-105"]);
-      runGitSync(fixture.cloneDir, ["push", "-u", "origin", "feat/shared-105"]);
+      // Switch main checkout away from `main` so worktree can check out `main` cleanly
+      runGitSync(fixture.cloneDir, ["checkout", "--detach", "HEAD"]);
 
       writeHopperConfig(
         fixture.cloneDir,
         makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
-        makeCommandOnlyPipeline(
-          "git checkout --ignore-other-worktrees feat/shared-105"
-        )
+        makeCommandOnlyPipeline("git checkout main")
       );
 
-      const sharedRes = await executeIssue(["105"], { yes: true }, fake.host);
-      expect(sharedRes.exitCode).toBe(0);
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
-      expect(localBranchExists(fixture.cloneDir, "feat/shared-105")).toBe(true);
-    } finally {
-      store.close();
-    }
-  });
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
+
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async ({ issueNumber }) =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
+
+        const baseRes = await executeIssue(["104"], { yes: true }, fake.host);
+        expect(baseRes.exitCode).toBe(0);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+        expect(localBranchExists(fixture.cloneDir, "main")).toBe(true);
+
+        // Now check out `feat/shared-105` in the main checkout and also in the worktree
+        // via `--ignore-other-worktrees`; teardown must NOT delete it since it is checked out elsewhere.
+        runGitSync(fixture.cloneDir, ["checkout", "-b", "feat/shared-105"]);
+        runGitSync(fixture.cloneDir, [
+          "push",
+          "-u",
+          "origin",
+          "feat/shared-105",
+        ]);
+
+        writeHopperConfig(
+          fixture.cloneDir,
+          makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+          makeCommandOnlyPipeline(
+            "git checkout --ignore-other-worktrees feat/shared-105"
+          )
+        );
+
+        const sharedRes = await executeIssue(["105"], { yes: true }, fake.host);
+        expect(sharedRes.exitCode).toBe(0);
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toEqual([]);
+        expect(localBranchExists(fixture.cloneDir, "feat/shared-105")).toBe(
+          true
+        );
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 
   it(
     "never deletes dirty or unpushed worktrees even under cleanup always, enforces requireCleanExit, and prints path, reason, and removal command",
@@ -1690,7 +1759,7 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
         store.close();
       }
     },
-    WORKTREE_HYGIENE_TEST_TIMEOUT_MS
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
   );
 
   it(
@@ -1754,339 +1823,358 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
       );
       expect(onSuccessInterrupt.stderr).toContain("git worktree remove ");
     },
-    WORKTREE_HYGIENE_TEST_TIMEOUT_MS
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
   );
 
-  it("removes clean worktrees under cleanup always across success, failure, and interruption", async () => {
-    const alwaysSuccess = await runCleanCleanupScenario({
-      cleanup: "always",
-      outcome: "succeeded",
-    });
-
-    expect(alwaysSuccess.exitCode).toBe(0);
-    expect(alwaysSuccess.remainingWorktrees).toEqual([]);
-
-    const alwaysFail = await runCleanCleanupScenario({
-      cleanup: "always",
-      outcome: "failed",
-    });
-
-    expect(alwaysFail.exitCode).toBe(1);
-    expect(alwaysFail.remainingWorktrees).toEqual([]);
-
-    const alwaysInterrupt = await runCleanCleanupScenario({
-      cleanup: "always",
-      outcome: "interrupted",
-    });
-
-    expect(alwaysInterrupt.exitCode).toBe(130);
-    expect(alwaysInterrupt.remainingWorktrees).toEqual([]);
-  });
-
-  it("halts hopper flow fail-fast when requireCleanExit catches dirty exit, unless --continue-on-error is passed", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    const markerFile = path.join(fixture.rootDir, "flow-hygiene-log.txt");
-
-    // Issue 401 leaves a dirty file while exiting 0; Issue 402 stays clean and exits 0.
-    writeHopperConfig(
-      fixture.cloneDir,
-      makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
-      makeCommandOnlyPipeline(
-        [
-          `if [ ! -f "${markerFile}" ]; then`,
-          `  echo "first" >> "${markerFile}"`,
-          `  echo "dirty" > left-behind.txt`,
-          `else`,
-          `  echo "second" >> "${markerFile}"`,
-          `fi`,
-        ].join("\n")
-      )
-    );
-
-    const storeFailFast = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs-fail-fast.db"),
-    });
-
-    try {
-      const fakeFailFast = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(401), makeOpenIssue(402)],
-            }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store: storeFailFast },
+  it(
+    "removes clean worktrees under cleanup always across success, failure, and interruption",
+    async () => {
+      const alwaysSuccess = await runCleanCleanupScenario({
+        cleanup: "always",
+        outcome: "succeeded",
       });
 
-      const failFastRes = await executeFlow(
-        [],
-        { yes: true },
-        fakeFailFast.host
-      );
+      expect(alwaysSuccess.exitCode).toBe(0);
+      expect(alwaysSuccess.remainingWorktrees).toEqual([]);
 
-      expect(failFastRes.exitCode).toBe(1);
-      expect(readFileSync(markerFile, "utf-8").trim().split("\n")).toEqual([
-        "first",
-      ]);
-      expect(storeFailFast.listRuns()).toHaveLength(1);
-      expect(storeFailFast.listRuns()[0]?.status).toBe("failed");
-      expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(1);
-    } finally {
-      storeFailFast.close();
-    }
-
-    // Now test --continue-on-error: first issue fails hygiene, second issue still runs and succeeds
-    rmSync(markerFile, { force: true });
-    const xdgContinue = path.join(fixture.rootDir, "xdg-continue");
-
-    const storeContinue = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs-continue.db"),
-    });
-
-    try {
-      const fakeContinue = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...process.env, XDG_STATE_HOME: xdgContinue },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(401), makeOpenIssue(402)],
-            }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store: storeContinue },
+      const alwaysFail = await runCleanCleanupScenario({
+        cleanup: "always",
+        outcome: "failed",
       });
 
-      const continueRes = await executeFlow(
-        [],
-        { yes: true, continueOnError: true },
-        fakeContinue.host
+      expect(alwaysFail.exitCode).toBe(1);
+      expect(alwaysFail.remainingWorktrees).toEqual([]);
+
+      const alwaysInterrupt = await runCleanCleanupScenario({
+        cleanup: "always",
+        outcome: "interrupted",
+      });
+
+      expect(alwaysInterrupt.exitCode).toBe(130);
+      expect(alwaysInterrupt.remainingWorktrees).toEqual([]);
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "halts hopper flow fail-fast when requireCleanExit catches dirty exit, unless --continue-on-error is passed",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+      const markerFile = path.join(fixture.rootDir, "flow-hygiene-log.txt");
+
+      // Issue 401 leaves a dirty file while exiting 0; Issue 402 stays clean and exits 0.
+      writeHopperConfig(
+        fixture.cloneDir,
+        makeWorktreeConfig({ cleanup: "on-success", requireCleanExit: true }),
+        makeCommandOnlyPipeline(
+          [
+            `if [ ! -f "${markerFile}" ]; then`,
+            `  echo "first" >> "${markerFile}"`,
+            `  echo "dirty" > left-behind.txt`,
+            `else`,
+            `  echo "second" >> "${markerFile}"`,
+            `fi`,
+          ].join("\n")
+        )
       );
 
-      expect(continueRes.exitCode).toBe(1);
-      expect(readFileSync(markerFile, "utf-8").trim().split("\n")).toEqual([
-        "first",
-        "second",
-      ]);
+      const storeFailFast = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs-fail-fast.db"),
+      });
 
-      const runsByIssue = new Map(
-        storeContinue.listRuns().map((run) => [run.issue.number, run])
-      );
+      try {
+        const fakeFailFast = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchOpenIssues: async () =>
+              await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(401), makeOpenIssue(402)],
+              }),
+            fetchIssueContext: async ({ issueNumber }) =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store: storeFailFast },
+        });
 
-      expect(runsByIssue.get(401)?.status).toBe("failed");
-      expect(runsByIssue.get(402)?.status).toBe("succeeded");
-      // Only issue 401's dirty worktree is preserved; issue 402's clean worktree was removed
-      expect(listRepoWorktrees(xdgContinue)).toHaveLength(1);
-    } finally {
-      storeContinue.close();
-    }
-  });
+        const failFastRes = await executeFlow(
+          [],
+          { yes: true },
+          fakeFailFast.host
+        );
+
+        expect(failFastRes.exitCode).toBe(1);
+        expect(readFileSync(markerFile, "utf-8").trim().split("\n")).toEqual([
+          "first",
+        ]);
+        expect(storeFailFast.listRuns()).toHaveLength(1);
+        expect(storeFailFast.listRuns()[0]?.status).toBe("failed");
+        expect(listRepoWorktrees(fixture.xdgStateHome)).toHaveLength(1);
+      } finally {
+        storeFailFast.close();
+      }
+
+      // Now test --continue-on-error: first issue fails hygiene, second issue still runs and succeeds
+      rmSync(markerFile, { force: true });
+      const xdgContinue = path.join(fixture.rootDir, "xdg-continue");
+
+      const storeContinue = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs-continue.db"),
+      });
+
+      try {
+        const fakeContinue = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: xdgContinue },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchOpenIssues: async () =>
+              await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(401), makeOpenIssue(402)],
+              }),
+            fetchIssueContext: async ({ issueNumber }) =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store: storeContinue },
+        });
+
+        const continueRes = await executeFlow(
+          [],
+          { yes: true, continueOnError: true },
+          fakeContinue.host
+        );
+
+        expect(continueRes.exitCode).toBe(1);
+        expect(readFileSync(markerFile, "utf-8").trim().split("\n")).toEqual([
+          "first",
+          "second",
+        ]);
+
+        const runsByIssue = new Map(
+          storeContinue.listRuns().map((run) => [run.issue.number, run])
+        );
+
+        expect(runsByIssue.get(401)?.status).toBe("failed");
+        expect(runsByIssue.get(402)?.status).toBe("succeeded");
+        // Only issue 401's dirty worktree is preserved; issue 402's clean worktree was removed
+        expect(listRepoWorktrees(xdgContinue)).toHaveLength(1);
+      } finally {
+        storeContinue.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 });
 
 describe("worktree --add-dir scoping across Permission Modes, Outcome Handlers, and summarization", () => {
-  it('passes --add-dir <gitCommonDir> only on permissions: "auto" prompt Steps and prompt Outcome Handlers, and omits it on plan, accept-edits, dangerously-skip, and isolated summarization turns', async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
+  it(
+    'passes --add-dir <gitCommonDir> only on permissions: "auto" prompt Steps and prompt Outcome Handlers, and omits it on plan, accept-edits, dangerously-skip, and isolated summarization turns',
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
-    const harness = createFakeAgyHarness({
-      acpTurns: [
-        { sessionId: "sess-plan", finalChunks: ["Plan done."] },
-        { sessionId: "sess-accept", finalChunks: ["Accept-edits done."] },
-        { sessionId: "sess-auto", finalChunks: ["Auto done."] },
-        { sessionId: "sess-skip", finalChunks: ["Skip done."] },
-        { sessionId: "sess-handler-plan", finalChunks: ["Handler plan done."] },
-        { sessionId: "sess-handler-auto", finalChunks: ["Handler auto done."] },
-      ],
-      printTurns: [
-        {
-          conversationId: "sess-auto",
-          response: "Summarized auto turn.",
-        },
-      ],
-    });
+      const harness = createFakeAgyHarness({
+        acpTurns: [
+          { sessionId: "sess-plan", finalChunks: ["Plan done."] },
+          { sessionId: "sess-accept", finalChunks: ["Accept-edits done."] },
+          { sessionId: "sess-auto", finalChunks: ["Auto done."] },
+          { sessionId: "sess-skip", finalChunks: ["Skip done."] },
+          {
+            sessionId: "sess-handler-plan",
+            finalChunks: ["Handler plan done."],
+          },
+          {
+            sessionId: "sess-handler-auto",
+            finalChunks: ["Handler auto done."],
+          },
+        ],
+        printTurns: [
+          {
+            conversationId: "sess-auto",
+            response: "Summarized auto turn.",
+          },
+        ],
+      });
 
-    activeHarnesses.push(harness);
+      activeHarnesses.push(harness);
 
-    writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), {
-      implement: {
-        conversation: "isolated",
-        steps: [
-          {
-            name: "PlanStep",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "plan",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Plan #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-          {
-            name: "AcceptEditsStep",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "accept-edits",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Edit #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-          {
-            name: "AutoStep",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "auto",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Auto #{{issue.number}}" },
-            addToContext: {
-              mode: "summarize",
-              model: "gemini-4-hydrogen-low",
-              timeoutSeconds: 30,
-            },
-          },
-          {
-            name: "DangerouslySkipStep",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "dangerously-skip",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Skip #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-          {
-            name: "CmdWithPlanHandler",
-            type: "command",
-            command: "true",
-            timeoutSeconds: 30,
-            addToContext: { mode: "none" },
-            onSuccess: {
-              action: "prompt",
+      writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), {
+        implement: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "PlanStep",
+              type: "prompt",
               model: "gemini-4-hydrogen-low",
               permissions: "plan",
               timeoutSeconds: 30,
-              prompt: { source: "inline", text: "Review cmd output" },
-              maxOutputChars: 1000,
-              // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
-              then: { action: "continue" },
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+              addToContext: { mode: "none" },
             },
-            onFail: { action: "stop", outcome: "fail" },
-          },
-          {
-            name: "CmdWithAutoHandler",
-            type: "command",
-            command: "false",
-            timeoutSeconds: 30,
-            addToContext: { mode: "none" },
-            onSuccess: { action: "continue" },
-            onFail: {
-              action: "prompt",
+            {
+              name: "AcceptEditsStep",
+              type: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "accept-edits",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Edit #{{issue.number}}" },
+              addToContext: { mode: "none" },
+            },
+            {
+              name: "AutoStep",
+              type: "prompt",
               model: "gemini-4-hydrogen-low",
               permissions: "auto",
               timeoutSeconds: 30,
-              prompt: { source: "inline", text: "Repair cmd failure" },
-              maxOutputChars: 1000,
-              // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
-              then: { action: "continue" },
+              prompt: { source: "inline", text: "Auto #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "gemini-4-hydrogen-low",
+                timeoutSeconds: 30,
+              },
             },
-          },
-        ],
-      },
-    });
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs.db"),
-    });
-
-    try {
-      const fake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: {
-          ...harness.env(),
-          XDG_STATE_HOME: fixture.xdgStateHome,
+            {
+              name: "DangerouslySkipStep",
+              type: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "dangerously-skip",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Skip #{{issue.number}}" },
+              addToContext: { mode: "none" },
+            },
+            {
+              name: "CmdWithPlanHandler",
+              type: "command",
+              command: "true",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: {
+                action: "prompt",
+                model: "gemini-4-hydrogen-low",
+                permissions: "plan",
+                timeoutSeconds: 30,
+                prompt: { source: "inline", text: "Review cmd output" },
+                maxOutputChars: 1000,
+                // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                then: { action: "continue" },
+              },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "CmdWithAutoHandler",
+              type: "command",
+              command: "false",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: { action: "continue" },
+              onFail: {
+                action: "prompt",
+                model: "gemini-4-hydrogen-low",
+                permissions: "auto",
+                timeoutSeconds: 30,
+                prompt: { source: "inline", text: "Repair cmd failure" },
+                maxOutputChars: 1000,
+                // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                then: { action: "continue" },
+              },
+            },
+          ],
         },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(51),
-            }),
-        },
-        agy: {
-          readiness: makeReadyAgyReadiness(),
-          transport: createAgyTurnTransport(),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
       });
 
-      const result = await executeIssue(["51"], { yes: true }, fake.host);
-      expect(result.exitCode).toBe(0);
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs.db"),
+      });
 
-      const invocations = harness
-        .readTranscript()
-        .filter(
-          (entry) =>
-            entry.kind === "invocation" &&
-            (entry.mode === "acp" || entry.mode === "print")
-        );
+      try {
+        const fake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: {
+            ...harness.env(),
+            HOPPER_BASE_BRANCH: "outer-worktree-base",
+            XDG_STATE_HOME: fixture.xdgStateHome,
+          },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(51),
+              }),
+          },
+          agy: {
+            readiness: makeReadyAgyReadiness(),
+            transport: createAgyTurnTransport(),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
 
-      // Order: plan, accept-edits, auto, summarize(print), dangerously-skip, handler(plan), handler(auto)
-      expect(invocations).toHaveLength(7);
+        const result = await executeIssue(["51"], { yes: true }, fake.host);
+        expect(result.exitCode).toBe(0);
 
-      const [
-        planStep,
-        acceptEditsStep,
-        autoStep,
-        summarizeTurn,
-        dangerouslySkipStep,
-        planHandler,
-        autoHandler,
-      ] = invocations;
+        const invocations = harness
+          .readTranscript()
+          .filter(
+            (entry) =>
+              entry.kind === "invocation" &&
+              (entry.mode === "acp" || entry.mode === "print")
+          );
 
-      expect(planStep?.mode).toBe("acp");
-      expect(planStep?.args).not.toContain("--add-dir");
+        // Order: plan, accept-edits, auto, summarize(print), dangerously-skip, handler(plan), handler(auto)
+        expect(invocations).toHaveLength(7);
 
-      expect(acceptEditsStep?.mode).toBe("acp");
-      expect(acceptEditsStep?.args).not.toContain("--add-dir");
+        const [
+          planStep,
+          acceptEditsStep,
+          autoStep,
+          summarizeTurn,
+          dangerouslySkipStep,
+          planHandler,
+          autoHandler,
+        ] = invocations;
 
-      expect(autoStep?.mode).toBe("acp");
-      expect(autoStep?.args).toContain("--add-dir");
-      expect(autoStep?.args).toContain(fixture.gitCommonDir);
+        expect(planStep?.mode).toBe("acp");
+        expect(planStep?.args).not.toContain("--add-dir");
 
-      expect(summarizeTurn?.mode).toBe("print");
-      expect(summarizeTurn?.args).not.toContain("--add-dir");
+        expect(acceptEditsStep?.mode).toBe("acp");
+        expect(acceptEditsStep?.args).not.toContain("--add-dir");
 
-      expect(dangerouslySkipStep?.mode).toBe("acp");
-      expect(dangerouslySkipStep?.args).not.toContain("--add-dir");
+        expect(autoStep?.mode).toBe("acp");
+        expect(autoStep?.args).toContain("--add-dir");
+        expect(autoStep?.args).toContain(fixture.gitCommonDir);
 
-      expect(planHandler?.mode).toBe("acp");
-      expect(planHandler?.args).not.toContain("--add-dir");
+        expect(summarizeTurn?.mode).toBe("print");
+        expect(summarizeTurn?.args).not.toContain("--add-dir");
 
-      expect(autoHandler?.mode).toBe("acp");
-      expect(autoHandler?.args).toContain("--add-dir");
-      expect(autoHandler?.args).toContain(fixture.gitCommonDir);
-    } finally {
-      store.close();
-    }
-  });
+        expect(dangerouslySkipStep?.mode).toBe("acp");
+        expect(dangerouslySkipStep?.args).not.toContain("--add-dir");
+
+        expect(planHandler?.mode).toBe("acp");
+        expect(planHandler?.args).not.toContain("--add-dir");
+
+        expect(autoHandler?.mode).toBe("acp");
+        expect(autoHandler?.args).toContain("--add-dir");
+        expect(autoHandler?.args).toContain(fixture.gitCommonDir);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 });
 
 const runShadowingScenario = async (params: {
@@ -2185,333 +2273,373 @@ const AUTO_STEP_PIPELINE: HopperConfig["pipelines"] = {
 };
 
 describe("worktree main-repo customization shadowing startup notice", () => {
-  it("emits a concise non-blocking startup notice when a tracked customization file (AGENTS.md) is dirty in main checkout", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Original\n");
-    runGitSync(fixture.cloneDir, ["add", "AGENTS.md"]);
-    runGitSync(fixture.cloneDir, ["commit", "-m", "add AGENTS.md"]);
-    runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+  it(
+    "emits a concise non-blocking startup notice when a tracked customization file (AGENTS.md) is dirty in main checkout",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+      writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Original\n");
+      runGitSync(fixture.cloneDir, ["add", "AGENTS.md"]);
+      runGitSync(fixture.cloneDir, ["commit", "-m", "add AGENTS.md"]);
+      runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
 
-    // Make AGENTS.md dirty in <main-repo>
-    writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Modified\n");
+      // Make AGENTS.md dirty in <main-repo>
+      writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Modified\n");
 
-    const outcome = await runShadowingScenario({
-      fixture,
-      pipelines: AUTO_STEP_PIPELINE,
-      acpTurnCount: 1,
-      issueNumber: 61,
-    });
+      const outcome = await runShadowingScenario({
+        fixture,
+        pipelines: AUTO_STEP_PIPELINE,
+        acpTurnCount: 1,
+        issueNumber: 61,
+      });
 
-    expect(outcome.exitCode).toBe(0);
-    expect(outcome.stderrText).toContain("agy 1.6.5");
-    expect(outcome.stderrText).toContain("--add-dir");
-    expect(outcome.stderrText).toContain("shadow");
-    expect(outcome.stderrText).toContain("AGENTS.md");
-  });
+      expect(outcome.exitCode).toBe(0);
+      expect(outcome.stderrText).toContain("agy 1.6.5");
+      expect(outcome.stderrText).toContain("--add-dir");
+      expect(outcome.stderrText).toContain("shadow");
+      expect(outcome.stderrText).toContain("AGENTS.md");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 
-  it("emits a startup notice for an untracked skill under .agents/skills when the only auto turn is a prompt Outcome Handler", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    const skillDir = path.join(fixture.cloneDir, ".agents", "skills", "local");
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(path.join(skillDir, "SKILL.md"), "# Local untracked skill\n");
+  it(
+    "emits a startup notice for an untracked skill under .agents/skills when the only auto turn is a prompt Outcome Handler",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
 
-    const pipelines: HopperConfig["pipelines"] = {
-      implement: {
-        conversation: "isolated",
-        steps: [
-          {
-            name: "Check",
-            type: "command",
-            command: "true",
-            timeoutSeconds: 30,
-            addToContext: { mode: "none" },
-            onSuccess: {
-              action: "prompt",
+      const skillDir = path.join(
+        fixture.cloneDir,
+        ".agents",
+        "skills",
+        "local"
+      );
+
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        path.join(skillDir, "SKILL.md"),
+        "# Local untracked skill\n"
+      );
+
+      const pipelines: HopperConfig["pipelines"] = {
+        implement: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "Check",
+              type: "command",
+              command: "true",
+              timeoutSeconds: 30,
+              addToContext: { mode: "none" },
+              onSuccess: {
+                action: "prompt",
+                model: "gemini-4-hydrogen-low",
+                permissions: "auto",
+                timeoutSeconds: 30,
+                prompt: { source: "inline", text: "Follow up" },
+                maxOutputChars: 1000,
+                // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+                then: { action: "continue" },
+              },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+          ],
+        },
+      };
+
+      const outcome = await runShadowingScenario({
+        fixture,
+        pipelines,
+        acpTurnCount: 1,
+        issueNumber: 62,
+      });
+
+      expect(outcome.exitCode).toBe(0);
+      expect(outcome.stderrText).toContain("agy 1.6.5");
+      expect(outcome.stderrText).toContain("--add-dir");
+      expect(outcome.stderrText).toContain("shadow");
+      expect(outcome.stderrText).toContain(".agents/skills");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "emits a startup notice for a gitignored skill under .agent/skills",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+      writeFileSync(
+        path.join(fixture.cloneDir, ".gitignore"),
+        ".agent/skills/\n"
+      );
+      runGitSync(fixture.cloneDir, ["add", ".gitignore"]);
+      runGitSync(fixture.cloneDir, ["commit", "-m", "ignore .agent/skills"]);
+      runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
+
+      const ignoredSkillDir = path.join(
+        fixture.cloneDir,
+        ".agent",
+        "skills",
+        "private"
+      );
+
+      mkdirSync(ignoredSkillDir, { recursive: true });
+      writeFileSync(
+        path.join(ignoredSkillDir, "SKILL.md"),
+        "# Ignored local skill\n"
+      );
+
+      const outcome = await runShadowingScenario({
+        fixture,
+        pipelines: AUTO_STEP_PIPELINE,
+        acpTurnCount: 1,
+        issueNumber: 63,
+      });
+
+      expect(outcome.exitCode).toBe(0);
+      expect(outcome.stderrText).toContain("agy 1.6.5");
+      expect(outcome.stderrText).toContain("--add-dir");
+      expect(outcome.stderrText).toContain("shadow");
+      expect(outcome.stderrText).toContain(".agent/skills");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "emits a startup notice for committed customization differences against origin/<base> even when main checkout is clean",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+      const agentsDir = path.join(fixture.cloneDir, ".agents");
+      mkdirSync(agentsDir, { recursive: true });
+      writeFileSync(path.join(agentsDir, "skills.json"), '{"skills":[]}\n');
+      runGitSync(fixture.cloneDir, ["add", ".agents/skills.json"]);
+      runGitSync(fixture.cloneDir, [
+        "commit",
+        "-m",
+        "local commit ahead of origin/main",
+      ]);
+
+      const outcome = await runShadowingScenario({
+        fixture,
+        pipelines: AUTO_STEP_PIPELINE,
+        acpTurnCount: 1,
+        issueNumber: 64,
+      });
+
+      expect(outcome.exitCode).toBe(0);
+      expect(outcome.stderrText).toContain("agy 1.6.5");
+      expect(outcome.stderrText).toContain("--add-dir");
+      expect(outcome.stderrText).toContain("shadow");
+      expect(outcome.stderrText).toContain(".agents/skills.json");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "stays silent when customization paths are clean (even if unrelated files are dirty) or when the selected Pipeline has no auto prompt turns",
+    async () => {
+      // Case A: Unrelated dirty file, customization paths clean, auto turn present -> silent
+      const cleanFixture = createGitRepoFixture({ defaultBranch: "main" });
+      writeFileSync(
+        path.join(cleanFixture.cloneDir, "README.md"),
+        "# Dirty unrelated file\n"
+      );
+
+      const cleanOutcome = await runShadowingScenario({
+        fixture: cleanFixture,
+        pipelines: AUTO_STEP_PIPELINE,
+        acpTurnCount: 1,
+        issueNumber: 65,
+      });
+
+      expect(cleanOutcome.exitCode).toBe(0);
+      expect(cleanOutcome.stderrText).not.toContain("shadow");
+      expect(cleanOutcome.stderrText).not.toContain("agy 1.6.5");
+
+      // Case B: Diverged customization paths, but Pipeline has only plan / accept-edits / dangerously-skip + summarize -> silent
+      const noAutoFixture = createGitRepoFixture({ defaultBranch: "main" });
+      writeFileSync(
+        path.join(noAutoFixture.cloneDir, "AGENTS.md"),
+        "# Untracked\n"
+      );
+
+      const noAutoPipelines: HopperConfig["pipelines"] = {
+        implement: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "Plan",
+              type: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "plan",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Plan #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "gemini-4-hydrogen-low",
+                timeoutSeconds: 30,
+              },
+            },
+            {
+              name: "Edit",
+              type: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "accept-edits",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Edit #{{issue.number}}" },
+              addToContext: { mode: "none" },
+            },
+            {
+              name: "Ship",
+              type: "prompt",
+              model: "gemini-4-hydrogen-low",
+              permissions: "dangerously-skip",
+              timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+              addToContext: { mode: "none" },
+            },
+          ],
+        },
+      };
+
+      const noAutoOutcome = await runShadowingScenario({
+        fixture: noAutoFixture,
+        pipelines: noAutoPipelines,
+        acpTurnCount: 3,
+        printTurnCount: 1,
+        issueNumber: 66,
+      });
+
+      expect(noAutoOutcome.exitCode).toBe(0);
+      expect(noAutoOutcome.stderrText).not.toContain("shadow");
+      expect(noAutoOutcome.stderrText).not.toContain("agy 1.6.5");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "emits the startup notice during worktree attachment (--resume) when main checkout diverges and Pipeline has an auto turn",
+    async () => {
+      const fixture = createGitRepoFixture({ defaultBranch: "main" });
+
+      const pipelines: HopperConfig["pipelines"] = {
+        implement: {
+          conversation: "isolated",
+          steps: [
+            {
+              name: "Step1",
+              type: "prompt",
               model: "gemini-4-hydrogen-low",
               permissions: "auto",
               timeoutSeconds: 30,
-              prompt: { source: "inline", text: "Follow up" },
-              maxOutputChars: 1000,
-              // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
-              then: { action: "continue" },
+              prompt: { source: "inline", text: "Step 1 #{{issue.number}}" },
+              addToContext: { mode: "none" },
             },
-            onFail: { action: "stop", outcome: "fail" },
-          },
-        ],
-      },
-    };
-
-    const outcome = await runShadowingScenario({
-      fixture,
-      pipelines,
-      acpTurnCount: 1,
-      issueNumber: 62,
-    });
-
-    expect(outcome.exitCode).toBe(0);
-    expect(outcome.stderrText).toContain("agy 1.6.5");
-    expect(outcome.stderrText).toContain("--add-dir");
-    expect(outcome.stderrText).toContain("shadow");
-    expect(outcome.stderrText).toContain(".agents/skills");
-  });
-
-  it("emits a startup notice for a gitignored skill under .agent/skills", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    writeFileSync(
-      path.join(fixture.cloneDir, ".gitignore"),
-      ".agent/skills/\n"
-    );
-    runGitSync(fixture.cloneDir, ["add", ".gitignore"]);
-    runGitSync(fixture.cloneDir, ["commit", "-m", "ignore .agent/skills"]);
-    runGitSync(fixture.cloneDir, ["push", "origin", "main"]);
-
-    const ignoredSkillDir = path.join(
-      fixture.cloneDir,
-      ".agent",
-      "skills",
-      "private"
-    );
-
-    mkdirSync(ignoredSkillDir, { recursive: true });
-    writeFileSync(
-      path.join(ignoredSkillDir, "SKILL.md"),
-      "# Ignored local skill\n"
-    );
-
-    const outcome = await runShadowingScenario({
-      fixture,
-      pipelines: AUTO_STEP_PIPELINE,
-      acpTurnCount: 1,
-      issueNumber: 63,
-    });
-
-    expect(outcome.exitCode).toBe(0);
-    expect(outcome.stderrText).toContain("agy 1.6.5");
-    expect(outcome.stderrText).toContain("--add-dir");
-    expect(outcome.stderrText).toContain("shadow");
-    expect(outcome.stderrText).toContain(".agent/skills");
-  });
-
-  it("emits a startup notice for committed customization differences against origin/<base> even when main checkout is clean", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-    const agentsDir = path.join(fixture.cloneDir, ".agents");
-    mkdirSync(agentsDir, { recursive: true });
-    writeFileSync(path.join(agentsDir, "skills.json"), '{"skills":[]}\n');
-    runGitSync(fixture.cloneDir, ["add", ".agents/skills.json"]);
-    runGitSync(fixture.cloneDir, [
-      "commit",
-      "-m",
-      "local commit ahead of origin/main",
-    ]);
-
-    const outcome = await runShadowingScenario({
-      fixture,
-      pipelines: AUTO_STEP_PIPELINE,
-      acpTurnCount: 1,
-      issueNumber: 64,
-    });
-
-    expect(outcome.exitCode).toBe(0);
-    expect(outcome.stderrText).toContain("agy 1.6.5");
-    expect(outcome.stderrText).toContain("--add-dir");
-    expect(outcome.stderrText).toContain("shadow");
-    expect(outcome.stderrText).toContain(".agents/skills.json");
-  });
-
-  it("stays silent when customization paths are clean (even if unrelated files are dirty) or when the selected Pipeline has no auto prompt turns", async () => {
-    // Case A: Unrelated dirty file, customization paths clean, auto turn present -> silent
-    const cleanFixture = createGitRepoFixture({ defaultBranch: "main" });
-    writeFileSync(
-      path.join(cleanFixture.cloneDir, "README.md"),
-      "# Dirty unrelated file\n"
-    );
-
-    const cleanOutcome = await runShadowingScenario({
-      fixture: cleanFixture,
-      pipelines: AUTO_STEP_PIPELINE,
-      acpTurnCount: 1,
-      issueNumber: 65,
-    });
-
-    expect(cleanOutcome.exitCode).toBe(0);
-    expect(cleanOutcome.stderrText).not.toContain("shadow");
-    expect(cleanOutcome.stderrText).not.toContain("agy 1.6.5");
-
-    // Case B: Diverged customization paths, but Pipeline has only plan / accept-edits / dangerously-skip + summarize -> silent
-    const noAutoFixture = createGitRepoFixture({ defaultBranch: "main" });
-    writeFileSync(
-      path.join(noAutoFixture.cloneDir, "AGENTS.md"),
-      "# Untracked\n"
-    );
-
-    const noAutoPipelines: HopperConfig["pipelines"] = {
-      implement: {
-        conversation: "isolated",
-        steps: [
-          {
-            name: "Plan",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "plan",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Plan #{{issue.number}}" },
-            addToContext: {
-              mode: "summarize",
+            {
+              name: "Step2",
+              type: "prompt",
               model: "gemini-4-hydrogen-low",
+              permissions: "auto",
               timeoutSeconds: 30,
+              prompt: { source: "inline", text: "Step 2 #{{issue.number}}" },
+              addToContext: { mode: "none" },
             },
-          },
-          {
-            name: "Edit",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "accept-edits",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Edit #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-          {
-            name: "Ship",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "dangerously-skip",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Ship #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-        ],
-      },
-    };
+          ],
+        },
+      };
 
-    const noAutoOutcome = await runShadowingScenario({
-      fixture: noAutoFixture,
-      pipelines: noAutoPipelines,
-      acpTurnCount: 3,
-      printTurnCount: 1,
-      issueNumber: 66,
-    });
+      writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), pipelines);
 
-    expect(noAutoOutcome.exitCode).toBe(0);
-    expect(noAutoOutcome.stderrText).not.toContain("shadow");
-    expect(noAutoOutcome.stderrText).not.toContain("agy 1.6.5");
-  });
-
-  it("emits the startup notice during worktree attachment (--resume) when main checkout diverges and Pipeline has an auto turn", async () => {
-    const fixture = createGitRepoFixture({ defaultBranch: "main" });
-
-    const pipelines: HopperConfig["pipelines"] = {
-      implement: {
-        conversation: "isolated",
-        steps: [
-          {
-            name: "Step1",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "auto",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Step 1 #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-          {
-            name: "Step2",
-            type: "prompt",
-            model: "gemini-4-hydrogen-low",
-            permissions: "auto",
-            timeoutSeconds: 30,
-            prompt: { source: "inline", text: "Step 2 #{{issue.number}}" },
-            addToContext: { mode: "none" },
-          },
-        ],
-      },
-    };
-
-    writeHopperConfig(fixture.cloneDir, makeWorktreeConfig(), pipelines);
-
-    const store = createRunStore({
-      dbPath: path.join(fixture.rootDir, "runs-attach.db"),
-    });
-
-    try {
-      // First run: Step1 succeeds, Step2 fails -> worktree preserved
-      const harness1 = createFakeAgyHarness({
-        acpTurns: [
-          { sessionId: "sess-r1", finalChunks: ["Step 1 ok."] },
-          { sessionId: "sess-r2", exitCode: 1, stderr: "boom" },
-        ],
+      const store = createRunStore({
+        dbPath: path.join(fixture.rootDir, "runs-attach.db"),
       });
 
-      activeHarnesses.push(harness1);
+      try {
+        // First run: Step1 succeeds, Step2 fails -> worktree preserved
+        const harness1 = createFakeAgyHarness({
+          acpTurns: [
+            { sessionId: "sess-r1", finalChunks: ["Step 1 ok."] },
+            { sessionId: "sess-r2", exitCode: 1, stderr: "boom" },
+          ],
+        });
 
-      const fake1 = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...harness1.env(), XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext(67) }),
-        },
-        agy: {
-          readiness: makeReadyAgyReadiness(),
-          transport: createAgyTurnTransport(),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
+        activeHarnesses.push(harness1);
 
-      const firstRes = await executeIssue(["67"], { yes: true }, fake1.host);
-      expect(firstRes.exitCode).toBe(1);
-      expect(fake1.stderrLines.join("\n")).not.toContain("shadow");
+        const fake1 = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...harness1.env(), XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(67),
+              }),
+          },
+          agy: {
+            readiness: makeReadyAgyReadiness(),
+            transport: createAgyTurnTransport(),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
 
-      // Now introduce a customization divergence in <main-repo> before resuming
-      writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Diverged\n");
+        const firstRes = await executeIssue(["67"], { yes: true }, fake1.host);
+        expect(firstRes.exitCode).toBe(1);
+        expect(fake1.stderrLines.join("\n")).not.toContain("shadow");
 
-      const [firstRun] = store.listRuns();
-      expect(firstRun?.worktreePath).toBeTruthy();
+        // Now introduce a customization divergence in <main-repo> before resuming
+        writeFileSync(path.join(fixture.cloneDir, "AGENTS.md"), "# Diverged\n");
 
-      const harness2 = createFakeAgyHarness({
-        acpTurns: [{ sessionId: "sess-r2-ok", finalChunks: ["Step 2 ok."] }],
-      });
+        const [firstRun] = store.listRuns();
+        expect(firstRun?.worktreePath).toBeTruthy();
 
-      activeHarnesses.push(harness2);
+        const harness2 = createFakeAgyHarness({
+          acpTurns: [{ sessionId: "sess-r2-ok", finalChunks: ["Step 2 ok."] }],
+        });
 
-      const fake2 = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { ...harness2.env(), XDG_STATE_HOME: fixture.xdgStateHome },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext(67) }),
-        },
-        agy: {
-          readiness: makeReadyAgyReadiness(),
-          transport: createAgyTurnTransport(),
-        },
-        shell: { runCommandProcess: defaultShellCommandProcessRunner },
-        store: { kind: "borrowed", store },
-      });
+        activeHarnesses.push(harness2);
 
-      const resumeRes = await executeIssue(
-        ["67"],
-        { yes: true, resume: true },
-        fake2.host
-      );
+        const fake2 = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...harness2.env(), XDG_STATE_HOME: fixture.xdgStateHome },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(67),
+              }),
+          },
+          agy: {
+            readiness: makeReadyAgyReadiness(),
+            transport: createAgyTurnTransport(),
+          },
+          shell: { runCommandProcess: defaultShellCommandProcessRunner },
+          store: { kind: "borrowed", store },
+        });
 
-      expect(resumeRes.exitCode).toBe(0);
-      expect(fake2.stderrLines.join("\n")).toContain("agy 1.6.5");
-      expect(fake2.stderrLines.join("\n")).toContain("--add-dir");
-      expect(fake2.stderrLines.join("\n")).toContain("shadow");
-      expect(fake2.stderrLines.join("\n")).toContain("AGENTS.md");
+        const resumeRes = await executeIssue(
+          ["67"],
+          { yes: true, resume: true },
+          fake2.host
+        );
 
-      const resumedRun = store
-        .listRuns()
-        .find((run) => run.id !== firstRun?.id);
+        expect(resumeRes.exitCode).toBe(0);
+        expect(fake2.stderrLines.join("\n")).toContain("agy 1.6.5");
+        expect(fake2.stderrLines.join("\n")).toContain("--add-dir");
+        expect(fake2.stderrLines.join("\n")).toContain("shadow");
+        expect(fake2.stderrLines.join("\n")).toContain("AGENTS.md");
 
-      expect(resumedRun?.resumedFromRunId).toBe(firstRun?.id ?? null);
-      expect(resumedRun?.worktreePath).toBe(firstRun?.worktreePath ?? null);
-    } finally {
-      store.close();
-    }
-  });
+        const resumedRun = store
+          .listRuns()
+          .find((run) => run.id !== firstRun?.id);
+
+        expect(resumedRun?.resumedFromRunId).toBe(firstRun?.id ?? null);
+        expect(resumedRun?.worktreePath).toBe(firstRun?.worktreePath ?? null);
+      } finally {
+        store.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 });

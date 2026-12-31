@@ -1270,7 +1270,7 @@ describe("executeIssue", () => {
     expect(keepOnlyFake.stderrLines.join("\n")).toContain("in-place");
   });
 
-  it("exports HOPPER_WORKSPACE_MODE=in-place to command Steps and agy prompt turns running in the main checkout", async () => {
+  it("exports HOPPER_WORKSPACE_MODE=in-place and strips inherited HOPPER_BASE_BRANCH for command Steps and agy turns in the main checkout", async () => {
     const mixedConfig: HopperConfig = {
       ...COMMAND_ONLY_CONFIG,
       defaultPipeline: "mixed",
@@ -1308,8 +1308,12 @@ describe("executeIssue", () => {
     const projectRoot = createTempProject(mixedConfig);
     const store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
 
-    const commandCalls: { cwd: string; workspaceMode: string | undefined }[] =
-      [];
+    const commandCalls: {
+      cwd: string;
+      workspaceMode: string | undefined;
+      baseBranch: string | undefined;
+      hasBaseBranchKey: boolean;
+    }[] = [];
 
     const agyTransport = createFakeAgyTurnTransport({
       promptTurn: async () =>
@@ -1334,6 +1338,9 @@ describe("executeIssue", () => {
 
     const fake = createFakeRunHost({
       cwd: projectRoot,
+      env: {
+        HOPPER_BASE_BRANCH: "outer-worktree-base",
+      },
       store: { kind: "borrowed", store },
       github: {
         detectOriginRepo: async () =>
@@ -1355,6 +1362,8 @@ describe("executeIssue", () => {
           commandCalls.push({
             cwd: options.cwd,
             workspaceMode: options.env.HOPPER_WORKSPACE_MODE,
+            baseBranch: options.env.HOPPER_BASE_BRANCH,
+            hasBaseBranchKey: "HOPPER_BASE_BRANCH" in options.env,
           });
 
           return await Promise.resolve({
@@ -1368,11 +1377,16 @@ describe("executeIssue", () => {
     });
 
     try {
-      const result = await executeIssue(["42"], { inPlace: true }, fake.host);
+      const configuredResult = await executeIssue(["42"], {}, fake.host);
 
-      expect(result.exitCode).toBe(0);
+      expect(configuredResult.exitCode).toBe(0);
       expect(commandCalls).toEqual([
-        { cwd: projectRoot, workspaceMode: "in-place" },
+        {
+          cwd: projectRoot,
+          workspaceMode: "in-place",
+          baseBranch: undefined,
+          hasBaseBranchKey: false,
+        },
       ]);
 
       expect(agyTransport.promptCalls).toHaveLength(1);
@@ -1380,11 +1394,44 @@ describe("executeIssue", () => {
       expect(agyTransport.promptCalls[0]?.env?.HOPPER_WORKSPACE_MODE).toBe(
         "in-place"
       );
+      expect(agyTransport.promptCalls[0]?.env?.HOPPER_BASE_BRANCH).toBe(
+        undefined
+      );
+      expect(
+        "HOPPER_BASE_BRANCH" in (agyTransport.promptCalls[0]?.env ?? {})
+      ).toBe(false);
 
       expect(agyTransport.summarizeCalls).toHaveLength(1);
       expect(agyTransport.summarizeCalls[0]?.cwd).toBe(projectRoot);
       expect(agyTransport.summarizeCalls[0]?.env?.HOPPER_WORKSPACE_MODE).toBe(
         "in-place"
+      );
+      expect(agyTransport.summarizeCalls[0]?.env?.HOPPER_BASE_BRANCH).toBe(
+        undefined
+      );
+      expect(
+        "HOPPER_BASE_BRANCH" in (agyTransport.summarizeCalls[0]?.env ?? {})
+      ).toBe(false);
+
+      const overrideResult = await executeIssue(
+        ["42"],
+        { inPlace: true },
+        fake.host
+      );
+
+      expect(overrideResult.exitCode).toBe(0);
+      expect(commandCalls).toHaveLength(2);
+      expect(commandCalls[1]).toEqual({
+        cwd: projectRoot,
+        workspaceMode: "in-place",
+        baseBranch: undefined,
+        hasBaseBranchKey: false,
+      });
+      expect(agyTransport.promptCalls[1]?.env?.HOPPER_BASE_BRANCH).toBe(
+        undefined
+      );
+      expect(agyTransport.summarizeCalls[1]?.env?.HOPPER_BASE_BRANCH).toBe(
+        undefined
       );
     } finally {
       store.close();

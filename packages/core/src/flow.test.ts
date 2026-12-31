@@ -1342,7 +1342,7 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     }
   });
 
-  it("exports HOPPER_WORKSPACE_MODE=in-place to command Steps and agy prompt turns during Flow Runs", async () => {
+  it("exports HOPPER_WORKSPACE_MODE=in-place and strips inherited HOPPER_BASE_BRANCH for command Steps and agy prompt turns during Flow Runs", async () => {
     const mixedConfig: HopperConfig = {
       ...COMMAND_ONLY_CONFIG,
       defaultPipeline: "mixed",
@@ -1372,8 +1372,12 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       },
     };
 
-    const commandCalls: { cwd: string; workspaceMode: string | undefined }[] =
-      [];
+    const commandCalls: {
+      cwd: string;
+      workspaceMode: string | undefined;
+      baseBranch: string | undefined;
+      hasBaseBranchKey: boolean;
+    }[] = [];
 
     const agyTransport = createFakeAgyTurnTransport({
       promptTurn: async () =>
@@ -1388,6 +1392,9 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
     });
 
     const h = createBaseHarness(mixedConfig, {
+      env: {
+        HOPPER_BASE_BRANCH: "outer-worktree-base",
+      },
       github: {
         fetchOpenIssues: async () =>
           await Promise.resolve({
@@ -1415,6 +1422,8 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
           commandCalls.push({
             cwd: options.cwd,
             workspaceMode: options.env.HOPPER_WORKSPACE_MODE,
+            baseBranch: options.env.HOPPER_BASE_BRANCH,
+            hasBaseBranchKey: "HOPPER_BASE_BRANCH" in options.env,
           });
 
           return await Promise.resolve({
@@ -1431,13 +1440,26 @@ describe("executeFlow multi-Run execution, refresh, drift, errors, and signals",
       const res = await executeFlow([], { yes: true, inPlace: true }, h.host);
 
       expect(res.exitCode).toBe(0);
-      expect(commandCalls).toEqual([{ cwd: h.cwd, workspaceMode: "in-place" }]);
+      expect(commandCalls).toEqual([
+        {
+          cwd: h.cwd,
+          workspaceMode: "in-place",
+          baseBranch: undefined,
+          hasBaseBranchKey: false,
+        },
+      ]);
 
       expect(agyTransport.promptCalls).toHaveLength(1);
       expect(agyTransport.promptCalls[0]?.cwd).toBe(h.cwd);
       expect(agyTransport.promptCalls[0]?.env?.HOPPER_WORKSPACE_MODE).toBe(
         "in-place"
       );
+      expect(agyTransport.promptCalls[0]?.env?.HOPPER_BASE_BRANCH).toBe(
+        undefined
+      );
+      expect(
+        "HOPPER_BASE_BRANCH" in (agyTransport.promptCalls[0]?.env ?? {})
+      ).toBe(false);
     } finally {
       h.runStore.close();
     }

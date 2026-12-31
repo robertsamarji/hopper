@@ -24,6 +24,7 @@ import { createRunStore, RunStoreError } from "./run-store.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 import { createFakeRunHost } from "./testing/fake-run-host.ts";
+import { WORKTREE_INTEGRATION_TEST_TIMEOUT_MS } from "./testing/worktree-test-timeouts.ts";
 import { resolveLegacyWorktreePath } from "./workspace.ts";
 
 const TEST_REPO = { owner: "acme", repo: "widgets" } as const;
@@ -1019,467 +1020,490 @@ describe("hopper issue --resume — flag validation, Run selection, and config d
 });
 
 describe("hopper issue --resume — worktree reuse, hygiene errors, and legacy v2 fallback", () => {
-  it("reuses preserved worktree without re-running copyFiles or setup, enforces missing-worktree fail-fast, and cleans up worktree + local ticket branch on clean resumed success", async () => {
-    const fixture = createGitRepoFixture();
-    const dbPath = path.join(fixture.rootDir, "runs.db");
-    const setupLogPath = path.join(fixture.rootDir, "setup-count.log");
-    writeFileSync(path.join(fixture.cloneDir, ".env.local"), "SECRET=1\n");
+  it(
+    "reuses preserved worktree without re-running copyFiles or setup, enforces missing-worktree fail-fast, and cleans up worktree + local ticket branch on clean resumed success",
+    async () => {
+      const fixture = createGitRepoFixture();
+      const dbPath = path.join(fixture.rootDir, "runs.db");
+      const setupLogPath = path.join(fixture.rootDir, "setup-count.log");
+      writeFileSync(path.join(fixture.cloneDir, ".env.local"), "SECRET=1\n");
 
-    const config: HopperConfig = {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "work",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        copyFiles: [".env.local"],
-        setup: {
-          mode: "command",
-          command: `echo ran >> ${JSON.stringify(setupLogPath)}`,
-          timeoutSeconds: 30,
-        },
-        cleanup: "on-success",
-        requireCleanExit: true,
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        work: {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "prepare",
-              type: "command",
-              command: "git checkout -b feat/ticket-42 && echo hi > note.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "basic" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "ship",
-              type: "command",
-              command:
-                "test -f note.txt && (git add note.txt && (git diff --cached --quiet || git commit -m 'add note')) && git push -u origin feat/ticket-42",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
-        },
-      },
-    };
-
-    writeHopperConfig(fixture.cloneDir, config);
-
-    using store = createRunStore({ dbPath });
-
-    // First Run: "prepare" succeeds (creates branch & uncommitted note.txt), "ship" fails!
-    let failShip = true;
-
-    const makeHost = () =>
-      createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: {
-          ...process.env,
-          XDG_STATE_HOME: fixture.xdgStateHome,
-          GIT_AUTHOR_NAME: "Hopper Test",
-          GIT_AUTHOR_EMAIL: "hopper-test@example.com",
-          GIT_COMMITTER_NAME: "Hopper Test",
-          GIT_COMMITTER_EMAIL: "hopper-test@example.com",
-        },
-        store: { kind: "borrowed", store },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext(42) }),
-        },
-        shell: {
-          runCommandProcess: async (command, opts) => {
-            if (failShip && command.includes("git push")) {
-              return await Promise.resolve({
-                status: "exited",
-                exitCode: 1,
-                stdout: "",
-                stderr: "simulated ship failure",
-              });
-            }
-
-            return await defaultShellCommandProcessRunner(command, opts);
+      const config: HopperConfig = {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "work",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          copyFiles: [".env.local"],
+          setup: {
+            mode: "command",
+            command: `echo ran >> ${JSON.stringify(setupLogPath)}`,
+            timeoutSeconds: 30,
           },
+          cleanup: "on-success",
+          requireCleanExit: true,
+        },
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          work: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "prepare",
+                type: "command",
+                command: "git checkout -b feat/ticket-42 && echo hi > note.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "basic" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "ship",
+                type: "command",
+                command:
+                  "test -f note.txt && (git add note.txt && (git diff --cached --quiet || git commit -m 'add note')) && git push -u origin feat/ticket-42",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
+      };
+
+      writeHopperConfig(fixture.cloneDir, config);
+
+      using store = createRunStore({ dbPath });
+
+      // First Run: "prepare" succeeds (creates branch & uncommitted note.txt), "ship" fails!
+      let failShip = true;
+
+      const makeHost = () =>
+        createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: {
+            ...process.env,
+            XDG_STATE_HOME: fixture.xdgStateHome,
+            GIT_AUTHOR_NAME: "Hopper Test",
+            GIT_AUTHOR_EMAIL: "hopper-test@example.com",
+            GIT_COMMITTER_NAME: "Hopper Test",
+            GIT_COMMITTER_EMAIL: "hopper-test@example.com",
+          },
+          store: { kind: "borrowed", store },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(42),
+              }),
+          },
+          shell: {
+            runCommandProcess: async (command, opts) => {
+              if (failShip && command.includes("git push")) {
+                return await Promise.resolve({
+                  status: "exited",
+                  exitCode: 1,
+                  stdout: "",
+                  stderr: "simulated ship failure",
+                });
+              }
+
+              return await defaultShellCommandProcessRunner(command, opts);
+            },
+          },
+        });
+
+      const firstHost = makeHost();
+      const firstRes = await executeIssue(["42"], {}, firstHost.host);
+      expect(firstRes.exitCode).toBe(1);
+
+      const [firstRun] = store.listRuns({ repo: "acme/widgets" });
+      expect(firstRun).toBeDefined();
+
+      if (firstRun === undefined || firstRun.worktreePath === null) {
+        throw new Error("Expected firstRun with worktreePath");
+      }
+
+      const firstWorktreePath = firstRun.worktreePath;
+      expect(firstRun.failure?.kind).toBe("command-step-stopped");
+      expect(firstRun.projectRoot).toBe(fixture.cloneDir);
+      expect(firstRun.workspaceMode).toBe("worktree");
+      expect(firstRun.baseBranch).toBe("main");
+      expect(existsSync(firstWorktreePath)).toBe(true);
+      expect(
+        readFileSync(setupLogPath, "utf-8").trim().split("\n")
+      ).toHaveLength(1);
+
+      // Reject --in-place when resuming a worktree Run
+      const inPlaceHost = makeHost();
+
+      const inPlaceRes = await executeIssue(
+        ["42"],
+        { resume: true, inPlace: true },
+        inPlaceHost.host
+      );
+
+      expect(inPlaceRes.exitCode).toBe(1);
+      expect(inPlaceHost.stderrLines.join("\n")).toContain(
+        "Cannot pass --in-place"
+      );
+
+      // Resume with --keep-worktree succeeds, reuses worktree without re-running setup, preserves worktree
+      failShip = false;
+      const keepHost = makeHost();
+
+      const keepRes = await executeIssue(
+        ["42"],
+        { resume: true, run: firstRun.id, keepWorktree: true },
+        keepHost.host
+      );
+
+      expect(keepRes.exitCode).toBe(0);
+      expect(
+        readFileSync(setupLogPath, "utf-8").trim().split("\n")
+      ).toHaveLength(1);
+      expect(existsSync(firstWorktreePath)).toBe(true);
+
+      // Resume again without --keep-worktree (targeting firstRun) cleans up reused worktree + local ticket branch!
+      const cleanHost = makeHost();
+
+      const cleanRes = await executeIssue(
+        ["42"],
+        { resume: true, run: firstRun.id },
+        cleanHost.host
+      );
+
+      expect(cleanRes.exitCode).toBe(0);
+      expect(
+        readFileSync(setupLogPath, "utf-8").trim().split("\n")
+      ).toHaveLength(1);
+      expect(existsSync(firstWorktreePath)).toBe(false);
+
+      const remainingBranches = runGitSync(fixture.cloneDir, [
+        "branch",
+        "--list",
+        "feat/ticket-42",
+      ]);
+
+      expect(remainingBranches).toBe("");
+
+      // Now that the worktree is gone, resuming firstRun again fails fast (never recreates an empty worktree)
+      const missingHost = makeHost();
+
+      const missingRes = await executeIssue(
+        ["42"],
+        { resume: true, run: firstRun.id },
+        missingHost.host
+      );
+
+      expect(missingRes.exitCode).toBe(1);
+      expect(missingHost.stderrLines.join("\n")).toContain("no longer exists");
+
+      // A worktree belonging to a different git repository fails fast too
+      const otherFixture = createGitRepoFixture();
+      const foreignWorktreePath = path.join(otherFixture.rootDir, "foreign-wt");
+      runGitSync(otherFixture.cloneDir, [
+        "worktree",
+        "add",
+        "--detach",
+        foreignWorktreePath,
+        "origin/main",
+      ]);
+
+      const foreignRun = store.createRun({
+        repo: "acme/widgets",
+        projectRoot: fixture.cloneDir,
+        pipelineName: "work",
+        conversation: "isolated",
+        workspace: {
+          mode: "worktree",
+          attached: {
+            worktreePath: foreignWorktreePath,
+            baseBranch: "main",
+          },
+        },
+        trigger: "issue",
+        issue: {
+          number: 43,
+          title: "Foreign worktree",
+          url: "https://github.com/acme/widgets/issues/43",
+          labels: ["ready"],
+          issueType: "Feature",
+          parentNumber: null,
         },
       });
 
-    const firstHost = makeHost();
-    const firstRes = await executeIssue(["42"], {}, firstHost.host);
-    expect(firstRes.exitCode).toBe(1);
-
-    const [firstRun] = store.listRuns({ repo: "acme/widgets" });
-    expect(firstRun).toBeDefined();
-
-    if (firstRun === undefined || firstRun.worktreePath === null) {
-      throw new Error("Expected firstRun with worktreePath");
-    }
-
-    const firstWorktreePath = firstRun.worktreePath;
-    expect(firstRun.failure?.kind).toBe("command-step-stopped");
-    expect(firstRun.projectRoot).toBe(fixture.cloneDir);
-    expect(firstRun.workspaceMode).toBe("worktree");
-    expect(firstRun.baseBranch).toBe("main");
-    expect(existsSync(firstWorktreePath)).toBe(true);
-    expect(readFileSync(setupLogPath, "utf-8").trim().split("\n")).toHaveLength(
-      1
-    );
-
-    // Reject --in-place when resuming a worktree Run
-    const inPlaceHost = makeHost();
-
-    const inPlaceRes = await executeIssue(
-      ["42"],
-      { resume: true, inPlace: true },
-      inPlaceHost.host
-    );
-
-    expect(inPlaceRes.exitCode).toBe(1);
-    expect(inPlaceHost.stderrLines.join("\n")).toContain(
-      "Cannot pass --in-place"
-    );
-
-    // Resume with --keep-worktree succeeds, reuses worktree without re-running setup, preserves worktree
-    failShip = false;
-    const keepHost = makeHost();
-
-    const keepRes = await executeIssue(
-      ["42"],
-      { resume: true, run: firstRun.id, keepWorktree: true },
-      keepHost.host
-    );
-
-    expect(keepRes.exitCode).toBe(0);
-    expect(readFileSync(setupLogPath, "utf-8").trim().split("\n")).toHaveLength(
-      1
-    );
-    expect(existsSync(firstWorktreePath)).toBe(true);
-
-    // Resume again without --keep-worktree (targeting firstRun) cleans up reused worktree + local ticket branch!
-    const cleanHost = makeHost();
-
-    const cleanRes = await executeIssue(
-      ["42"],
-      { resume: true, run: firstRun.id },
-      cleanHost.host
-    );
-
-    expect(cleanRes.exitCode).toBe(0);
-    expect(readFileSync(setupLogPath, "utf-8").trim().split("\n")).toHaveLength(
-      1
-    );
-    expect(existsSync(firstWorktreePath)).toBe(false);
-
-    const remainingBranches = runGitSync(fixture.cloneDir, [
-      "branch",
-      "--list",
-      "feat/ticket-42",
-    ]);
-
-    expect(remainingBranches).toBe("");
-
-    // Now that the worktree is gone, resuming firstRun again fails fast (never recreates an empty worktree)
-    const missingHost = makeHost();
-
-    const missingRes = await executeIssue(
-      ["42"],
-      { resume: true, run: firstRun.id },
-      missingHost.host
-    );
-
-    expect(missingRes.exitCode).toBe(1);
-    expect(missingHost.stderrLines.join("\n")).toContain("no longer exists");
-
-    // A worktree belonging to a different git repository fails fast too
-    const otherFixture = createGitRepoFixture();
-    const foreignWorktreePath = path.join(otherFixture.rootDir, "foreign-wt");
-    runGitSync(otherFixture.cloneDir, [
-      "worktree",
-      "add",
-      "--detach",
-      foreignWorktreePath,
-      "origin/main",
-    ]);
-
-    const foreignRun = store.createRun({
-      repo: "acme/widgets",
-      projectRoot: fixture.cloneDir,
-      pipelineName: "work",
-      conversation: "isolated",
-      workspace: {
-        mode: "worktree",
-        attached: {
-          worktreePath: foreignWorktreePath,
-          baseBranch: "main",
-        },
-      },
-      trigger: "issue",
-      issue: {
-        number: 43,
-        title: "Foreign worktree",
-        url: "https://github.com/acme/widgets/issues/43",
-        labels: ["ready"],
-        issueType: "Feature",
-        parentNumber: null,
-      },
-    });
-
-    store.upsertRunStep(foreignRun.id, {
-      sequence: 1,
-      stepName: "prepare",
-      stepType: "command",
-      visit: 1,
-      status: "failed",
-      startedAt: "2026-05-01T10:00:00.000Z",
-      finishedAt: "2026-05-01T10:00:01.000Z",
-      durationMs: 1000,
-      detail: {
-        stepType: "command",
-        maxRetries: 0,
-        attempts: [],
-        transition: null,
-      },
-    });
-    store.completeRun(foreignRun.id, {
-      status: "failed",
-      finishedAt: "2026-05-01T10:00:02.000Z",
-      durationMs: 2000,
-      failure: {
-        kind: "command-step-stopped",
+      store.upsertRunStep(foreignRun.id, {
+        sequence: 1,
         stepName: "prepare",
-        message: "failed",
-      },
-    });
-
-    const foreignHost = makeHost();
-
-    const foreignRes = await executeIssue(
-      ["43"],
-      { resume: true, run: foreignRun.id },
-      foreignHost.host
-    );
-
-    expect(foreignRes.exitCode).toBe(1);
-    expect(foreignHost.stderrLines.join("\n")).toContain(
-      "does not belong to this repository"
-    );
-  });
-
-  it("fails fast with actionable --from-step error naming final step and preserved worktree on post-Run worktree hygiene failure", async () => {
-    const fixture = createGitRepoFixture();
-    const dbPath = path.join(fixture.rootDir, "runs.db");
-
-    const config: HopperConfig = {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "work",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        copyFiles: [],
-        setup: { mode: "none" },
-        cleanup: "on-success",
-        requireCleanExit: true,
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        work: {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "ship",
-              type: "command",
-              command: "echo dirty > dirty.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
+        stepType: "command",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-05-01T10:00:00.000Z",
+        finishedAt: "2026-05-01T10:00:01.000Z",
+        durationMs: 1000,
+        detail: {
+          stepType: "command",
+          maxRetries: 0,
+          attempts: [],
+          transition: null,
         },
-      },
-    };
+      });
+      store.completeRun(foreignRun.id, {
+        status: "failed",
+        finishedAt: "2026-05-01T10:00:02.000Z",
+        durationMs: 2000,
+        failure: {
+          kind: "command-step-stopped",
+          stepName: "prepare",
+          message: "failed",
+        },
+      });
 
-    writeHopperConfig(fixture.cloneDir, config);
-    using store = createRunStore({ dbPath });
+      const foreignHost = makeHost();
 
-    const makeHost = () =>
-      createFakeRunHost({
+      const foreignRes = await executeIssue(
+        ["43"],
+        { resume: true, run: foreignRun.id },
+        foreignHost.host
+      );
+
+      expect(foreignRes.exitCode).toBe(1);
+      expect(foreignHost.stderrLines.join("\n")).toContain(
+        "does not belong to this repository"
+      );
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "fails fast with actionable --from-step error naming final step and preserved worktree on post-Run worktree hygiene failure",
+    async () => {
+      const fixture = createGitRepoFixture();
+      const dbPath = path.join(fixture.rootDir, "runs.db");
+
+      const config: HopperConfig = {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "work",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          copyFiles: [],
+          setup: { mode: "none" },
+          cleanup: "on-success",
+          requireCleanExit: true,
+        },
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          work: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "ship",
+                type: "command",
+                command: "echo dirty > dirty.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
+      };
+
+      writeHopperConfig(fixture.cloneDir, config);
+      using store = createRunStore({ dbPath });
+
+      const makeHost = () =>
+        createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+          store: { kind: "borrowed", store },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchIssueContext: async () =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(55),
+              }),
+          },
+          shell: {
+            runCommandProcess: defaultShellCommandProcessRunner,
+          },
+        });
+
+      // Run 1: step "ship" succeeds, post-Run hygiene catches dirty worktree and fails with workspace-failed
+      const first = makeHost();
+      const firstRes = await executeIssue(["55"], {}, first.host);
+      expect(firstRes.exitCode).toBe(1);
+      expect(first.stdoutLines).toContain(
+        "Replay final step with: hopper issue 55 --resume --from-step ship"
+      );
+
+      const [failedRun] = store.listRuns({ repo: "acme/widgets" });
+      expect(failedRun?.failure?.kind).toBe("workspace-failed");
+      expect(failedRun?.failure?.stepName).toBeNull();
+
+      if (failedRun === undefined || failedRun.worktreePath === null) {
+        throw new Error("Expected failedRun with worktreePath");
+      }
+
+      // Plain --resume fails fast naming "ship", preserved worktree path, and --from-step ship
+      const resumeHost = makeHost();
+
+      const resumeRes = await executeIssue(
+        ["55"],
+        { resume: true },
+        resumeHost.host
+      );
+
+      expect(resumeRes.exitCode).toBe(1);
+      const errText = resumeHost.stderrLines.join("\n");
+      expect(errText).toContain("ship");
+      expect(errText).toContain(failedRun.worktreePath);
+      expect(errText).toContain("--from-step ship");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "resumes at Step 1 and provisions a fresh worktree when a Run failed during initial worktree provisioning",
+    async () => {
+      const fixture = createGitRepoFixture();
+      const dbPath = path.join(fixture.rootDir, "runs.db");
+
+      const config: HopperConfig = {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "work",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          copyFiles: [],
+          setup: { mode: "none" },
+          cleanup: "on-success",
+          requireCleanExit: true,
+        },
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          work: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "step1",
+                type: "command",
+                command: "echo step1-ok",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
+      };
+
+      writeHopperConfig(fixture.cloneDir, config);
+      using store = createRunStore({ dbPath });
+
+      // Simulate a Run that failed during worktree provisioning before Step 1 started
+      const failedProvRun = store.createRun({
+        repo: "acme/widgets",
+        projectRoot: fixture.cloneDir,
+        pipelineName: "work",
+        conversation: "isolated",
+        workspace: { mode: "worktree" },
+        trigger: "issue",
+        startedAt: "2026-05-01T10:00:00.000Z",
+        issue: {
+          number: 77,
+          title: "Provision failed",
+          url: "https://github.com/acme/widgets/issues/77",
+          labels: ["ready"],
+          issueType: "Feature",
+          parentNumber: null,
+        },
+      });
+
+      store.completeRun(failedProvRun.id, {
+        status: "failed",
+        finishedAt: "2026-05-01T10:00:05.000Z",
+        durationMs: 5000,
+        failure: {
+          kind: "workspace-failed",
+          stepName: null,
+          message: "setup failed",
+        },
+      });
+
+      const host = createFakeRunHost({
         cwd: fixture.cloneDir,
         env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+        clock: { now: () => new Date("2026-05-02T00:00:00.000Z") },
         store: { kind: "borrowed", store },
         github: {
           detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
           resolveAuth: async () => await Promise.resolve(TEST_AUTH),
           fetchIssueContext: async () =>
-            await Promise.resolve({ ok: true, context: makeIssueContext(55) }),
+            await Promise.resolve({ ok: true, context: makeIssueContext(77) }),
         },
         shell: {
           runCommandProcess: defaultShellCommandProcessRunner,
         },
       });
 
-    // Run 1: step "ship" succeeds, post-Run hygiene catches dirty worktree and fails with workspace-failed
-    const first = makeHost();
-    const firstRes = await executeIssue(["55"], {}, first.host);
-    expect(firstRes.exitCode).toBe(1);
-    expect(first.stdoutLines).toContain(
-      "Replay final step with: hopper issue 55 --resume --from-step ship"
-    );
+      const res = await executeIssue(["77"], { resume: true }, host.host);
+      expect(res.exitCode).toBe(0);
 
-    const [failedRun] = store.listRuns({ repo: "acme/widgets" });
-    expect(failedRun?.failure?.kind).toBe("workspace-failed");
-    expect(failedRun?.failure?.stepName).toBeNull();
+      const [resumed] = store.listRuns({ repo: "acme/widgets" });
+      expect(resumed?.resumedFromRunId).toBe(failedProvRun.id);
+      expect(resumed?.resumedFromStep).toBe("step1");
+      expect(resumed?.workspaceMode).toBe("worktree");
+      expect(resumed?.worktreePath).not.toBeNull();
+      expect(resumed?.status).toBe("succeeded");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 
-    if (failedRun === undefined || failedRun.worktreePath === null) {
-      throw new Error("Expected failedRun with worktreePath");
-    }
+  it(
+    "migrates a legacy v2 SQLite Run Store and falls back to the deterministic legacy worktree path",
+    async () => {
+      const fixture = createGitRepoFixture();
+      const dbPath = path.join(fixture.xdgStateHome, "hopper", "runs.db");
+      mkdirSync(path.dirname(dbPath), { recursive: true });
 
-    // Plain --resume fails fast naming "ship", preserved worktree path, and --from-step ship
-    const resumeHost = makeHost();
+      const legacyRunId = "20260501-120000-v2beef";
 
-    const resumeRes = await executeIssue(
-      ["55"],
-      { resume: true },
-      resumeHost.host
-    );
+      const legacyWorktreePath = resolveLegacyWorktreePath({
+        owner: TEST_REPO.owner,
+        repo: TEST_REPO.repo,
+        issueNumber: 88,
+        runId: legacyRunId,
+        env: { XDG_STATE_HOME: fixture.xdgStateHome },
+      });
 
-    expect(resumeRes.exitCode).toBe(1);
-    const errText = resumeHost.stderrLines.join("\n");
-    expect(errText).toContain("ship");
-    expect(errText).toContain(failedRun.worktreePath);
-    expect(errText).toContain("--from-step ship");
-  });
+      mkdirSync(path.dirname(legacyWorktreePath), { recursive: true });
+      runGitSync(fixture.cloneDir, [
+        "worktree",
+        "add",
+        "--detach",
+        legacyWorktreePath,
+        "origin/main",
+      ]);
+      writeFileSync(
+        path.join(legacyWorktreePath, "legacy-marker.txt"),
+        "kept\n"
+      );
 
-  it("resumes at Step 1 and provisions a fresh worktree when a Run failed during initial worktree provisioning", async () => {
-    const fixture = createGitRepoFixture();
-    const dbPath = path.join(fixture.rootDir, "runs.db");
+      // Seed a real schema v2 database lacking the 5 v3 columns
+      const v2Db = new Database(dbPath, { create: true, readwrite: true });
 
-    const config: HopperConfig = {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "work",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        copyFiles: [],
-        setup: { mode: "none" },
-        cleanup: "on-success",
-        requireCleanExit: true,
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        work: {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "step1",
-              type: "command",
-              command: "echo step1-ok",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
-        },
-      },
-    };
-
-    writeHopperConfig(fixture.cloneDir, config);
-    using store = createRunStore({ dbPath });
-
-    // Simulate a Run that failed during worktree provisioning before Step 1 started
-    const failedProvRun = store.createRun({
-      repo: "acme/widgets",
-      projectRoot: fixture.cloneDir,
-      pipelineName: "work",
-      conversation: "isolated",
-      workspace: { mode: "worktree" },
-      trigger: "issue",
-      startedAt: "2026-05-01T10:00:00.000Z",
-      issue: {
-        number: 77,
-        title: "Provision failed",
-        url: "https://github.com/acme/widgets/issues/77",
-        labels: ["ready"],
-        issueType: "Feature",
-        parentNumber: null,
-      },
-    });
-
-    store.completeRun(failedProvRun.id, {
-      status: "failed",
-      finishedAt: "2026-05-01T10:00:05.000Z",
-      durationMs: 5000,
-      failure: {
-        kind: "workspace-failed",
-        stepName: null,
-        message: "setup failed",
-      },
-    });
-
-    const host = createFakeRunHost({
-      cwd: fixture.cloneDir,
-      env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-      clock: { now: () => new Date("2026-05-02T00:00:00.000Z") },
-      store: { kind: "borrowed", store },
-      github: {
-        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        fetchIssueContext: async () =>
-          await Promise.resolve({ ok: true, context: makeIssueContext(77) }),
-      },
-      shell: {
-        runCommandProcess: defaultShellCommandProcessRunner,
-      },
-    });
-
-    const res = await executeIssue(["77"], { resume: true }, host.host);
-    expect(res.exitCode).toBe(0);
-
-    const [resumed] = store.listRuns({ repo: "acme/widgets" });
-    expect(resumed?.resumedFromRunId).toBe(failedProvRun.id);
-    expect(resumed?.resumedFromStep).toBe("step1");
-    expect(resumed?.workspaceMode).toBe("worktree");
-    expect(resumed?.worktreePath).not.toBeNull();
-    expect(resumed?.status).toBe("succeeded");
-  });
-
-  it("migrates a legacy v2 SQLite Run Store and falls back to the deterministic legacy worktree path", async () => {
-    const fixture = createGitRepoFixture();
-    const dbPath = path.join(fixture.xdgStateHome, "hopper", "runs.db");
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-
-    const legacyRunId = "20260501-120000-v2beef";
-
-    const legacyWorktreePath = resolveLegacyWorktreePath({
-      owner: TEST_REPO.owner,
-      repo: TEST_REPO.repo,
-      issueNumber: 88,
-      runId: legacyRunId,
-      env: { XDG_STATE_HOME: fixture.xdgStateHome },
-    });
-
-    mkdirSync(path.dirname(legacyWorktreePath), { recursive: true });
-    runGitSync(fixture.cloneDir, [
-      "worktree",
-      "add",
-      "--detach",
-      legacyWorktreePath,
-      "origin/main",
-    ]);
-    writeFileSync(path.join(legacyWorktreePath, "legacy-marker.txt"), "kept\n");
-
-    // Seed a real schema v2 database lacking the 5 v3 columns
-    const v2Db = new Database(dbPath, { create: true, readwrite: true });
-
-    try {
-      v2Db.run(`
+      try {
+        v2Db.run(`
         CREATE TABLE runs (
           id TEXT PRIMARY KEY,
           repo_key TEXT NOT NULL,
@@ -1504,7 +1528,7 @@ describe("hopper issue --resume — worktree reuse, hygiene errors, and legacy v
           failure_json TEXT
         )
       `);
-      v2Db.run(`
+        v2Db.run(`
         CREATE TABLE run_steps (
           run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
           sequence INTEGER NOT NULL,
@@ -1519,8 +1543,8 @@ describe("hopper issue --resume — worktree reuse, hygiene errors, and legacy v
           PRIMARY KEY (run_id, sequence)
         )
       `);
-      v2Db.run(
-        `
+        v2Db.run(
+          `
         INSERT INTO runs (
           id, repo_key, repo, project_root, pipeline_name, conversation,
           shared_conversation_id, trigger, flow_id, issue_number, issue_title,
@@ -1528,92 +1552,94 @@ describe("hopper issue --resume — worktree reuse, hygiene errors, and legacy v
           status, started_at, finished_at, duration_ms, human_wait_ms, failure_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
-        [
-          legacyRunId,
-          "acme/widgets",
-          "acme/widgets",
-          fixture.cloneDir,
-          "work",
-          "isolated",
-          null,
-          "issue",
-          null,
-          88,
-          "Legacy v2 issue",
-          "https://github.com/acme/widgets/issues/88",
-          '["ready"]',
-          "Feature",
-          null,
-          "failed",
-          "2026-05-01T12:00:00.000Z",
-          "2026-05-01T12:01:00.000Z",
-          60_000,
-          0,
-          JSON.stringify({
-            kind: "command-step-stopped",
-            stepName: "finish",
-            message: "failed",
-          }),
-        ]
-      );
-      v2Db.run("PRAGMA user_version = 2");
-    } finally {
-      v2Db.close();
-    }
+          [
+            legacyRunId,
+            "acme/widgets",
+            "acme/widgets",
+            fixture.cloneDir,
+            "work",
+            "isolated",
+            null,
+            "issue",
+            null,
+            88,
+            "Legacy v2 issue",
+            "https://github.com/acme/widgets/issues/88",
+            '["ready"]',
+            "Feature",
+            null,
+            "failed",
+            "2026-05-01T12:00:00.000Z",
+            "2026-05-01T12:01:00.000Z",
+            60_000,
+            0,
+            JSON.stringify({
+              kind: "command-step-stopped",
+              stepName: "finish",
+              message: "failed",
+            }),
+          ]
+        );
+        v2Db.run("PRAGMA user_version = 2");
+      } finally {
+        v2Db.close();
+      }
 
-    writeHopperConfig(fixture.cloneDir, {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "work",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        copyFiles: [],
-        setup: { mode: "none" },
-        cleanup: "on-success",
-        requireCleanExit: true,
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        work: {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "finish",
-              type: "command",
-              command: "test -f legacy-marker.txt && rm legacy-marker.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
+      writeHopperConfig(fixture.cloneDir, {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "work",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          copyFiles: [],
+          setup: { mode: "none" },
+          cleanup: "on-success",
+          requireCleanExit: true,
         },
-      },
-    });
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          work: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "finish",
+                type: "command",
+                command: "test -f legacy-marker.txt && rm legacy-marker.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
+      });
 
-    const host = createFakeRunHost({
-      cwd: fixture.cloneDir,
-      env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
-      store: {
-        kind: "owned",
-        open: (opts) => createRunStore(opts),
-      },
-      github: {
-        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        fetchIssueContext: async () =>
-          await Promise.resolve({ ok: true, context: makeIssueContext(88) }),
-      },
-      shell: {
-        runCommandProcess: defaultShellCommandProcessRunner,
-      },
-    });
+      const host = createFakeRunHost({
+        cwd: fixture.cloneDir,
+        env: { ...process.env, XDG_STATE_HOME: fixture.xdgStateHome },
+        store: {
+          kind: "owned",
+          open: (opts) => createRunStore(opts),
+        },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(88) }),
+        },
+        shell: {
+          runCommandProcess: defaultShellCommandProcessRunner,
+        },
+      });
 
-    const res = await executeIssue(["88"], { resume: true }, host.host);
-    expect(res.exitCode).toBe(0);
-    // Legacy worktree was reused (marker file found & removed) and cleaned up on clean success!
-    expect(existsSync(legacyWorktreePath)).toBe(false);
-  });
+      const res = await executeIssue(["88"], { resume: true }, host.host);
+      expect(res.exitCode).toBe(0);
+      // Legacy worktree was reused (marker file found & removed) and cleaned up on clean success!
+      expect(existsSync(legacyWorktreePath)).toBe(false);
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 });
 
 describe("hopper issue --resume — chained lineage state reconstruction (isolated & shared)", () => {
@@ -2402,237 +2428,242 @@ describe("hopper issue --resume --from-step — flag validation, selection, and 
     expect(replayed?.status).toBe("succeeded");
   });
 
-  it("replays post-Run worktree hygiene failure (workspace-failed, stepName: null) and fails fast when a succeeded worktree Run was already cleaned up", async () => {
-    const git = createGitRepoFixture();
-    const dbPath = path.join(git.rootDir, "runs.db");
+  it(
+    "replays post-Run worktree hygiene failure (workspace-failed, stepName: null) and fails fast when a succeeded worktree Run was already cleaned up",
+    async () => {
+      const git = createGitRepoFixture();
+      const dbPath = path.join(git.rootDir, "runs.db");
 
-    writeHopperConfig(git.cloneDir, {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "ship-pipe",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        cleanup: "on-success",
-        requireCleanExit: true,
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        "ship-pipe": {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "implement",
-              type: "command",
-              command: "git checkout -b feat/ticket-71 && echo done > work.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "ship",
-              type: "command",
-              command: "echo ship",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
+      writeHopperConfig(git.cloneDir, {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "ship-pipe",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          cleanup: "on-success",
+          requireCleanExit: true,
+          copyFiles: [],
+          setup: { mode: "none" },
         },
-      },
-    });
-
-    using store = createRunStore({ dbPath });
-    const env = { ...process.env, XDG_STATE_HOME: git.xdgStateHome };
-
-    // 1. Run fails post-Run worktree hygiene because work.txt is left uncommitted
-    const host1 = createFakeRunHost({
-      cwd: git.cloneDir,
-      env,
-      store: { kind: "borrowed", store },
-      github: {
-        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        fetchIssueContext: async () =>
-          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
-      },
-      shell: {
-        runCommandProcess: defaultShellCommandProcessRunner,
-      },
-    });
-
-    const first = await executeIssue(["71"], {}, host1.host);
-    expect(first.exitCode).toBe(1);
-
-    const [firstRunHeader] = store.listRuns({
-      repo: "acme/widgets",
-      issueNumber: 71,
-    });
-
-    expect(firstRunHeader?.status).toBe("failed");
-    expect(firstRunHeader?.failure?.kind).toBe("workspace-failed");
-    expect(firstRunHeader?.failure?.stepName).toBeNull();
-    const preservedWorktree = firstRunHeader?.worktreePath ?? "";
-    expect(existsSync(preservedWorktree)).toBe(true);
-
-    // Update ship step to commit & push work.txt so hygiene passes on replay
-    writeHopperConfig(git.cloneDir, {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "ship-pipe",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        cleanup: "on-success",
-        requireCleanExit: true,
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        "ship-pipe": {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "implement",
-              type: "command",
-              command: "exit 1",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "ship",
-              type: "command",
-              command:
-                'git add work.txt && git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "ship" && git push -u origin HEAD',
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          "ship-pipe": {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "implement",
+                type: "command",
+                command:
+                  "git checkout -b feat/ticket-71 && echo done > work.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "ship",
+                type: "command",
+                command: "echo ship",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
         },
-      },
-    });
+      });
 
-    // 2. Replay from "ship" with --keep-worktree — skips "implement" (which would exit 1), ships work.txt, preserves worktree
-    const host2 = createFakeRunHost({
-      cwd: git.cloneDir,
-      env,
-      store: { kind: "borrowed", store },
-      github: {
-        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        fetchIssueContext: async () =>
-          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
-      },
-      shell: {
-        runCommandProcess: defaultShellCommandProcessRunner,
-      },
-    });
+      using store = createRunStore({ dbPath });
+      const env = { ...process.env, XDG_STATE_HOME: git.xdgStateHome };
 
-    const replayKeepRes = await executeIssue(
-      ["71"],
-      { resume: true, fromStep: "ship", keepWorktree: true },
-      host2.host
-    );
-
-    expect(replayKeepRes.exitCode).toBe(0);
-    expect(existsSync(preservedWorktree)).toBe(true);
-
-    // 3. Replay the succeeded --keep-worktree Run from "ship" without --keep-worktree — succeeds and cleans up worktree
-    writeHopperConfig(git.cloneDir, {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "ship-pipe",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        cleanup: "on-success",
-        requireCleanExit: true,
-        copyFiles: [],
-        setup: { mode: "none" },
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        "ship-pipe": {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "implement",
-              type: "command",
-              command: "exit 1",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "ship",
-              type: "command",
-              command: "test -f work.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
+      // 1. Run fails post-Run worktree hygiene because work.txt is left uncommitted
+      const host1 = createFakeRunHost({
+        cwd: git.cloneDir,
+        env,
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
         },
-      },
-    });
+        shell: {
+          runCommandProcess: defaultShellCommandProcessRunner,
+        },
+      });
 
-    const host2b = createFakeRunHost({
-      cwd: git.cloneDir,
-      env,
-      store: { kind: "borrowed", store },
-      github: {
-        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        fetchIssueContext: async () =>
-          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
-      },
-      shell: {
-        runCommandProcess: defaultShellCommandProcessRunner,
-      },
-    });
+      const first = await executeIssue(["71"], {}, host1.host);
+      expect(first.exitCode).toBe(1);
 
-    const replayCleanRes = await executeIssue(
-      ["71"],
-      { resume: true, fromStep: "ship" },
-      host2b.host
-    );
+      const [firstRunHeader] = store.listRuns({
+        repo: "acme/widgets",
+        issueNumber: 71,
+      });
 
-    expect(replayCleanRes.exitCode).toBe(0);
-    expect(existsSync(preservedWorktree)).toBe(false);
+      expect(firstRunHeader?.status).toBe("failed");
+      expect(firstRunHeader?.failure?.kind).toBe("workspace-failed");
+      expect(firstRunHeader?.failure?.stepName).toBeNull();
+      const preservedWorktree = firstRunHeader?.worktreePath ?? "";
+      expect(existsSync(preservedWorktree)).toBe(true);
 
-    // 4. Replaying the now-succeeded Run whose worktree was cleaned up must fail fast
-    const host3 = createFakeRunHost({
-      cwd: git.cloneDir,
-      env,
-      store: { kind: "borrowed", store },
-      github: {
-        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-        resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        fetchIssueContext: async () =>
-          await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
-      },
-      shell: {
-        runCommandProcess: defaultShellCommandProcessRunner,
-      },
-    });
+      // Update ship step to commit & push work.txt so hygiene passes on replay
+      writeHopperConfig(git.cloneDir, {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "ship-pipe",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          cleanup: "on-success",
+          requireCleanExit: true,
+          copyFiles: [],
+          setup: { mode: "none" },
+        },
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          "ship-pipe": {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "implement",
+                type: "command",
+                command: "exit 1",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "ship",
+                type: "command",
+                command:
+                  'git add work.txt && git -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "ship" && git push -u origin HEAD',
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
+      });
 
-    const cleanedUpRes = await executeIssue(
-      ["71"],
-      { resume: true, fromStep: "ship" },
-      host3.host
-    );
+      // 2. Replay from "ship" with --keep-worktree — skips "implement" (which would exit 1), ships work.txt, preserves worktree
+      const host2 = createFakeRunHost({
+        cwd: git.cloneDir,
+        env,
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+        },
+        shell: {
+          runCommandProcess: defaultShellCommandProcessRunner,
+        },
+      });
 
-    expect(cleanedUpRes.exitCode).toBe(1);
-    expect(host3.stderrLines.join("\n")).toContain("no longer exists");
-  });
+      const replayKeepRes = await executeIssue(
+        ["71"],
+        { resume: true, fromStep: "ship", keepWorktree: true },
+        host2.host
+      );
+
+      expect(replayKeepRes.exitCode).toBe(0);
+      expect(existsSync(preservedWorktree)).toBe(true);
+
+      // 3. Replay the succeeded --keep-worktree Run from "ship" without --keep-worktree — succeeds and cleans up worktree
+      writeHopperConfig(git.cloneDir, {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "ship-pipe",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          cleanup: "on-success",
+          requireCleanExit: true,
+          copyFiles: [],
+          setup: { mode: "none" },
+        },
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          "ship-pipe": {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "implement",
+                type: "command",
+                command: "exit 1",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "ship",
+                type: "command",
+                command: "test -f work.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
+      });
+
+      const host2b = createFakeRunHost({
+        cwd: git.cloneDir,
+        env,
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+        },
+        shell: {
+          runCommandProcess: defaultShellCommandProcessRunner,
+        },
+      });
+
+      const replayCleanRes = await executeIssue(
+        ["71"],
+        { resume: true, fromStep: "ship" },
+        host2b.host
+      );
+
+      expect(replayCleanRes.exitCode).toBe(0);
+      expect(existsSync(preservedWorktree)).toBe(false);
+
+      // 4. Replaying the now-succeeded Run whose worktree was cleaned up must fail fast
+      const host3 = createFakeRunHost({
+        cwd: git.cloneDir,
+        env,
+        store: { kind: "borrowed", store },
+        github: {
+          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          fetchIssueContext: async () =>
+            await Promise.resolve({ ok: true, context: makeIssueContext(71) }),
+        },
+        shell: {
+          runCommandProcess: defaultShellCommandProcessRunner,
+        },
+      });
+
+      const cleanedUpRes = await executeIssue(
+        ["71"],
+        { resume: true, fromStep: "ship" },
+        host3.host
+      );
+
+      expect(cleanedUpRes.exitCode).toBe(1);
+      expect(host3.stderrLines.join("\n")).toContain("no longer exists");
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 
   it("truncates isolated lineage strictly before --from-step cutoff (including across chained replays)", async () => {
     const projectRoot = makeTempDir("hopper-from-step-isolated-trunc-");

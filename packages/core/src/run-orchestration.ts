@@ -49,6 +49,7 @@ import type { SignalEventTarget, TerminationSignal } from "./runtime.ts";
 import {
   attachWorktree,
   generateWorktreeRunSlug,
+  HOPPER_BASE_BRANCH_ENV,
   HOPPER_WORKSPACE_MODE_ENV,
   provisionWorktree,
 } from "./workspace.ts";
@@ -895,10 +896,15 @@ export const createRunExecutionSession = async (
     let provisionedWorktree: ProvisionedWorktree | null = attachedWorktree;
     let executionCwd = options.projectRoot;
 
-    let executionEnv: NodeJS.ProcessEnv = {
-      ...host.env,
-      [HOPPER_WORKSPACE_MODE_ENV]: "in-place",
-    };
+    let executionEnv: NodeJS.ProcessEnv = {};
+
+    for (const [key, value] of Object.entries(host.env)) {
+      if (key !== HOPPER_BASE_BRANCH_ENV) {
+        executionEnv[key] = value;
+      }
+    }
+
+    executionEnv[HOPPER_WORKSPACE_MODE_ENV] = "in-place";
 
     let agyAddDirs: readonly string[] | undefined;
 
