@@ -22,6 +22,7 @@ import type { HopperConfig } from "./hopper-config-schema.ts";
 import type { RunConfirmPrompt, RunHostOverrides } from "./run-host.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import { createFakeRunHost } from "./testing/fake-run-host.ts";
+import { WORKTREE_INTEGRATION_TEST_TIMEOUT_MS } from "./testing/worktree-test-timeouts.ts";
 
 const TEST_REPO = { owner: "acme", repo: "hopper" } as const;
 
@@ -1287,222 +1288,229 @@ describe("hopper flow --resume drift checks, dry-run, confirmation preview, limi
 });
 
 describe("hopper flow --resume with real git worktrees", () => {
-  it("reuses preserved worktree on resume, rejects --in-place, cleans up on success, and runs remaining issues in fresh worktrees", async () => {
-    const fixture = createGitRepoFixture();
-    const storePath = path.join(fixture.rootDir, "runs.db");
-    const runStore = createRunStore({ dbPath: storePath });
+  it(
+    "reuses preserved worktree on resume, rejects --in-place, cleans up on success, and runs remaining issues in fresh worktrees",
+    async () => {
+      const fixture = createGitRepoFixture();
+      const storePath = path.join(fixture.rootDir, "runs.db");
+      const runStore = createRunStore({ dbPath: storePath });
 
-    const worktreeConfig: HopperConfig = {
-      version: HOPPER_CONFIG_VERSION,
-      defaultPipeline: "wt",
-      workspace: {
-        mode: "worktree",
-        baseBranch: { mode: "branch", name: "main" },
-        copyFiles: [],
-        setup: { mode: "none" },
-        requireCleanExit: false,
-        cleanup: "on-success",
-      },
-      flow: BASE_FLOW_CONFIG,
-      pipelines: {
-        wt: {
-          conversation: "isolated",
-          steps: [
-            {
-              name: "prepare",
-              type: "command",
-              command: "printf 'from-step-1' > marker.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-            {
-              name: "verify",
-              type: "command",
-              command: "cat marker.txt && rm marker.txt",
-              timeoutSeconds: 30,
-              addToContext: { mode: "none" },
-              onSuccess: { action: "continue" },
-              onFail: { action: "stop", outcome: "fail" },
-            },
-          ],
+      const worktreeConfig: HopperConfig = {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "wt",
+        workspace: {
+          mode: "worktree",
+          baseBranch: { mode: "branch", name: "main" },
+          copyFiles: [],
+          setup: { mode: "none" },
+          requireCleanExit: false,
+          cleanup: "on-success",
         },
-      },
-    };
-
-    writeFileSync(
-      path.join(fixture.cloneDir, "hopper.json"),
-      JSON.stringify(worktreeConfig, null, 2),
-      "utf-8"
-    );
-
-    try {
-      let failVerifyOnce = true;
-      let wtTick = 0;
-
-      const nextWtNow = () => {
-        const current = wtTick;
-        wtTick += 1;
-
-        return new Date(Date.UTC(2026, 4, 1, 12, 0, current));
+        flow: BASE_FLOW_CONFIG,
+        pipelines: {
+          wt: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "prepare",
+                type: "command",
+                command: "printf 'from-step-1' > marker.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+              {
+                name: "verify",
+                type: "command",
+                command: "cat marker.txt && rm marker.txt",
+                timeoutSeconds: 30,
+                addToContext: { mode: "none" },
+                onSuccess: { action: "continue" },
+                onFail: { action: "stop", outcome: "fail" },
+              },
+            ],
+          },
+        },
       };
 
-      const host1 = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { XDG_STATE_HOME: fixture.xdgStateHome },
-        tty: { stdinIsTTY: false, stdoutIsTTY: false },
-        clock: {
-          now: nextWtNow,
-          generateFlowId: () => "flow-20260501-120000-wt0001",
-        },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(40), makeOpenIssue(41)],
-            }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: {
-          runCommandProcess: async (command, options) => {
-            if (
-              command === "cat marker.txt && rm marker.txt" &&
-              failVerifyOnce
-            ) {
-              failVerifyOnce = false;
+      writeFileSync(
+        path.join(fixture.cloneDir, "hopper.json"),
+        JSON.stringify(worktreeConfig, null, 2),
+        "utf-8"
+      );
 
-              return await Promise.resolve({
-                status: "exited",
-                exitCode: 1,
-                stdout: "",
-                stderr: "simulated verify failure",
-              });
-            }
+      try {
+        let failVerifyOnce = true;
+        let wtTick = 0;
 
-            return await defaultShellCommandProcessRunner(command, options);
+        const nextWtNow = () => {
+          const current = wtTick;
+          wtTick += 1;
+
+          return new Date(Date.UTC(2026, 4, 1, 12, 0, current));
+        };
+
+        const host1 = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { XDG_STATE_HOME: fixture.xdgStateHome },
+          tty: { stdinIsTTY: false, stdoutIsTTY: false },
+          clock: {
+            now: nextWtNow,
+            generateFlowId: () => "flow-20260501-120000-wt0001",
           },
-        },
-        store: { kind: "borrowed", store: runStore },
-      });
-
-      const initialResult = await executeFlow([], { yes: true }, host1.host);
-      expect(initialResult.exitCode).toBe(1);
-
-      const initialRuns = runStore.listRunsForFlow(
-        "flow-20260501-120000-wt0001"
-      );
-
-      expect(initialRuns).toHaveLength(1);
-      const preservedWorktreePath = initialRuns[0]?.worktreePath;
-      expect(preservedWorktreePath).not.toBeNull();
-      expect(
-        preservedWorktreePath !== null &&
-          preservedWorktreePath !== undefined &&
-          existsSync(preservedWorktreePath)
-      ).toBe(true);
-      expect(
-        readFileSync(
-          path.join(preservedWorktreePath ?? "", "marker.txt"),
-          "utf-8"
-        )
-      ).toBe("from-step-1");
-
-      // Conflicting --in-place on worktree Flow must fail fast.
-      const badInPlaceFake = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { XDG_STATE_HOME: fixture.xdgStateHome },
-        tty: { stdinIsTTY: false, stdoutIsTTY: false },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-        },
-        store: { kind: "borrowed", store: runStore },
-      });
-
-      const badInPlace = await executeFlow(
-        [],
-        { resume: true, inPlace: true, yes: true },
-        badInPlaceFake.host
-      );
-
-      expect(badInPlace.exitCode).toBe(1);
-      expect(badInPlaceFake.stderrLines.join("\n")).toContain(
-        "Cannot pass --in-place"
-      );
-
-      // Resume the worktree Flow: reuses preserved worktree for #40 (marker.txt already exists),
-      // cleans up #40's worktree on success, and executes #41 in a fresh worktree.
-      const seenCommands: string[] = [];
-
-      const host2 = createFakeRunHost({
-        cwd: fixture.cloneDir,
-        env: { XDG_STATE_HOME: fixture.xdgStateHome },
-        tty: { stdinIsTTY: false, stdoutIsTTY: false },
-        clock: {
-          now: nextWtNow,
-        },
-        github: {
-          detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
-          resolveAuth: async () => await Promise.resolve(TEST_AUTH),
-          fetchOpenIssues: async () =>
-            await Promise.resolve({
-              ok: true,
-              issues: [makeOpenIssue(40), makeOpenIssue(41)],
-            }),
-          fetchIssueContext: async ({ issueNumber }) =>
-            await Promise.resolve({
-              ok: true,
-              context: makeIssueContext(issueNumber),
-            }),
-        },
-        shell: {
-          runCommandProcess: async (command, options) => {
-            seenCommands.push(command);
-
-            return await defaultShellCommandProcessRunner(command, options);
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchOpenIssues: async () =>
+              await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(40), makeOpenIssue(41)],
+              }),
+            fetchIssueContext: async ({ issueNumber }) =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
           },
-        },
-        store: { kind: "borrowed", store: runStore },
-      });
+          shell: {
+            runCommandProcess: async (command, options) => {
+              if (
+                command === "cat marker.txt && rm marker.txt" &&
+                failVerifyOnce
+              ) {
+                failVerifyOnce = false;
 
-      const resumeResult = await executeFlow(
-        [],
-        { resume: true, yes: true },
-        host2.host
-      );
+                return await Promise.resolve({
+                  status: "exited",
+                  exitCode: 1,
+                  stdout: "",
+                  stderr: "simulated verify failure",
+                });
+              }
 
-      expect(resumeResult.exitCode).toBe(0);
-      // #40 ran only verify (reusing marker.txt from preserved worktree); #41 ran prepare + verify.
-      expect(seenCommands).toEqual([
-        "cat marker.txt && rm marker.txt",
-        "printf 'from-step-1' > marker.txt",
-        "cat marker.txt && rm marker.txt",
-      ]);
+              return await defaultShellCommandProcessRunner(command, options);
+            },
+          },
+          store: { kind: "borrowed", store: runStore },
+        });
 
-      // Preserved worktree was cleaned up on resumed success.
-      expect(
-        preservedWorktreePath !== null &&
-          preservedWorktreePath !== undefined &&
-          existsSync(preservedWorktreePath)
-      ).toBe(false);
+        const initialResult = await executeFlow([], { yes: true }, host1.host);
+        expect(initialResult.exitCode).toBe(1);
 
-      const finalRuns = runStore.listRunsForFlow("flow-20260501-120000-wt0001");
-      expect(finalRuns.map((r) => `${r.issue.number}:${r.status}`)).toEqual([
-        "40:failed",
-        "40:succeeded",
-        "41:succeeded",
-      ]);
-      expect(finalRuns[1]?.resumedFromRunId).toBe(finalRuns[0]?.id ?? null);
-      expect(finalRuns[1]?.resumedFromStep).toBe("verify");
-    } finally {
-      runStore.close();
-    }
-  });
+        const initialRuns = runStore.listRunsForFlow(
+          "flow-20260501-120000-wt0001"
+        );
+
+        expect(initialRuns).toHaveLength(1);
+        const preservedWorktreePath = initialRuns[0]?.worktreePath;
+        expect(preservedWorktreePath).not.toBeNull();
+        expect(
+          preservedWorktreePath !== null &&
+            preservedWorktreePath !== undefined &&
+            existsSync(preservedWorktreePath)
+        ).toBe(true);
+        expect(
+          readFileSync(
+            path.join(preservedWorktreePath ?? "", "marker.txt"),
+            "utf-8"
+          )
+        ).toBe("from-step-1");
+
+        // Conflicting --in-place on worktree Flow must fail fast.
+        const badInPlaceFake = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { XDG_STATE_HOME: fixture.xdgStateHome },
+          tty: { stdinIsTTY: false, stdoutIsTTY: false },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+          },
+          store: { kind: "borrowed", store: runStore },
+        });
+
+        const badInPlace = await executeFlow(
+          [],
+          { resume: true, inPlace: true, yes: true },
+          badInPlaceFake.host
+        );
+
+        expect(badInPlace.exitCode).toBe(1);
+        expect(badInPlaceFake.stderrLines.join("\n")).toContain(
+          "Cannot pass --in-place"
+        );
+
+        // Resume the worktree Flow: reuses preserved worktree for #40 (marker.txt already exists),
+        // cleans up #40's worktree on success, and executes #41 in a fresh worktree.
+        const seenCommands: string[] = [];
+
+        const host2 = createFakeRunHost({
+          cwd: fixture.cloneDir,
+          env: { XDG_STATE_HOME: fixture.xdgStateHome },
+          tty: { stdinIsTTY: false, stdoutIsTTY: false },
+          clock: {
+            now: nextWtNow,
+          },
+          github: {
+            detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+            resolveAuth: async () => await Promise.resolve(TEST_AUTH),
+            fetchOpenIssues: async () =>
+              await Promise.resolve({
+                ok: true,
+                issues: [makeOpenIssue(40), makeOpenIssue(41)],
+              }),
+            fetchIssueContext: async ({ issueNumber }) =>
+              await Promise.resolve({
+                ok: true,
+                context: makeIssueContext(issueNumber),
+              }),
+          },
+          shell: {
+            runCommandProcess: async (command, options) => {
+              seenCommands.push(command);
+
+              return await defaultShellCommandProcessRunner(command, options);
+            },
+          },
+          store: { kind: "borrowed", store: runStore },
+        });
+
+        const resumeResult = await executeFlow(
+          [],
+          { resume: true, yes: true },
+          host2.host
+        );
+
+        expect(resumeResult.exitCode).toBe(0);
+        // #40 ran only verify (reusing marker.txt from preserved worktree); #41 ran prepare + verify.
+        expect(seenCommands).toEqual([
+          "cat marker.txt && rm marker.txt",
+          "printf 'from-step-1' > marker.txt",
+          "cat marker.txt && rm marker.txt",
+        ]);
+
+        // Preserved worktree was cleaned up on resumed success.
+        expect(
+          preservedWorktreePath !== null &&
+            preservedWorktreePath !== undefined &&
+            existsSync(preservedWorktreePath)
+        ).toBe(false);
+
+        const finalRuns = runStore.listRunsForFlow(
+          "flow-20260501-120000-wt0001"
+        );
+
+        expect(finalRuns.map((r) => `${r.issue.number}:${r.status}`)).toEqual([
+          "40:failed",
+          "40:succeeded",
+          "41:succeeded",
+        ]);
+        expect(finalRuns[1]?.resumedFromRunId).toBe(finalRuns[0]?.id ?? null);
+        expect(finalRuns[1]?.resumedFromStep).toBe("verify");
+      } finally {
+        runStore.close();
+      }
+    },
+    WORKTREE_INTEGRATION_TEST_TIMEOUT_MS
+  );
 });
