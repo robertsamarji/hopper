@@ -18,6 +18,7 @@ export interface MarketingNavLink {
 export const MARKETING_NAV_LINKS = [
   { href: "#pipeline", label: "Pipeline" },
   { href: "#config", label: "hopper.json" },
+  { href: "#runs", label: "Runs TUI" },
   { href: "#safety", label: "Safety" },
 ] as const satisfies readonly MarketingNavLink[];
 

@@ -1,4 +1,10 @@
-import { ArrowRight, BookOpen, GitBranch, ShieldCheck } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  GitBranch,
+  ShieldCheck,
+} from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -6,6 +12,7 @@ import { ConfigExplorer } from "@/components/marketing/config-explorer";
 import { HeroCommandStrip } from "@/components/marketing/hero-command-strip";
 import { InlineCodeText } from "@/components/marketing/inline-code-text";
 import { PipelineRail } from "@/components/marketing/pipeline-rail";
+import { RunsTuiPreview } from "@/components/marketing/runs-tui-preview";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { highlightConfigSlices } from "@/lib/highlight-config-slices";
@@ -95,40 +102,99 @@ const MarketingPage = async () => {
         <ConfigExplorer slices={highlightedSlices} />
       </section>
 
-      {/* Overnight Safety 2x2 Ledger */}
+      {/* Interactive hopper runs OpenTUI Preview */}
       <section
         className="border-border bg-muted/25 scroll-mt-14 border-y py-20 sm:py-24"
-        id="safety"
+        id="runs"
       >
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="max-w-2xl">
-            <p className="text-muted-foreground font-mono text-xs tracking-wider uppercase">
-              Overnight Safety
-            </p>
-            <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
-              Autonomous when specs are clear. Fail-safe when they aren&apos;t.
-            </h2>
-          </div>
+          <div className="grid items-start gap-10 lg:grid-cols-[1.15fr_0.85fr]">
+            <RunsTuiPreview />
 
-          <div className="border-border mt-10 grid gap-x-10 gap-y-8 border-t pt-10 md:grid-cols-2">
-            {SAFETY_GUARANTEES.map((item) => (
-              <div className="space-y-2.5" key={item.title}>
-                <h3 className="text-foreground flex items-center gap-2 text-base font-medium">
-                  <ShieldCheck
+            <div className="min-w-0">
+              <p className="text-muted-foreground font-mono text-xs tracking-wider uppercase">
+                SQLite Run Store · OpenTUI
+              </p>
+              <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+                Wake up to an auditable trace of every Run.
+              </h2>
+              <p className="text-muted-foreground mt-4 text-sm leading-relaxed sm:text-base">
+                Every Step, retry attempt, Outcome Handler, and Agent Question
+                is persisted progressively to a local SQLite Run Store. Browse
+                overnight Flows in the keyboard-driven{" "}
+                <code className="text-foreground font-mono text-[0.92em]">
+                  hopper runs
+                </code>{" "}
+                TUI or pipe structured JSON into your own scripts.
+              </p>
+
+              <ul className="text-muted-foreground mt-6 space-y-3 text-sm">
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2
                     aria-hidden="true"
-                    className="text-muted-foreground size-4 shrink-0"
+                    className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
                   />
-                  <span>{item.title}</span>
-                </h3>
-                <p className="text-muted-foreground text-sm leading-relaxed">
-                  <InlineCodeText text={item.detail} />
-                </p>
-                <Badge className="font-mono text-[11px]" variant="outline">
-                  {item.tag}
-                </Badge>
-              </div>
-            ))}
+                  <span>
+                    Inspect Run{" "}
+                    <code className="text-foreground font-mono">#148</code> to
+                    see a self-healed test failure,{" "}
+                    <code className="text-foreground font-mono">#149</code> to
+                    see an unattended Agent Question stop cleanly, or{" "}
+                    <code className="text-foreground font-mono">#151</code> for
+                    shared Conversation Mode.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  />
+                  <span>
+                    Works non-interactively in pipes and CI with{" "}
+                    <code className="text-foreground font-mono">
+                      --format json|yaml|md|toon
+                    </code>
+                    .
+                  </span>
+                </li>
+              </ul>
+            </div>
           </div>
+        </div>
+      </section>
+
+      {/* Overnight Safety 2x2 Ledger */}
+      <section
+        className="mx-auto max-w-5xl scroll-mt-14 px-4 py-20 sm:px-6 sm:py-24"
+        id="safety"
+      >
+        <div className="max-w-2xl">
+          <p className="text-muted-foreground font-mono text-xs tracking-wider uppercase">
+            Overnight Safety
+          </p>
+          <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+            Autonomous when specs are clear. Fail-safe when they aren&apos;t.
+          </h2>
+        </div>
+
+        <div className="border-border mt-10 grid gap-x-10 gap-y-8 border-t pt-10 md:grid-cols-2">
+          {SAFETY_GUARANTEES.map((item) => (
+            <div className="space-y-2.5" key={item.title}>
+              <h3 className="text-foreground flex items-center gap-2 text-base font-medium">
+                <ShieldCheck
+                  aria-hidden="true"
+                  className="text-muted-foreground size-4 shrink-0"
+                />
+                <span>{item.title}</span>
+              </h3>
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                <InlineCodeText text={item.detail} />
+              </p>
+              <Badge className="font-mono text-[11px]" variant="outline">
+                {item.tag}
+              </Badge>
+            </div>
+          ))}
         </div>
       </section>
 

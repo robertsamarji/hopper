@@ -7,6 +7,7 @@ import {
   HERO_COMMANDS,
   HOPPER_CONFIG_SLICES,
   MARKETING_METADATA,
+  MARKETING_NAV_LINKS,
   PIPELINE_STAGES,
   SAFETY_GUARANTEES,
 } from "./marketing-data";
@@ -56,6 +57,15 @@ describe("marketing data contract", () => {
         expect(text).not.toMatch(pattern);
       }
     }
+  });
+
+  it("defines the 4 sticky header section anchors including Runs TUI", () => {
+    expect(MARKETING_NAV_LINKS).toEqual([
+      { href: "#pipeline", label: "Pipeline" },
+      { href: "#config", label: "hopper.json" },
+      { href: "#runs", label: "Runs TUI" },
+      { href: "#safety", label: "Safety" },
+    ]);
   });
 
   it("defines the 3 hero command tabs in order", () => {
