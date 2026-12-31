@@ -6,6 +6,7 @@ import { validateReferenceCoverage } from "./coverage.ts";
 import { validateCrossLinks } from "./cross-links.ts";
 import { validateExamplesInDirectory } from "./examples.ts";
 import { loadFumadocsPages, validateLinksAndAnchors } from "./links.ts";
+import { validateReadmeFile } from "./readme-guard.ts";
 import {
   readDocsRedirectsFile,
   readUrlManifestFile,
@@ -22,6 +23,7 @@ export interface DocsCheckPaths {
   readonly glossaryPath: string;
   readonly urlManifestPath: string;
   readonly redirectsPath: string;
+  readonly readmePath: string;
 }
 
 export const resolveDefaultDocsCheckPaths = (
@@ -40,6 +42,7 @@ export const resolveDefaultDocsCheckPaths = (
     glossaryPath: path.join(repoRoot, "GLOSSARY.md"),
     urlManifestPath: path.join(webDir, "docs-urls.json"),
     redirectsPath: path.join(webDir, "docs-redirects.json"),
+    readmePath: path.join(repoRoot, "README.md"),
   };
 };
 
@@ -81,6 +84,8 @@ export const runAllDocsChecks = async (
     redirects: readDocsRedirectsFile(paths.redirectsPath),
   });
 
+  const readmeIssues = validateReadmeFile(paths.readmePath);
+
   return [
     {
       name: "Examples",
@@ -114,6 +119,13 @@ export const runAllDocsChecks = async (
         (issue) => `${issue.target} [${issue.kind}] ${issue.message}`
       ),
     },
+    {
+      name: "README Live Docs URL",
+      messages: readmeIssues.map(
+        (issue) =>
+          `${issue.file}:${issue.line} [${issue.kind}] ${issue.message}`
+      ),
+    },
   ];
 };
 
@@ -140,7 +152,7 @@ const main = async (): Promise<void> => {
     process.exit(1);
   }
 
-  console.log("\ndocs:check passed (all 5 checks green).");
+  console.log(`\ndocs:check passed (all ${summaries.length} checks green).`);
 };
 
 if (import.meta.main) {
