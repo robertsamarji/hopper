@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "bun test",
+    "test": "bun test --only-failures",
     "lint": "bun lint --no-script",
     "typecheck": "bun check",
     "clean": "rm -rf .next"

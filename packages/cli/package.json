@@ -12,7 +12,7 @@
     "dev": "bun --no-env-file run src/index.ts",
     "build": "bun scripts/build.ts",
     "build:binary": "bun scripts/compile.ts",
-    "test": "bun test",
+    "test": "bun test --only-failures",
     "typecheck": "bun check",
     "clean": "rm -rf dist"
   },

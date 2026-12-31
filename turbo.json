@@ -9,12 +9,14 @@
     "test": {
       "dependsOn": ["build"],
       "outputs": ["coverage/**"],
-      "cache": false
+      "cache": false,
+      "outputLogs": "errors-only"
     },
     "@hopper/web#test": {
       "dependsOn": ["^build"],
       "outputs": ["coverage/**"],
-      "cache": false
+      "cache": false,
+      "outputLogs": "errors-only"
     },
     "lint": {},
     "typecheck": {},
