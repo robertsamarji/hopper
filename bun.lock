@@ -14,6 +14,7 @@
         "chrome-devtools-mcp": "1.17.0",
         "eslint-plugin-github": "6.1.2",
         "eslint-plugin-tsdoc": "^0.5.4",
+        "next-validate-link": "^1.6.8",
         "turbo": "latest",
         "typescript": "^7.1.2",
         "ultracite": "8.4.0",
@@ -50,7 +51,7 @@
     },
     "packages/cli": {
       "name": "@hopper/cli",
-      "version": "0.5.0",
+      "version": "0.6.1",
       "bin": {
         "hopper": "./src/index.ts",
       },
@@ -75,7 +76,7 @@
     },
     "packages/core": {
       "name": "@hopper/core",
-      "version": "0.5.0",
+      "version": "0.6.1",
       "dependencies": {
         "@bunli/core": "latest",
         "zod": "^4.6.7",
@@ -1426,6 +1427,8 @@
     "next": ["next@16.5.3", "", { "dependencies": { "@next/env": "16.5.3", "@next/safe-image-optimization": "0.0.5", "@swc/helpers": "0.5.24", "baseline-browser-mapping": "^2.9.19", "caniuse-lite": "^1.0.30001579", "postcss": "8.5.23", "styled-jsx": "5.1.6" }, "optionalDependencies": { "@next/swc-darwin-arm64": "16.5.3", "@next/swc-darwin-x64": "16.5.3", "@next/swc-linux-arm64-gnu": "16.5.3", "@next/swc-linux-arm64-musl": "16.5.3", "@next/swc-linux-x64-gnu": "16.5.3", "@next/swc-linux-x64-musl": "16.5.3", "@next/swc-win32-arm64-msvc": "16.5.3", "@next/swc-win32-x64-msvc": "16.5.3", "sharp": "^0.35.6" }, "peerDependencies": { "@opentelemetry/api": "^1.1.0", "@playwright/test": "^1.51.1", "babel-plugin-react-compiler": "*", "react": "^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0", "react-dom": "^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0", "sass": "^1.3.0" }, "optionalPeers": ["@opentelemetry/api", "@playwright/test", "babel-plugin-react-compiler", "sass"], "bin": { "next": "./dist/bin/next" } }, "sha512-B70cRnJcU6bYtTNOp3dA2kQypTQ1hLvqUvKqK/nsuRDXOj6dMpsC3KLk2AFCE3ZAM22/9ZRRbnOkuonQN4k1tA=="],
 
     "next-themes": ["next-themes@0.4.6", "", { "peerDependencies": { "react": "^16.8 || ^17 || ^18 || ^19 || ^19.0.0-rc", "react-dom": "^16.8 || ^17 || ^18 || ^19 || ^19.0.0-rc" } }, "sha512-pZvgD5L0IEvX5/9GWyHMf3m8BKiVQwsCMHfoFosXtXBMnaS0ZnIJ9ST4b4NqLVKDEm8QBxoNNGNaBv2JNF6XNA=="],
+
+    "next-validate-link": ["next-validate-link@1.6.8", "", { "dependencies": { "picocolors": "^1.1.1", "remark": "^15.0.1", "remark-gfm": "^4.0.1", "remark-mdx": "^3.1.1", "tinyglobby": "^0.2.16", "unified": "^11.0.5", "unist-util-visit": "^5.1.0", "yaml": "^2.9.0" }, "peerDependencies": { "@react-router/dev": "7.x.x", "@types/mdast": "*", "@types/unist": "*" }, "optionalPeers": ["@react-router/dev", "@types/mdast", "@types/unist"] }, "sha512-y1oWgl5jG3OLy7pY9b7JLs18HSU/CI0jpGCnTPp9rAnLv6JZfZ9ql4d6IyI7eRuubxDIKaQnokm+DXtWQeapnA=="],
 
     "node-exports-info": ["node-exports-info@1.6.2", "", { "dependencies": { "array.prototype.flatmap": "^1.3.3", "es-errors": "^1.3.0", "object.entries": "^1.1.9", "semver": "^6.3.1" } }, "sha512-kXs9Go0cah0qHVV2v389IXQLdLCeE1xfFtjOAF+iobu0OIoG1pje8At2vMHyaPMiPMnG/LWP50twML21eMcAag=="],
 

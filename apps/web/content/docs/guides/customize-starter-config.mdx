@@ -77,7 +77,7 @@ The **Starter Config** scaffolds [`workspace`](/docs/reference/config/workspace)
 - Add gitignored local files (such as `.env.local`) to [`copyFiles`](/docs/reference/config/workspace#copyfiles) so Hopper copies them from your main checkout into each worktree before `setup` runs.
 - Pin a non-default base branch with [`baseBranch`](/docs/reference/config/workspace#basebranch) (`{ "mode": "branch", "name": "develop" }`), or keep `{ "mode": "auto" }` to resolve `origin/HEAD` / the GitHub default branch.
 - Tune [`cleanup`](/docs/reference/config/workspace#cleanup) (`"on-success"`, `"always"`, or `"never"`) and [`requireCleanExit`](/docs/reference/config/workspace#requirecleanexit), or switch to [`mode: "in-place"`](/docs/reference/config/workspace#mode-in-place) if your repository cannot use linked git worktrees.
-- Override per invocation with `--in-place` (run directly in the main checkout) or `--keep-worktree` (preserve the worktree after the **Run**).
+- Override per invocation with [`--in-place`](/docs/reference/cli/issue#--in-place) (run directly in the main checkout) or [`--keep-worktree`](/docs/reference/cli/issue#--keep-worktree) (preserve the worktree after the **Run**).
 
 <Tabs items={["worktree Workspace", "in-place Workspace"]}>
   <Tab value="worktree Workspace">
@@ -123,7 +123,7 @@ When editing prompt files:
 
 1. Use [`{{issue.number}}`](/docs/reference/templates-and-xml#issue-number) anywhere you need the numeric GitHub issue ID.
 2. Rely on the injected [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) ([`<hopper-issue>`](/docs/reference/templates-and-xml#hopper-issue) and [`<hopper-parent-issue>`](/docs/reference/templates-and-xml#hopper-parent-issue)) and [Run Context](/docs/learn/context-and-conversations#run-context) ([`<hopper-run-context>`](/docs/reference/templates-and-xml#hopper-run-context)) instead of instructing the agent to fetch the ticket again.
-3. Read `HOPPER_WORKSPACE_MODE` (`worktree` or `in-place`) and `HOPPER_BASE_BRANCH` (set in `worktree` mode) in custom git/review/ship prompts so diffs target `origin/<base>` and shipping **Steps** handle detached `HEAD` without trying to check out `<base>` inside a linked worktree.
+3. Read [`HOPPER_WORKSPACE_MODE`](/docs/reference/config/workspace#worktree-lifecycle) (`worktree` or `in-place`) and [`HOPPER_BASE_BRANCH`](/docs/reference/config/workspace#worktree-lifecycle) (set in `worktree` mode) in custom git/review/ship prompts so diffs target `origin/<base>` and shipping **Steps** handle detached `HEAD` without trying to check out `<base>` inside a linked worktree.
 4. Keep every prompt file inside the repository root and non-empty UTF-8 so [Preflight](/docs/learn/hopper-config-and-preflight#preflight) passes.
 
 ## 4. Update model slugs

@@ -81,7 +81,7 @@ A **Run** fails with [`permission-denied`](/docs/reference/cli/overview#failure-
 
 ### Preserved worktrees and dirty or unpushed exits
 
-In [`workspace.mode: "worktree"`](/docs/reference/config/workspace#mode-worktree), Hopper preserves the worktree under `${XDG_STATE_HOME:-$HOME/.local/state}/hopper/worktrees/<owner>-<repo>/<run-slug>` whenever a **Run** exits with uncommitted changes or unpushed commits, fails under `cleanup: "on-success"`, or runs with `cleanup: "never"` / `--keep-worktree`. Hopper never silently deletes dirty or unpushed worktrees (even under `cleanup: "always"`).
+In [`workspace.mode: "worktree"`](/docs/reference/config/workspace#mode-worktree), Hopper preserves the worktree under `${XDG_STATE_HOME:-$HOME/.local/state}/hopper/worktrees/<owner>-<repo>/<run-slug>` whenever a **Run** exits with uncommitted changes or unpushed commits, fails under `cleanup: "on-success"`, or runs with `cleanup: "never"` / [`--keep-worktree`](/docs/reference/cli/issue#--keep-worktree). Hopper never silently deletes dirty or unpushed worktrees (even under `cleanup: "always"`).
 
 1. Locate the printed `Preserved worktree at <path> (...). Remove with: git worktree remove <path>` notice in the command output, or list active linked worktrees from your repository root:
 

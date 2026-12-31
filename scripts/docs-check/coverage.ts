@@ -13,6 +13,8 @@ import {
   collectFilesWithExtension,
   forEachNonFencedLine,
 } from "./fs-and-mdx.ts";
+import { JsonSchemaNodeSchema, parseJsonSchemaFile } from "./json-schema.ts";
+import type { JsonSchemaNode } from "./json-schema.ts";
 
 export type CoverageCategory = "cli" | "config" | "environment" | "templates";
 
@@ -83,35 +85,6 @@ const ALL_CATEGORIES: readonly CoverageCategory[] = [
 
 const H2_PATTERN = /^## (?<title>.+)$/u;
 const H3_ANCHOR_PATTERN = /^### .+ \[#(?<anchor>[a-z0-9-]+)\]$/u;
-
-interface JsonSchemaNode {
-  readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
-  readonly oneOf?: readonly JsonSchemaNode[];
-  readonly enum?: readonly (string | number | boolean | null)[];
-  readonly const?: string | number | boolean | null;
-  readonly items?: JsonSchemaNode;
-  readonly additionalProperties?: JsonSchemaNode | boolean;
-}
-
-const PrimitiveSchema = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.null(),
-]);
-
-const JsonSchemaNodeSchema: z.ZodType<JsonSchemaNode> = z.lazy(() =>
-  z.looseObject({
-    properties: z.record(z.string(), JsonSchemaNodeSchema).optional(),
-    oneOf: z.array(JsonSchemaNodeSchema).optional(),
-    enum: z.array(PrimitiveSchema).optional(),
-    const: PrimitiveSchema.optional(),
-    items: JsonSchemaNodeSchema.optional(),
-    additionalProperties: z
-      .union([z.boolean(), JsonSchemaNodeSchema])
-      .optional(),
-  })
-);
 
 const StringSchema = z.string();
 
@@ -379,9 +352,7 @@ const buildConfigSurface = (
   schemaPath: string,
   surface: Map<string, string[]>
 ): void => {
-  const root = JsonSchemaNodeSchema.parse(
-    JSON.parse(readFileSync(schemaPath, "utf-8"))
-  );
+  const root = parseJsonSchemaFile(schemaPath);
 
   const topLevelAnchors: string[] = [];
 

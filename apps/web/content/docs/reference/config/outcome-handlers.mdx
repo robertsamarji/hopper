@@ -3,7 +3,7 @@ title: Outcome Handlers
 description: Reference for command Step Outcome Handler actions (continue, stop, retry, jump, prompt, command), then continuations, and the allowed-actions matrix.
 ---
 
-Every command [Step](/docs/learn/why-hopper#step) declares two [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler): [`onSuccess`](/docs/reference/config/pipelines-and-steps#onsuccess) (when the command exits `0`) and [`onFail`](/docs/reference/config/pipelines-and-control-flow#onfail) (when the command exits non-zero or times out). Every handler object rejects unknown keys (`additionalProperties: false`).
+Every command [Step](/docs/learn/why-hopper#step) declares two [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler): [`onSuccess`](/docs/reference/config/pipelines-and-steps#onsuccess) (when the command exits `0`) and [`onFail`](/docs/reference/config/pipelines-and-steps#onfail) (when the command exits non-zero or times out). Every handler object rejects unknown keys (`additionalProperties: false`).
 
 ## Allowed actions
 
