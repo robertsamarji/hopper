@@ -291,6 +291,10 @@ const createDefaultBackgroundRefreshSpawner =
         detached: true,
       });
 
+      child.on("error", () => {
+        // Swallow asynchronous background spawn errors so user commands never fail.
+      });
+
       child.unref();
     } catch {
       // Swallow background spawn failures so user commands never fail.
