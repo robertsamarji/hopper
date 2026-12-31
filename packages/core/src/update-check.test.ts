@@ -330,4 +330,51 @@ describe("runPeriodicUpdateCheck", () => {
       latestVersion: "0.5.0",
     });
   });
+
+  it("swallows async background spawn errors for a nonexistent executable without crashing", async () => {
+    const dir = await createTempDir();
+    const missingExecPath = path.join(dir, "missing-hopper-binary");
+
+    const updateCheckModulePath = path.resolve(
+      import.meta.dir,
+      "update-check.ts"
+    );
+
+    const script = `
+      import { runPeriodicUpdateCheck } from ${JSON.stringify(updateCheckModulePath)};
+
+      const result = runPeriodicUpdateCheck({
+        currentVersion: "0.1.0",
+        commandName: "runs",
+        isStandalone: true,
+        stderrIsTTY: true,
+        env: { XDG_CACHE_HOME: ${JSON.stringify(dir)} },
+        execPath: ${JSON.stringify(missingExecPath)},
+      });
+
+      if (!result.refreshed || result.notice !== null) {
+        process.exitCode = 2;
+      }
+    `;
+
+    const proc = Bun.spawn([process.execPath, "--no-env-file", "-e", script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? dir,
+        XDG_CACHE_HOME: dir,
+      },
+    });
+
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toBe("");
+  });
 });
