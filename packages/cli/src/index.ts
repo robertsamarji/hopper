@@ -1,5 +1,7 @@
 #!/usr/bin/env -S bun --no-env-file
 import { createCLI } from "@bunli/core";
+import type { CLI } from "@bunli/core";
+import { createPlugin } from "@bunli/core/plugin";
 import {
   createFlowCommand,
   createIssueCommand,
@@ -18,14 +20,48 @@ import type { RunExitCodeHandoff } from "@hopper/core";
 import pkg from "../package.json" with { type: "json" };
 import { interactiveRunsCommand } from "./commands/runs.tsx";
 
-const getInvokedCommandName = (argv: readonly string[]): string | undefined => {
-  for (const arg of argv) {
-    if (!arg.startsWith("-")) {
-      return arg;
-    }
+export type CliCommand = Parameters<CLI["command"]>[0];
+
+export type PeriodicUpdateCheckRunner = (options: {
+  currentVersion: string;
+  commandName: string;
+}) => {
+  notice: string | null;
+  refreshed: boolean;
+};
+
+export interface RunHopperCliOptions {
+  argv?: string[];
+  version?: string;
+  exitCodeHandoff?: RunExitCodeHandoff;
+  commands?: readonly CliCommand[];
+  runUpdateCheck?: PeriodicUpdateCheckRunner;
+  writeStderr?: (chunk: string) => void;
+}
+
+const createDefaultCommands = (
+  exitCodeHandoff: RunExitCodeHandoff,
+  version: string
+): readonly CliCommand[] => [
+  setupCommand,
+  initCommand,
+  createIssueCommand(exitCodeHandoff),
+  createFlowCommand(exitCodeHandoff),
+  interactiveRunsCommand,
+  createUpgradeCommand(version),
+  uninstallCommand,
+];
+
+const resolveExitCode = (
+  exitCode: number | string | null | undefined
+): number => {
+  if (exitCode === undefined || exitCode === null) {
+    return 0;
   }
 
-  return undefined;
+  const numeric = Number(exitCode);
+
+  return Number.isNaN(numeric) ? 1 : numeric;
 };
 
 export const runCliWithExitCodePreservation = async (
@@ -55,53 +91,78 @@ export const runCliWithExitCodePreservation = async (
   }
 };
 
+export const runHopperCli = async (
+  options: RunHopperCliOptions = {}
+): Promise<number> => {
+  const version = options.version ?? pkg.version;
+  const exitCodeHandoff = options.exitCodeHandoff ?? createRunExitCodeHandoff();
+
+  const commands =
+    options.commands ?? createDefaultCommands(exitCodeHandoff, version);
+
+  const runUpdateCheck = options.runUpdateCheck ?? runPeriodicUpdateCheck;
+
+  const writeStderr =
+    options.writeStderr ??
+    ((chunk: string) => {
+      process.stderr.write(chunk);
+    });
+
+  let invokedCommandName: string | undefined;
+
+  const commandTrackerPlugin = createPlugin({
+    name: "hopper-command-tracker",
+    beforeCommand: (context) => {
+      invokedCommandName = context.command;
+    },
+  });
+
+  const cli = await createCLI({
+    name: HOPPER_CLI_NAME,
+    version,
+    description: pkg.description,
+    plugins: [commandTrackerPlugin],
+  });
+
+  for (const command of commands) {
+    cli.command(command);
+  }
+
+  try {
+    await runCliWithExitCodePreservation(exitCodeHandoff, async () => {
+      await cli.run(options.argv);
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    writeStderr(`CLI failed: ${message}\n`);
+    process.exitCode = 1;
+
+    return 1;
+  }
+
+  const exitCode = resolveExitCode(process.exitCode);
+
+  if (invokedCommandName !== undefined && exitCode === 0) {
+    const updateCheck = runUpdateCheck({
+      currentVersion: version,
+      commandName: invokedCommandName,
+    });
+
+    if (updateCheck.notice !== null) {
+      writeStderr(`${updateCheck.notice}\n`);
+    }
+  }
+
+  return exitCode;
+};
+
 const runMain = async (): Promise<void> => {
   if (process.env[INTERNAL_UPDATE_CHECK_ENV] === "1") {
     await refreshUpdateCheckCache();
     process.exit(0);
   }
 
-  const exitCodeHandoff = createRunExitCodeHandoff();
-
-  const cli = await createCLI({
-    name: HOPPER_CLI_NAME,
-    version: pkg.version,
-    description: pkg.description,
-    plugins: [],
-  });
-
-  cli.command(setupCommand);
-
-  cli.command(initCommand);
-
-  cli.command(createIssueCommand(exitCodeHandoff));
-
-  cli.command(createFlowCommand(exitCodeHandoff));
-
-  cli.command(interactiveRunsCommand);
-
-  cli.command(createUpgradeCommand(pkg.version));
-
-  cli.command(uninstallCommand);
-
-  try {
-    await runCliWithExitCodePreservation(exitCodeHandoff, async () => {
-      await cli.run();
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`CLI failed: ${message}\n`);
-    process.exit(1);
-  }
-
-  const updateCheck = runPeriodicUpdateCheck({
-    currentVersion: pkg.version,
-    commandName: getInvokedCommandName(process.argv.slice(2)),
-  });
-
-  if (updateCheck.notice !== null) {
-    process.stderr.write(`${updateCheck.notice}\n`);
-  }
+  await runHopperCli();
 };
 
 if (import.meta.main) {
