@@ -1,7 +1,7 @@
 "use client";
 
 import { CircleDot } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { InlineCodeText } from "@/components/marketing/inline-code-text";
 import {
@@ -86,6 +86,7 @@ const IssueCardButton = ({
 
 interface StageButtonProps {
   stage: PipelineStageDetail;
+  stepNumber: number;
   isSelected: boolean;
   subtitle: string;
   onSelect: () => void;
@@ -93,6 +94,7 @@ interface StageButtonProps {
 
 const StageButton = ({
   stage,
+  stepNumber,
   isSelected,
   subtitle,
   onSelect,
@@ -100,7 +102,7 @@ const StageButton = ({
   <button
     aria-pressed={isSelected}
     className={cn(
-      "focus-visible:ring-ring flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-2.5 text-left transition-all outline-none focus-visible:ring-2 sm:px-3",
+      "focus-visible:ring-ring flex min-w-0 flex-1 flex-col items-start justify-between rounded-lg border px-2.5 py-2.5 text-left transition-all outline-none focus-visible:ring-2 sm:px-3",
       isSelected
         ? "border-primary bg-primary text-primary-foreground shadow-xs"
         : "border-border bg-background text-muted-foreground hover:border-foreground/40 hover:text-foreground"
@@ -108,16 +110,93 @@ const StageButton = ({
     onClick={onSelect}
     type="button"
   >
-    <span className="text-xs font-medium">{stage.label}</span>
+    <div className="w-full">
+      <span
+        className={cn(
+          "block font-mono text-[10px] tracking-wider uppercase",
+          isSelected ? "text-primary-foreground/75" : "text-muted-foreground"
+        )}
+      >
+        Step {stepNumber}
+      </span>
+      <span className="mt-1 block text-xs leading-snug font-medium">
+        {stage.label}
+      </span>
+    </div>
     <span
       className={cn(
-        "mt-1 font-mono text-[10px]",
+        "mt-2 font-mono text-[10px]",
         isSelected ? "text-primary-foreground/80" : "text-muted-foreground"
       )}
     >
       {subtitle}
     </span>
   </button>
+);
+
+interface StageConnectorProps {
+  isActive: boolean;
+}
+
+const StageConnector = ({ isActive }: StageConnectorProps) => (
+  <div
+    aria-hidden="true"
+    className={cn(
+      "flex shrink-0 items-center justify-center transition-colors",
+      isActive ? "text-foreground" : "text-muted-foreground/55"
+    )}
+  >
+    <svg
+      aria-hidden="true"
+      className="hidden h-4 w-5 sm:block"
+      fill="none"
+      viewBox="0 0 20 16"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <line
+        stroke="currentColor"
+        strokeDasharray="3 3"
+        strokeLinecap="round"
+        strokeWidth="1.5"
+        x1="1"
+        x2="16"
+        y1="8"
+        y2="8"
+      />
+      <path
+        d="M12.5 4.5L16.5 8L12.5 11.5"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+    <svg
+      aria-hidden="true"
+      className="h-5 w-4 sm:hidden"
+      fill="none"
+      viewBox="0 0 16 20"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <line
+        stroke="currentColor"
+        strokeDasharray="3 3"
+        strokeLinecap="round"
+        strokeWidth="1.5"
+        x1="8"
+        x2="8"
+        y1="1"
+        y2="16"
+      />
+      <path
+        d="M4.5 12.5L8 16.5L11.5 12.5"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+  </div>
 );
 
 export const PipelineRail = () => {
@@ -128,6 +207,10 @@ export const PipelineRail = () => {
   const activeStage =
     PIPELINE_STAGES.find((stage) => stage.id === selectedStageId) ??
     DEFAULT_PIPELINE_STAGE;
+
+  const selectedHopperIndex = HOPPER_STAGES.findIndex(
+    (stage) => stage.id === selectedStageId
+  );
 
   return (
     <section
@@ -169,17 +252,22 @@ export const PipelineRail = () => {
                 Example pipeline
               </span>
             </div>
-            <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-4">
-              {HOPPER_STAGES.map((stage) => (
-                <StageButton
-                  isSelected={selectedStageId === stage.id}
-                  key={stage.id}
-                  onSelect={() => {
-                    setSelectedStageId(stage.id);
-                  }}
-                  stage={stage}
-                  subtitle={stage.kind}
-                />
+            <div className="flex flex-1 flex-col sm:flex-row sm:items-stretch">
+              {HOPPER_STAGES.map((stage, index) => (
+                <Fragment key={stage.id}>
+                  <StageButton
+                    isSelected={selectedStageId === stage.id}
+                    onSelect={() => {
+                      setSelectedStageId(stage.id);
+                    }}
+                    stage={stage}
+                    stepNumber={index + 1}
+                    subtitle={stage.kind}
+                  />
+                  {index < HOPPER_STAGES.length - 1 && (
+                    <StageConnector isActive={selectedHopperIndex > index} />
+                  )}
+                </Fragment>
               ))}
             </div>
           </div>

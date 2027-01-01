@@ -41,22 +41,16 @@ export const ConfigExplorer = ({ slices }: ConfigExplorerProps) => {
     >
       <div className="min-w-0">
         <p className="text-muted-foreground font-mono text-xs tracking-wider uppercase">
-          Hopper Config
+          Configurable per project
         </p>
         <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
-          Explicit Pipelines in{" "}
-          <code className="font-mono text-[0.92em]">hopper.json</code>. Zero
-          hidden defaults.
+          Define your software factory in{" "}
+          <code className="font-mono text-[0.92em]">JSON</code>
         </h2>
         <p className="text-muted-foreground mt-4 text-sm leading-relaxed sm:text-base">
-          Every model slug, Permission Mode, timeout, and retry bound is
-          version-controlled next to your code — validated during{" "}
-          <span className="text-foreground font-medium">Preflight</span> against
-          a published Draft 2020-12 JSON Schema and live{" "}
-          <code className="text-foreground font-mono text-[0.92em]">
-            agy models
-          </code>{" "}
-          checks before any Step runs.
+          Write custom pipelines of prompt and command steps tailored to your project in a <code className="text-foreground font-mono text-[0.92em]">
+            hopper.json
+          </code>, version-controlled in your repo root.
         </p>
 
         <TabsList className="mt-6 flex h-auto w-full flex-col items-stretch gap-1.5 bg-transparent p-0">
@@ -94,7 +88,7 @@ export const ConfigExplorer = ({ slices }: ConfigExplorerProps) => {
 
         {slices.map((slice) => (
           <TabsContent className="min-w-0" key={slice.id} value={slice.id}>
-            <div className="[&_pre]:m-0 [&_pre]:overflow-x-auto [&_pre]:!bg-transparent [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-relaxed">
+            <div className="[&_pre]:m-0 [&_pre]:overflow-x-auto [&_pre]:bg-transparent! [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-relaxed">
               {slice.highlightedCode}
             </div>
             <div className="border-t border-zinc-800 bg-[#181818] px-4 py-3 text-xs leading-relaxed text-zinc-400">
