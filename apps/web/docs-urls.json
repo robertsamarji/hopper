@@ -236,6 +236,7 @@
   "/docs/reference/config/pipelines-and-steps#addtocontext-basic",
   "/docs/reference/config/pipelines-and-steps#addtocontext-full",
   "/docs/reference/config/pipelines-and-steps#addtocontext-none",
+  "/docs/reference/config/pipelines-and-steps#addtocontext-response",
   "/docs/reference/config/pipelines-and-steps#addtocontext-summarize",
   "/docs/reference/config/pipelines-and-steps#command",
   "/docs/reference/config/pipelines-and-steps#conversation",
