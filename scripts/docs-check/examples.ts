@@ -370,28 +370,30 @@ const deriveStarterConfigInput = (
     return null;
   }
 
-  let checkCmd: string | undefined;
-  let typecheckCmd: string | undefined;
-  let testCmd: string | undefined;
+  const checksStep = isolated.steps.find(
+    (step) => step.type === "command" && step.name === "checks"
+  );
 
-  for (const step of isolated.steps) {
-    if (step.type !== "command") {
-      continue;
-    }
-
-    if (step.name === "check") {
-      checkCmd = step.command;
-    } else if (step.name === "typecheck") {
-      typecheckCmd = step.command;
-    } else if (step.name === "test") {
-      testCmd = step.command;
-    }
+  if (checksStep === undefined || checksStep.type !== "command") {
+    return null;
   }
 
+  const commandParts = checksStep.command.split(" && ");
+
+  if (commandParts.length < 3) {
+    return null;
+  }
+
+  const testCmd = commandParts.at(-1);
+  const typecheckCmd = commandParts.at(-2);
+  const checkCmd = commandParts.slice(0, -2).join(" && ");
+
   if (
-    checkCmd === undefined ||
+    checkCmd.length === 0 ||
     typecheckCmd === undefined ||
-    testCmd === undefined
+    typecheckCmd.length === 0 ||
+    testCmd === undefined ||
+    testCmd.length === 0
   ) {
     return null;
   }

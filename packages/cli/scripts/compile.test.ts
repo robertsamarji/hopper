@@ -47,10 +47,9 @@ const EXPECTED_STARTER_PROMPT_PATHS = [
   ".hopper/prompts/fix-checks.md",
   ".hopper/prompts/review-standards.md",
   ".hopper/prompts/review-spec.md",
-  ".hopper/prompts/code-review-shared.md",
+  ".hopper/prompts/review-and-fix-shared.md",
   ".hopper/prompts/address-review.md",
   ".hopper/prompts/verify.md",
-  ".hopper/prompts/verify-shared.md",
   ".hopper/prompts/ship.md",
 ] as const;
 

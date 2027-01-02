@@ -15,7 +15,7 @@ const NonBlankScriptValueSchema = z
   .refine((value) => value.trim().length > 0);
 
 const FALLBACK_WARNING_CLAUSE =
-  "using fallback check/typecheck commands (bun run check, bun run typecheck).";
+  "using fallback check/typecheck commands (bun run check, bun run typecheck) in `checks` and `final-checks`.";
 
 export interface StarterConfigScriptSlotResolution {
   command: string;
@@ -296,13 +296,13 @@ export const detectStarterConfigScripts = async (
 
   if (resolvedScripts.check.source === "fallback") {
     warnings.push(
-      `No matching check/lint script found in ${packageJsonPath}; defaulted \`check\` step to \`bun run check\`. Add a \`check\` script to package.json or edit hopper.json.`
+      `No matching check/lint script found in ${packageJsonPath}; defaulted the check command in \`checks\` and \`final-checks\` to \`bun run check\`. Add a \`check\` script to package.json or edit hopper.json.`
     );
   }
 
   if (resolvedScripts.typecheck.source === "fallback") {
     warnings.push(
-      `No matching typecheck script found in ${packageJsonPath}; defaulted \`typecheck\` step to \`bun run typecheck\`. Add a \`typecheck\` script to package.json or edit hopper.json.`
+      `No matching typecheck script found in ${packageJsonPath}; defaulted the typecheck command in \`checks\` and \`final-checks\` to \`bun run typecheck\`. Add a \`typecheck\` script to package.json or edit hopper.json.`
     );
   }
 

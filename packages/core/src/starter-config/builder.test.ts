@@ -120,7 +120,7 @@ describe("resolveStarterDefaultPipeline", () => {
 });
 
 describe("buildStarterConfig", () => {
-  it("bundles all 9 prompts as raw Markdown text starting with '# ' and no rendered HTML", () => {
+  it("bundles all 8 prompts as raw Markdown text starting with '# ' and no rendered HTML", () => {
     const assets = getStarterConfigPromptAssets();
 
     expect(assets.map((asset) => asset.relativePath)).toEqual([
@@ -128,10 +128,9 @@ describe("buildStarterConfig", () => {
       ".hopper/prompts/fix-checks.md",
       ".hopper/prompts/review-standards.md",
       ".hopper/prompts/review-spec.md",
-      ".hopper/prompts/code-review-shared.md",
+      ".hopper/prompts/review-and-fix-shared.md",
       ".hopper/prompts/address-review.md",
       ".hopper/prompts/verify.md",
-      ".hopper/prompts/verify-shared.md",
       ".hopper/prompts/ship.md",
     ]);
 
@@ -143,7 +142,7 @@ describe("buildStarterConfig", () => {
     }
   });
 
-  it("builds both isolated (10-step) and shared (9-step) Pipelines, Flow Filter, 2-space JSON, and 1:1 10-file manifest", () => {
+  it("builds both isolated (8-step) and shared (6-step) Pipelines, Flow Filter, 2-space JSON, and 1:1 9-file manifest", () => {
     const built = buildStarterConfig({
       primaryModel: "gemini-4-neon-high",
       summarizerModel: "gemini-helium-low",
@@ -197,9 +196,7 @@ describe("buildStarterConfig", () => {
 
     expect(isolatedPipeline.steps.map((step) => step.name)).toEqual([
       "implement",
-      "check",
-      "typecheck",
-      "test",
+      "checks",
       "review-standards",
       "review-spec",
       "address-review",
@@ -208,16 +205,25 @@ describe("buildStarterConfig", () => {
       "ship",
     ]);
 
-    const expectedOnFail = {
+    const expectedChecksOnFail = {
       action: "prompt" as const,
       model: "gemini-4-neon-high",
       permissions: "auto" as const,
-      timeoutSeconds: 300,
+      timeoutSeconds: 600,
       prompt: {
         source: "file" as const,
         path: ".hopper/prompts/fix-checks.md",
       },
       maxOutputChars: 12_000,
+      // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
+      then: {
+        action: "retry" as const,
+        maxRetries: 3,
+      },
+    };
+
+    const expectedFinalChecksOnFail = {
+      ...expectedChecksOnFail,
       // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
       then: {
         action: "retry" as const,
@@ -240,31 +246,14 @@ describe("buildStarterConfig", () => {
         },
       },
       {
-        name: "check",
+        name: "checks",
         type: "command",
-        command: "bun run fix && bun run check",
-        timeoutSeconds: 120,
+        command:
+          "bun run fix && bun run check && bun run typecheck && bun run test",
+        timeoutSeconds: 480,
         addToContext: { mode: "basic" },
         onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
-      },
-      {
-        name: "typecheck",
-        type: "command",
-        command: "bun run typecheck",
-        timeoutSeconds: 180,
-        addToContext: { mode: "basic" },
-        onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
-      },
-      {
-        name: "test",
-        type: "command",
-        command: "bun run test",
-        timeoutSeconds: 300,
-        addToContext: { mode: "basic" },
-        onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
+        onFail: expectedChecksOnFail,
       },
       {
         name: "review-standards",
@@ -329,7 +318,7 @@ describe("buildStarterConfig", () => {
         timeoutSeconds: 480,
         addToContext: { mode: "basic" },
         onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
+        onFail: expectedFinalChecksOnFail,
       },
       {
         name: "ship",
@@ -355,11 +344,8 @@ describe("buildStarterConfig", () => {
 
     expect(sharedPipeline.steps.map((step) => step.name)).toEqual([
       "implement",
-      "check",
-      "typecheck",
-      "test",
-      "code-review",
-      "address-review",
+      "checks",
+      "review-and-fix",
       "verify",
       "final-checks",
       "ship",
@@ -375,50 +361,25 @@ describe("buildStarterConfig", () => {
         prompt: { source: "file", path: ".hopper/prompts/implement.md" },
       },
       {
-        name: "check",
+        name: "checks",
         type: "command",
-        command: "bun run fix && bun run check",
-        timeoutSeconds: 120,
+        command:
+          "bun run fix && bun run check && bun run typecheck && bun run test",
+        timeoutSeconds: 480,
         addToContext: { mode: "basic" },
         onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
+        onFail: expectedChecksOnFail,
       },
       {
-        name: "typecheck",
-        type: "command",
-        command: "bun run typecheck",
-        timeoutSeconds: 180,
-        addToContext: { mode: "basic" },
-        onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
-      },
-      {
-        name: "test",
-        type: "command",
-        command: "bun run test",
-        timeoutSeconds: 300,
-        addToContext: { mode: "basic" },
-        onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
-      },
-      {
-        name: "code-review",
+        name: "review-and-fix",
         type: "prompt",
         model: "gemini-4-neon-high",
         permissions: "auto",
-        timeoutSeconds: 600,
+        timeoutSeconds: 900,
         prompt: {
           source: "file",
-          path: ".hopper/prompts/code-review-shared.md",
+          path: ".hopper/prompts/review-and-fix-shared.md",
         },
-      },
-      {
-        name: "address-review",
-        type: "prompt",
-        model: "gemini-4-neon-high",
-        permissions: "auto",
-        timeoutSeconds: 600,
-        prompt: { source: "file", path: ".hopper/prompts/address-review.md" },
       },
       {
         name: "verify",
@@ -426,7 +387,8 @@ describe("buildStarterConfig", () => {
         model: "gemini-4-neon-high",
         permissions: "auto",
         timeoutSeconds: 600,
-        prompt: { source: "file", path: ".hopper/prompts/verify-shared.md" },
+        prompt: { source: "file", path: ".hopper/prompts/verify.md" },
+        addToContext: { mode: "response" },
       },
       {
         name: "final-checks",
@@ -436,11 +398,12 @@ describe("buildStarterConfig", () => {
         timeoutSeconds: 480,
         addToContext: { mode: "basic" },
         onSuccess: { action: "continue" },
-        onFail: expectedOnFail,
+        onFail: expectedFinalChecksOnFail,
       },
       {
         name: "ship",
         type: "prompt",
+        conversation: "isolated",
         model: "gemini-4-neon-high",
         permissions: "dangerously-skip",
         timeoutSeconds: 600,
@@ -449,14 +412,14 @@ describe("buildStarterConfig", () => {
     ]);
 
     for (const step of sharedPipeline.steps) {
-      if (step.type === "prompt") {
+      if (step.type === "prompt" && step.name !== "verify") {
         expect("addToContext" in step).toBe(false);
       }
     }
 
     expect(built.configJson).toBe(`${JSON.stringify(built.config, null, 2)}\n`);
 
-    expect(built.manifest).toHaveLength(10);
+    expect(built.manifest).toHaveLength(9);
     expect(built.manifest.at(-1)).toEqual({
       relativePath: "hopper.json",
       content: built.configJson,
@@ -471,7 +434,7 @@ describe("buildStarterConfig", () => {
 
     const configPromptPaths = collectConfigFilePromptPaths(built.config);
 
-    expect(manifestPromptPaths.size).toBe(9);
+    expect(manifestPromptPaths.size).toBe(8);
     expect(manifestPromptPaths).toEqual(configPromptPaths);
   });
 
@@ -612,7 +575,7 @@ describe("buildStarterConfig", () => {
         throw new Error("Expected runPromptFilesystemPreflight to succeed");
       }
 
-      expect(fsPreflight.promptSnapshot.size).toBe(9);
+      expect(fsPreflight.promptSnapshot.size).toBe(8);
 
       const fakeAgy = createFakeAgyReadiness({
         discoverModels: {
@@ -657,24 +620,18 @@ describe("buildStarterConfig", () => {
       ])
     );
 
-    const starterReviewPromptPaths = [
-      ".hopper/prompts/review-standards.md",
-      ".hopper/prompts/review-spec.md",
-      ".hopper/prompts/code-review-shared.md",
-    ];
-
-    const repoReviewPromptPaths = [
+    const reviewPromptPaths = [
       ".hopper/prompts/review-standards.md",
       ".hopper/prompts/review-spec.md",
       ".hopper/prompts/review-and-fix-shared.md",
     ];
 
     const reviewContents = [
-      ...starterReviewPromptPaths.map((relativePath) =>
+      ...reviewPromptPaths.map((relativePath) =>
         assetsByPath.get(relativePath)
       ),
       ...(await Promise.all(
-        repoReviewPromptPaths.map(
+        reviewPromptPaths.map(
           async (relativePath) =>
             await readFile(path.join(repoRoot, relativePath), "utf-8")
         )
@@ -827,5 +784,79 @@ describe("buildStarterConfig", () => {
     });
 
     expect(fsPreflight.ok).toBe(true);
+  });
+
+  it("enforces modernized prompt contracts across Starter Config and repository verify prompts", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "../../../..");
+
+    const assetsByPath = new Map(
+      getStarterConfigPromptAssets().map((asset) => [
+        asset.relativePath,
+        asset.content,
+      ])
+    );
+
+    const reviewAndFix = assetsByPath.get(
+      ".hopper/prompts/review-and-fix-shared.md"
+    );
+
+    expect(reviewAndFix).toBeDefined();
+    expect(reviewAndFix).toContain("HOPPER_BASE_BRANCH");
+    expect(reviewAndFix).toContain("git symbolic-ref refs/remotes/origin/HEAD");
+    expect(reviewAndFix).toContain(
+      "gh repo view --json defaultBranchRef --jq .defaultBranchRef.name"
+    );
+    expect(reviewAndFix).toContain("':(exclude)bun.lock'");
+    expect(reviewAndFix).toContain("':(exclude)bun.lockb'");
+    expect(reviewAndFix).toContain("':(exclude)package-lock.json'");
+    expect(reviewAndFix).toContain("':(exclude)pnpm-lock.yaml'");
+    expect(reviewAndFix).toContain("':(exclude)yarn.lock'");
+    expect(reviewAndFix).not.toContain("schemas/hopper.v1.schema.json");
+    expect(reviewAndFix).toContain("## Review Findings Addressed");
+
+    for (const reviewPath of [
+      ".hopper/prompts/review-standards.md",
+      ".hopper/prompts/review-spec.md",
+    ]) {
+      const content = assetsByPath.get(reviewPath);
+      expect(content).toBeDefined();
+      expect(content).toContain("If the caller already provided `<base-ref>`");
+    }
+
+    const starterImplement = assetsByPath.get(".hopper/prompts/implement.md");
+    expect(starterImplement).toContain(
+      "`review-and-fix` (`shared`) / `address-review` (`isolated`)"
+    );
+    expect(starterImplement).toContain("`checks`");
+
+    const starterAddressReview = assetsByPath.get(
+      ".hopper/prompts/address-review.md"
+    );
+
+    expect(starterAddressReview).toContain(
+      '<step-context name="review-standards">'
+    );
+    expect(starterAddressReview).toContain('<step-context name="review-spec">');
+    expect(starterAddressReview).not.toContain("`code-review`");
+
+    const starterShip = assetsByPath.get(".hopper/prompts/ship.md");
+    expect(starterShip).toContain("parent.number");
+
+    const starterVerify = assetsByPath.get(".hopper/prompts/verify.md");
+
+    const repoVerify = await readFile(
+      path.join(repoRoot, ".hopper/prompts/verify.md"),
+      "utf-8"
+    );
+
+    for (const content of [starterVerify, repoVerify]) {
+      expect(content).toBeDefined();
+      expect(content).toContain("Verify independently");
+      expect(content).toContain("auto-compacted");
+      expect(content).toContain(
+        "gh issue view {{issue.number}} --json number,title,state,parent,body,labels,comments"
+      );
+      expect(content).toContain("parent.number");
+    }
   });
 });

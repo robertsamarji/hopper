@@ -1460,14 +1460,14 @@ describe("hopper setup (interactive)", () => {
     );
   });
 
-  it("reports Starter Config: failed and exits 1 on orphaned shared prompt conflict (.hopper/prompts/code-review-shared.md) when Step 4 is accepted", async () => {
+  it("reports Starter Config: failed and exits 1 on orphaned shared prompt conflict (.hopper/prompts/review-and-fix-shared.md) when Step 4 is accepted", async () => {
     const repoDir = await makeTempGitRepo();
 
     const orphanPath = path.join(
       repoDir,
       ".hopper",
       "prompts",
-      "code-review-shared.md"
+      "review-and-fix-shared.md"
     );
 
     await mkdir(path.dirname(orphanPath), { recursive: true });
@@ -1488,7 +1488,7 @@ describe("hopper setup (interactive)", () => {
 
     expect(result.exitCode).toBe(1);
     expect(out.stderrLines.join("\n")).toContain(
-      ".hopper/prompts/code-review-shared.md"
+      ".hopper/prompts/review-and-fix-shared.md"
     );
     expect(out.stderrLines.join("\n")).toContain("--force");
     expect(out.stdoutLines.join("\n")).toContain("Starter Config: failed");
