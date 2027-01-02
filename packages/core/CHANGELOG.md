@@ -1,5 +1,11 @@
 # @hopper/core
 
+## 0.7.0
+
+### Minor Changes
+
+- Add prompt `addToContext` response mode, per-step `isolated` override in shared sessions, and mixed shared/isolated resume and run support; track CLI commands via bunli hook and swallow async update-check spawn errors.
+
 ## 0.6.1
 
 ### Patch Changes
