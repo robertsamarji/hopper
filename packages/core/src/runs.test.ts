@@ -4,6 +4,12 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { defaultShellCommandProcessRunner } from "./command-runner.ts";
+import type { ResolvedGitHubAuth } from "./github-auth.ts";
+import type { GitHubIssueContext } from "./github-issue-preamble.ts";
+import { HOPPER_CONFIG_VERSION } from "./hopper-config-schema.ts";
+import type { HopperConfig } from "./hopper-config-schema.ts";
+import { executeIssue } from "./issue.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import {
   executeRunsDelete,
@@ -12,12 +18,32 @@ import {
   parseRunsDeleteTarget,
 } from "./runs.ts";
 import type { RunsInteractiveSession, RunsStructuredOutput } from "./runs.ts";
+import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
+import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
+import { createFakeRunHost } from "./testing/fake-run-host.ts";
 
 const hasAnsiEscape = (text: string): boolean => text.includes("\u001B[");
 
 const noop = (): void => {
   // intentionally ignored in test
 };
+
+const makeSampleIssueContext = (num: number): GitHubIssueContext => ({
+  issue: {
+    number: num,
+    url: `https://github.com/acme/widgets/issues/${num}`,
+    title: `Issue #${num}`,
+    state: "OPEN",
+    issueType: "Feature",
+    subIssuesSummary: { total: 0 },
+    issueDependenciesSummary: { blockedBy: 0 },
+    openPullRequestCount: 0,
+    labels: ["ready"],
+    body: `Body #${num}`,
+    comments: [],
+  },
+  parent: null,
+});
 
 const tempDirs: string[] = [];
 
@@ -931,6 +957,311 @@ describe("executeRunsShow", () => {
       );
       expect(resumedItem?.baseBranch).toBe("main");
     }
+  });
+
+  test("displays (isolated) indicator only on isolated-override steps in shared Runs and omits it on non-overridden, isolated-pipeline, and legacy steps", async () => {
+    const projectRoot = makeTempDir();
+    const dbDir = makeTempDir();
+    const dbPath = path.join(dbDir, "runs.db");
+    const store = createRunStore({ dbPath });
+    let mixedRunId: string;
+    let uniformIsoRunId: string;
+    let noConvRunId: string;
+    let legacyRunId: string;
+
+    try {
+      const config: HopperConfig = {
+        version: HOPPER_CONFIG_VERSION,
+        defaultPipeline: "mixed",
+        workspace: { mode: "in-place" },
+        flow: {
+          includeLabels: { mode: "match-all", labels: ["ready"] },
+          excludeLabels: { mode: "any", labels: ["blocked"] },
+          skipParentIssues: true,
+          skipBlockedIssues: true,
+          skipIssuesWithOpenPr: true,
+          excludeIssueTypes: { mode: "any", types: ["Epic"] },
+        },
+        pipelines: {
+          mixed: {
+            conversation: "shared",
+            steps: [
+              {
+                name: "verify",
+                type: "prompt",
+                model: "claude-sonnet-4",
+                permissions: "plan",
+                timeoutSeconds: 60,
+                prompt: { source: "inline", text: "Verify" },
+                addToContext: { mode: "response" },
+              },
+              {
+                name: "ship",
+                type: "prompt",
+                conversation: "isolated",
+                model: "claude-sonnet-4",
+                permissions: "auto",
+                timeoutSeconds: 60,
+                prompt: { source: "inline", text: "Ship" },
+              },
+            ],
+          },
+          uniformIso: {
+            conversation: "isolated",
+            steps: [
+              {
+                name: "solo",
+                type: "prompt",
+                model: "claude-sonnet-4",
+                permissions: "auto",
+                timeoutSeconds: 60,
+                prompt: { source: "inline", text: "Solo" },
+                addToContext: { mode: "none" },
+              },
+            ],
+          },
+        },
+      };
+
+      writeFileSync(
+        path.join(projectRoot, "hopper.json"),
+        JSON.stringify(config, null, 2),
+        "utf-8"
+      );
+
+      const auth: ResolvedGitHubAuth = {
+        kind: "token",
+        token: "ghp_test",
+        source: "gh-token-env",
+      };
+
+      const { readiness } = createFakeAgyReadiness({
+        discoverModels: {
+          ok: true,
+          models: [{ slug: "claude-sonnet-4", label: "claude-sonnet-4" }],
+          slugs: new Set(["claude-sonnet-4"]),
+        },
+      });
+
+      // 1. Execute mixed shared/isolated Run end-to-end
+      let mixedCall = 0;
+
+      const mixedTransport = createFakeAgyTurnTransport({
+        promptTurn: async () => {
+          mixedCall += 1;
+
+          return await Promise.resolve({
+            ok: true,
+            conversationId:
+              mixedCall === 1 ? "conv-shared-verify" : "conv-iso-ship",
+            response: mixedCall === 1 ? "Verified" : "Shipped",
+            stderr: "",
+            humanWaitMs: 0,
+            activeExecutionMs: 10,
+          });
+        },
+      });
+
+      const mixedHost = createFakeRunHost({
+        cwd: projectRoot,
+        clock: { now: () => new Date("2026-05-05T10:00:00.000Z") },
+        store: { kind: "borrowed", store },
+        agy: { readiness, transport: mixedTransport.transport },
+        github: {
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "widgets" }),
+          resolveAuth: async () => await Promise.resolve(auth),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeSampleIssueContext(90),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+      });
+
+      const mixedRes = await executeIssue(["90"], {}, mixedHost.host);
+      expect(mixedRes.exitCode).toBe(0);
+
+      // 2. Execute uniform isolated Run end-to-end
+      const isoTransport = createFakeAgyTurnTransport({
+        promptTurn: async () =>
+          await Promise.resolve({
+            ok: true,
+            conversationId: "conv-uniform-iso",
+            response: "Done",
+            stderr: "",
+            humanWaitMs: 0,
+            activeExecutionMs: 10,
+          }),
+      });
+
+      const isoHost = createFakeRunHost({
+        cwd: projectRoot,
+        clock: { now: () => new Date("2026-05-05T10:05:00.000Z") },
+        store: { kind: "borrowed", store },
+        agy: { readiness, transport: isoTransport.transport },
+        github: {
+          detectOriginRepo: async () =>
+            await Promise.resolve({ owner: "acme", repo: "widgets" }),
+          resolveAuth: async () => await Promise.resolve(auth),
+          fetchIssueContext: async () =>
+            await Promise.resolve({
+              ok: true,
+              context: makeSampleIssueContext(91),
+            }),
+        },
+        shell: { runCommandProcess: defaultShellCommandProcessRunner },
+      });
+
+      const isoRes = await executeIssue(
+        ["91"],
+        { pipeline: "uniformIso" },
+        isoHost.host
+      );
+
+      expect(isoRes.exitCode).toBe(0);
+
+      // 3. Seed a shared Run with an isolated-override step that has conversationId: null,
+      //    and a legacy shared Run whose step omits `conversation`
+      const noConvRun = store.createRun({
+        repo: "acme/widgets",
+        projectRoot,
+        pipelineName: "mixed",
+        conversation: "shared",
+        trigger: "issue",
+        startedAt: "2026-05-05T10:10:00.000Z",
+        issue: {
+          number: 92,
+          title: "Issue #92",
+          url: "https://github.com/acme/widgets/issues/92",
+          labels: ["ready"],
+          issueType: "Feature",
+          parentNumber: null,
+        },
+      });
+
+      store.upsertRunStep(noConvRun.id, {
+        sequence: 1,
+        stepName: "ship",
+        stepType: "prompt",
+        visit: 1,
+        status: "failed",
+        startedAt: "2026-05-05T10:10:01.000Z",
+        finishedAt: "2026-05-05T10:10:02.000Z",
+        durationMs: 1000,
+        detail: {
+          stepType: "prompt",
+          conversation: "isolated",
+          model: "claude-sonnet-4",
+          permissions: "auto",
+          promptSource: { source: "inline" },
+          slashCommands: [],
+          includedPreamble: true,
+          conversationId: null,
+          response: null,
+          stderr: null,
+          humanWaitMs: 0,
+          activeExecutionMs: 1000,
+          agentQuestions: [],
+          failure: null,
+          summarization: null,
+        },
+      });
+
+      const legacyRun = store.createRun({
+        repo: "acme/widgets",
+        projectRoot,
+        pipelineName: "mixed",
+        conversation: "shared",
+        trigger: "issue",
+        startedAt: "2026-05-05T10:15:00.000Z",
+        issue: {
+          number: 93,
+          title: "Issue #93",
+          url: "https://github.com/acme/widgets/issues/93",
+          labels: ["ready"],
+          issueType: "Feature",
+          parentNumber: null,
+        },
+      });
+
+      store.upsertRunStep(legacyRun.id, {
+        sequence: 1,
+        stepName: "verify",
+        stepType: "prompt",
+        visit: 1,
+        status: "succeeded",
+        startedAt: "2026-05-05T10:15:01.000Z",
+        finishedAt: "2026-05-05T10:15:02.000Z",
+        durationMs: 1000,
+        detail: {
+          stepType: "prompt",
+          model: "claude-sonnet-4",
+          permissions: "plan",
+          promptSource: { source: "inline" },
+          slashCommands: [],
+          includedPreamble: true,
+          conversationId: "conv-legacy-shared",
+          response: { text: "OK", truncated: false, omittedChars: 0 },
+          stderr: null,
+          humanWaitMs: 0,
+          activeExecutionMs: 1000,
+          agentQuestions: [],
+          failure: null,
+          summarization: null,
+        },
+      });
+
+      const allRuns = store.listRuns({ repo: "acme/widgets" });
+      const mixedRun = allRuns.find((run) => run.issue.number === 90);
+      const uniformIsoRun = allRuns.find((run) => run.issue.number === 91);
+
+      if (mixedRun === undefined || uniformIsoRun === undefined) {
+        throw new Error("Expected mixed and uniform isolated runs");
+      }
+
+      mixedRunId = mixedRun.id;
+      uniformIsoRunId = uniformIsoRun.id;
+      noConvRunId = noConvRun.id;
+      legacyRunId = legacyRun.id;
+    } finally {
+      store.close();
+    }
+
+    const showDoc = (runId: string): string => {
+      const out: string[] = [];
+
+      const res = executeRunsShow([runId], {
+        dbPath,
+        stdoutIsTTY: false,
+        env: {},
+        stdout: (line) => {
+          out.push(line);
+        },
+        stderr: noop,
+      });
+
+      expect(res.exitCode).toBe(0);
+
+      return out.join("\n");
+    };
+
+    const mixedDoc = showDoc(mixedRunId);
+    expect(mixedDoc).toContain("Conversation: conv-shared-verify | Preamble:");
+    expect(mixedDoc).toContain("Conversation: conv-iso-ship (isolated)");
+
+    const isoDoc = showDoc(uniformIsoRunId);
+    expect(isoDoc).toContain("Pipeline: uniformIso (isolated)");
+    expect(isoDoc).toContain("Conversation: conv-uniform-iso | Preamble:");
+    expect(isoDoc).not.toContain("conv-uniform-iso (isolated)");
+
+    const noConvDoc = showDoc(noConvRunId);
+    expect(noConvDoc).toContain("Conversation: (isolated)");
+
+    const legacyDoc = showDoc(legacyRunId);
+    expect(legacyDoc).toContain("Conversation: conv-legacy-shared | Preamble:");
+    expect(legacyDoc).not.toContain("(isolated)");
   });
 });
 
