@@ -471,6 +471,7 @@ export type RunCommandTransition = z.infer<typeof RunCommandTransitionSchema>;
 export const RunStepDetailSchema = z.discriminatedUnion("stepType", [
   z.strictObject({
     stepType: z.literal("prompt"),
+    conversation: RunConversationModeSchema.optional(),
     model: z.string(),
     permissions: PromptPermissionsSchema,
     promptSource: RunPromptSourceSchema,

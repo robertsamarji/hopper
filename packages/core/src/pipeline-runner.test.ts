@@ -3276,4 +3276,362 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
     expect(finalPrompt).toContain('<step-context name="Check"');
     expect(finalPrompt).not.toContain('name="Verify"');
   });
+
+  it("runs per-step conversation: 'isolated' in a shared Pipeline with fresh conversation, Issue Preamble, and full Run Context without mutating sharedConversationId", async () => {
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+        },
+        {
+          name: "Checks",
+          type: "command",
+          command: "bun run check",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "Verify",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+          addToContext: { mode: "response" },
+        },
+        {
+          name: "Ship",
+          type: "prompt",
+          conversation: "isolated",
+          model: "gemini-4-carbon-low",
+          permissions: "dangerously-skip",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+        },
+      ],
+    };
+
+    let turnIndex = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
+
+        if (turnIndex === 1) {
+          return await succeedPromptTurn(options, {
+            conversationId: "shared-conv-1",
+            response: "Implemented",
+          });
+        }
+
+        if (turnIndex === 2) {
+          return await succeedPromptTurn(options, {
+            conversationId: "shared-conv-1",
+            response: "## Acceptance Criteria Verdicts\n- AC1: PASS",
+          });
+        }
+
+        return await succeedPromptTurn(options, {
+          conversationId: "isolated-ship-conv",
+          response: "Shipped PR #99",
+        });
+      },
+    });
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+      runCommandProcess: async () =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+        }),
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (!result.ok || result.conversation !== "shared") {
+      return;
+    }
+
+    // sharedConversationId stays the shared conversation, never overwritten by Ship
+    expect(result.sharedConversationId).toBe("shared-conv-1");
+
+    // Implement: fresh shared start with preamble
+    expect(fakeAgy.promptCalls[0]?.conversationId).toBeUndefined();
+    expect(fakeAgy.promptCalls[0]?.promptText).toContain("<hopper-issue");
+
+    // Verify: resumes shared-conv-1, omits preamble, sees Checks incrementally
+    expect(fakeAgy.promptCalls[1]?.conversationId).toBe("shared-conv-1");
+    expect(fakeAgy.promptCalls[1]?.promptText).not.toContain("<hopper-issue");
+    expect(fakeAgy.promptCalls[1]?.promptText).toContain(
+      '<step-context name="Checks"'
+    );
+
+    // Ship (isolated override): fresh conversation, injects preamble, receives FULL Run Context (Checks + Verify)
+    expect(fakeAgy.promptCalls[2]?.conversationId).toBeUndefined();
+    const shipPrompt = fakeAgy.promptCalls[2]?.promptText ?? "";
+    expect(shipPrompt).toContain("<hopper-issue");
+    expect(shipPrompt).toContain('<step-context name="Checks"');
+    expect(shipPrompt).toContain('<step-context name="Verify"');
+    expect(shipPrompt).toContain(
+      "## Acceptance Criteria Verdicts\n- AC1: PASS"
+    );
+    expect(result.steps[3]?.type).toBe("prompt");
+
+    if (result.steps[3]?.type === "prompt") {
+      expect(result.steps[3].conversationId).toBe("isolated-ship-conv");
+      expect(result.steps[3].includedPreamble).toBe(true);
+    }
+  });
+
+  it("never sets sharedConversationId when an isolated-override prompt step runs first, so the first inherited shared step initializes it with Issue Preamble", async () => {
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "PreAudit",
+          type: "prompt",
+          conversation: "isolated",
+          model: "gemini-4-carbon-low",
+          permissions: "plan",
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Pre-audit #{{issue.number}}" },
+          addToContext: { mode: "response" },
+        },
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+        },
+        {
+          name: "FollowUp",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Follow up #{{issue.number}}" },
+        },
+      ],
+    };
+
+    let turnIndex = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
+
+        if (turnIndex === 1) {
+          return await succeedPromptTurn(options, {
+            conversationId: "isolated-preaudit-conv",
+            response: "PreAudit findings: all clear",
+          });
+        }
+
+        return await succeedPromptTurn(options, {
+          conversationId: "shared-main-conv",
+          response: `Shared turn ${turnIndex}`,
+        });
+      },
+    });
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (!result.ok || result.conversation !== "shared") {
+      return;
+    }
+
+    expect(result.sharedConversationId).toBe("shared-main-conv");
+
+    // PreAudit: isolated, fresh conversation, gets preamble
+    expect(fakeAgy.promptCalls[0]?.conversationId).toBeUndefined();
+    expect(fakeAgy.promptCalls[0]?.promptText).toContain("<hopper-issue");
+
+    // Implement (first inherited shared step): fresh shared start, gets preamble AND PreAudit's response
+    expect(fakeAgy.promptCalls[1]?.conversationId).toBeUndefined();
+    expect(fakeAgy.promptCalls[1]?.promptText).toContain("<hopper-issue");
+    expect(fakeAgy.promptCalls[1]?.promptText).toContain(
+      '<step-context name="PreAudit"'
+    );
+    expect(fakeAgy.promptCalls[1]?.promptText).toContain(
+      "PreAudit findings: all clear"
+    );
+
+    // FollowUp: resumes shared-main-conv, omits preamble, does NOT re-receive PreAudit
+    expect(fakeAgy.promptCalls[2]?.conversationId).toBe("shared-main-conv");
+    expect(fakeAgy.promptCalls[2]?.promptText).not.toContain("<hopper-issue");
+    expect(fakeAgy.promptCalls[2]?.promptText).not.toContain(
+      "<hopper-run-context>"
+    );
+  });
+
+  it("never advances sharedDeliveredCursor on mid-pipeline isolated-override steps (including response and summarize addToContext), delivering intervening commands and handoffs to the next shared step", async () => {
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+        },
+        {
+          name: "Lint",
+          type: "command",
+          command: "bun run check",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "IsolatedResponse",
+          type: "prompt",
+          conversation: "isolated",
+          model: "gemini-4-carbon-low",
+          permissions: "plan",
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Review #{{issue.number}}" },
+          addToContext: { mode: "response" },
+        },
+        {
+          name: "IsolatedSummarize",
+          type: "prompt",
+          conversation: "isolated",
+          model: "gemini-4-carbon-low",
+          permissions: "plan",
+          timeoutSeconds: 60,
+          prompt: { source: "inline", text: "Deep audit #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "gemini-helium-low",
+            timeoutSeconds: 60,
+          },
+        },
+        {
+          name: "AddressReview",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Address #{{issue.number}}" },
+        },
+      ],
+    };
+
+    let turnIndex = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
+
+        if (turnIndex === 1) {
+          return await succeedPromptTurn(options, {
+            conversationId: "shared-conv-mid",
+            response: "Implemented",
+          });
+        }
+
+        if (turnIndex === 2) {
+          return await succeedPromptTurn(options, {
+            conversationId: "isolated-resp-conv",
+            response: "Response review note",
+          });
+        }
+
+        if (turnIndex === 3) {
+          return await succeedPromptTurn(options, {
+            conversationId: "isolated-sum-conv",
+            response: "Verbose audit details",
+          });
+        }
+
+        return await succeedPromptTurn(options, {
+          conversationId: "shared-conv-mid",
+          response: "Addressed all findings",
+        });
+      },
+      summarizeTurn: async (options) => {
+        expect(options.conversationId).toBe("isolated-sum-conv");
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: options.conversationId,
+          summary: "Summarized audit finding",
+          stderr: "",
+          durationSeconds: 1.5,
+          numTurns: 1,
+        });
+      },
+    });
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+      runCommandProcess: async () =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+        }),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fakeAgy.summarizeCalls).toHaveLength(1);
+
+    if (!result.ok || result.conversation !== "shared") {
+      return;
+    }
+
+    expect(result.sharedConversationId).toBe("shared-conv-mid");
+
+    // AddressReview resumes shared-conv-mid and incrementally receives Lint, IsolatedResponse, AND IsolatedSummarize
+    expect(fakeAgy.promptCalls[3]?.conversationId).toBe("shared-conv-mid");
+    const addressPrompt = fakeAgy.promptCalls[3]?.promptText ?? "";
+    expect(addressPrompt).not.toContain("<hopper-issue");
+    expect(addressPrompt).toContain('<step-context name="Lint"');
+    expect(addressPrompt).toContain('<step-context name="IsolatedResponse"');
+    expect(addressPrompt).toContain("Response review note");
+    expect(addressPrompt).toContain('<step-context name="IsolatedSummarize"');
+    expect(addressPrompt).toContain("Summarized audit finding");
+  });
 });

@@ -417,6 +417,7 @@ interface PipelineExecutionContext {
 
 interface PipelinePromptTurnInput {
   stepName: string;
+  conversation: Pipeline["conversation"];
   model: string;
   permissions: PromptPermissions;
   timeoutSeconds: number;
@@ -601,10 +602,24 @@ const nextStepVisit = (
   return visit;
 };
 
+const resolvePromptStepConversationMode = (
+  pipelineConversation: Pipeline["conversation"],
+  step: IsolatedPromptStep | SharedPromptStep
+): Pipeline["conversation"] => {
+  if (pipelineConversation === "isolated") {
+    return "isolated";
+  }
+
+  return "conversation" in step && step.conversation === "isolated"
+    ? "isolated"
+    : "shared";
+};
+
 const selectRunContextEntriesForPromptTurn = (
-  ctx: PipelineExecutionContext
+  ctx: PipelineExecutionContext,
+  isShared: boolean
 ): readonly RunContextEntry[] => {
-  if (ctx.options.pipeline.conversation === "shared") {
+  if (isShared) {
     return ctx.runContext.slice(ctx.sharedDeliveredCursor);
   }
 
@@ -861,7 +876,7 @@ const runPipelinePromptTurn = async (
     ctx.options.issueNumber
   );
 
-  const isShared = ctx.options.pipeline.conversation === "shared";
+  const isShared = input.conversation === "shared";
   const includePreamble = !isShared || ctx.sharedConversationId === null;
 
   const conversationId =
@@ -871,7 +886,7 @@ const runPipelinePromptTurn = async (
 
   const assembledPrompt = assemblePromptStdinPayload({
     issuePreamble: includePreamble ? ctx.issuePreamble : undefined,
-    runContextEntries: selectRunContextEntriesForPromptTurn(ctx),
+    runContextEntries: selectRunContextEntriesForPromptTurn(ctx, isShared),
     triggerCommandXml: input.triggerCommandXml,
     promptText,
   });
@@ -954,13 +969,21 @@ type PromptAddToContextOutcome =
 const applyPromptStepAddToContext = async (params: {
   ctx: PipelineExecutionContext;
   step: IsolatedPromptStep | SharedPromptStep;
+  effectiveConversation: Pipeline["conversation"];
   visit: number;
   mainTurn: PipelinePromptMainTurn;
   includedPreamble: boolean;
   resolvedRounds: readonly PromptRunContextAgentQuestionRoundInput[];
 }): Promise<PromptAddToContextOutcome> => {
-  const { ctx, step, visit, mainTurn, includedPreamble, resolvedRounds } =
-    params;
+  const {
+    ctx,
+    step,
+    effectiveConversation,
+    visit,
+    mainTurn,
+    includedPreamble,
+    resolvedRounds,
+  } = params;
 
   if (step.addToContext?.mode === "response") {
     ctx.runContext.push(
@@ -974,7 +997,7 @@ const applyPromptStepAddToContext = async (params: {
       })
     );
 
-    if (ctx.options.pipeline.conversation === "shared") {
+    if (effectiveConversation === "shared") {
       ctx.sharedDeliveredCursor = ctx.runContext.length;
     }
 
@@ -1100,9 +1123,15 @@ const executePromptStep = async (
 ): Promise<RunPipelineFailure | null> => {
   const visit = nextStepVisit(ctx, step.name);
 
+  const effectiveConversation = resolvePromptStepConversationMode(
+    ctx.options.pipeline.conversation,
+    step
+  );
+
   ctx.lifecycle.startPromptStep({
     stepName: step.name,
     visit,
+    conversation: effectiveConversation,
     model: step.model,
     permissions: step.permissions,
     promptSource: toPromptSourceRef(step.prompt),
@@ -1123,6 +1152,7 @@ const executePromptStep = async (
   if (resumeSummarization === null) {
     const turnExecution = await runPipelinePromptTurn(ctx, {
       stepName: step.name,
+      conversation: effectiveConversation,
       model: step.model,
       permissions: step.permissions,
       timeoutSeconds: step.timeoutSeconds,
@@ -1185,6 +1215,7 @@ const executePromptStep = async (
   const addToContextOutcome = await applyPromptStepAddToContext({
     ctx,
     step,
+    effectiveConversation,
     visit,
     mainTurn,
     includedPreamble,
@@ -1321,6 +1352,7 @@ const resolveOutcomeHandler = async (
     const { result: turnResult, includedPreamble } =
       await runPipelinePromptTurn(ctx, {
         stepName: step.name,
+        conversation: ctx.options.pipeline.conversation,
         model: handler.model,
         permissions: handler.permissions,
         timeoutSeconds: handler.timeoutSeconds,
@@ -1646,9 +1678,7 @@ const resolveInitialPipelineExecution = (
     sharedDeliveredCursor: isShared ? initialState.sharedDeliveredCursor : 0,
     stepVisitCounts: new Map<string, number>(initialState.stepVisitCounts),
     runContext: [...initialState.runContext],
-    resumeSummarizationOnly: isShared
-      ? null
-      : (initialState.resumeSummarizationOnly ?? null),
+    resumeSummarizationOnly: initialState.resumeSummarizationOnly ?? null,
   };
 };
 

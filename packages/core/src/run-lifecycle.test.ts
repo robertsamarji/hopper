@@ -2045,4 +2045,107 @@ describe("RunLifecycle — unexpected exit and Symbol.dispose finalization", () 
       store.close();
     }
   });
+
+  it("persists per-step effective conversation mode in Run Store prompt step details", () => {
+    const { stateDir } = createTempStateEnv();
+    const dbPath = path.join(stateDir, "runs.db");
+    const store = createRunStore({ dbPath });
+
+    try {
+      const clock = createFakeClock();
+
+      using session = createRunLifecycleSession({
+        repo: "acme/hopper",
+        projectRoot: "/tmp/hopper",
+        pipelineName: "work-shared",
+        conversation: "shared",
+        trigger: "issue",
+        stdout: () => {},
+        stderr: () => {},
+        stdoutIsTTY: false,
+        now: clock.now,
+        runStore: store,
+      });
+
+      const run = session.beginRun({
+        issueContext: makeIssueContext(361),
+      });
+
+      run.startPromptStep({
+        stepName: "implement",
+        visit: 1,
+        conversation: "shared",
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+      });
+      clock.advance(1000);
+      run.finishPromptStep({
+        status: "succeeded",
+        includedPreamble: true,
+        humanWaitMs: 0,
+        activeExecutionMs: 1000,
+        mainTurn: {
+          conversationId: "shared-conv",
+          response: "Done",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 1000,
+        },
+        failure: null,
+        summarization: null,
+      });
+
+      run.startPromptStep({
+        stepName: "ship",
+        visit: 1,
+        conversation: "isolated",
+        model: "gemini-4-carbon-low",
+        permissions: "dangerously-skip",
+        promptSource: { source: "inline" },
+      });
+      clock.advance(500);
+      run.finishPromptStep({
+        status: "succeeded",
+        includedPreamble: true,
+        humanWaitMs: 0,
+        activeExecutionMs: 500,
+        mainTurn: {
+          conversationId: "isolated-conv",
+          response: "Shipped",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 500,
+        },
+        failure: null,
+        summarization: null,
+      });
+
+      run.complete({
+        ok: true,
+        conversation: "shared",
+        sharedConversationId: "shared-conv",
+        issueContext: makeIssueContext(361),
+        steps: [],
+        runContext: [],
+      });
+
+      const persisted = store.getRun(run.runId ?? "");
+      expect(persisted?.steps).toHaveLength(2);
+
+      expect(persisted?.steps[0]?.detail.stepType).toBe("prompt");
+
+      if (persisted?.steps[0]?.detail.stepType === "prompt") {
+        expect(persisted.steps[0].detail.conversation).toBe("shared");
+      }
+
+      expect(persisted?.steps[1]?.detail.stepType).toBe("prompt");
+
+      if (persisted?.steps[1]?.detail.stepType === "prompt") {
+        expect(persisted.steps[1].detail.conversation).toBe("isolated");
+      }
+    } finally {
+      store.close();
+    }
+  });
 });
