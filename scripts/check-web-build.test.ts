@@ -168,15 +168,31 @@ describe("shouldRunWebVerify", () => {
     expect(shouldRunWebVerify([])).toBe(false);
   });
 
-  it("returns only matching apps/web/ paths", () => {
+  it("returns only matching non-test apps/web/ paths", () => {
     expect(
       getMatchingWebVerifyPaths([
         "package.json",
         "apps/web/app/page.tsx",
+        "apps/web/proxy.test.ts",
+        "apps/web/lib/seo.spec.tsx",
         "packages/core/src/hopper-config.ts",
         "apps/web/content/docs/index.mdx",
       ])
     ).toEqual(["apps/web/app/page.tsx", "apps/web/content/docs/index.mdx"]);
+  });
+
+  it("skips *.test.* and *.spec.* files under apps/web/ while keeping web-build triggered", () => {
+    const testOnlyPaths = [
+      "apps/web/proxy.test.ts",
+      "apps/web/lib/seo.test.tsx",
+      "apps/web/lib/site-url.spec.ts",
+      "apps/web/lib/og-card.spec.mjs",
+      "apps\\web\\lib\\llms.test.cts",
+    ];
+
+    expect(shouldRunWebVerify(testOnlyPaths)).toBe(false);
+    expect(getMatchingWebVerifyPaths(testOnlyPaths)).toEqual([]);
+    expect(shouldRunWebBuild(testOnlyPaths)).toBe(true);
   });
 });
 
@@ -533,6 +549,35 @@ describe("runWebVerifyGate", () => {
         "ls-files --others --exclude-standard": {
           exitCode: 0,
           stdout: "tsconfig.base.json\npackages/cli/src/index.ts\n",
+          stderr: "",
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      status: "skipped",
+      baseRef: "origin/main",
+      exitCode: 0,
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  it("exits 0 when only test/spec files under apps/web/ changed", () => {
+    const { result, warnings } = runGateHarness({
+      runGit: createGitStub({
+        "rev-parse --verify --quiet refs/remotes/origin/main": {
+          exitCode: 0,
+          stdout: "abc123\n",
+          stderr: "",
+        },
+        "diff --name-only origin/main...HEAD": {
+          exitCode: 0,
+          stdout: "apps/web/proxy.test.ts\napps/web/lib/seo.test.tsx\n",
+          stderr: "",
+        },
+        "ls-files --others --exclude-standard": {
+          exitCode: 0,
+          stdout: "apps/web/lib/new-feature.spec.ts\n",
           stderr: "",
         },
       }),

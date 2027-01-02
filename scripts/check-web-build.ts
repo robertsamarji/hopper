@@ -6,6 +6,7 @@ const DEFAULT_BASE_BRANCH = "main";
 const WEB_APP_PREFIX = "apps/web/";
 const LEADING_DOT_SLASH = /^\.\//u;
 const LINE_BREAK = /\r?\n/u;
+const WEB_TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
 
 const EXACT_TRIGGER_PATHS = new Set<string>([
   "package.json",
@@ -87,8 +88,14 @@ export interface RunWebBuildCheckOptions {
 const normalizePath = (filePath: string): string =>
   filePath.replaceAll("\\", "/").replace(LEADING_DOT_SLASH, "");
 
-const isWebAppPath = (filePath: string): boolean =>
-  normalizePath(filePath).startsWith(WEB_APP_PREFIX);
+const isWebVerifyPath = (filePath: string): boolean => {
+  const normalized = normalizePath(filePath);
+
+  return (
+    normalized.startsWith(WEB_APP_PREFIX) &&
+    !WEB_TEST_FILE_PATTERN.test(normalized)
+  );
+};
 
 const isWebBuildTriggerPath = (filePath: string): boolean => {
   const normalized = normalizePath(filePath);
@@ -108,10 +115,10 @@ export const shouldRunWebBuild = (changedPaths: readonly string[]): boolean =>
 
 export const getMatchingWebVerifyPaths = (
   changedPaths: readonly string[]
-): string[] => changedPaths.filter((filePath) => isWebAppPath(filePath));
+): string[] => changedPaths.filter((filePath) => isWebVerifyPath(filePath));
 
 export const shouldRunWebVerify = (changedPaths: readonly string[]): boolean =>
-  changedPaths.some((filePath) => isWebAppPath(filePath));
+  changedPaths.some((filePath) => isWebVerifyPath(filePath));
 
 export const resolveBaseRef = ({
   env,
@@ -325,7 +332,7 @@ export const runWebVerifyGate = (
 
   if (decision.action === "skip") {
     log(
-      `Skipping @hopper/web browser verification: no files under apps/web/ changed relative to ${decision.baseRef}.`
+      `Skipping @hopper/web browser verification: no non-test files under apps/web/ changed relative to ${decision.baseRef}.`
     );
 
     return { status: "skipped", baseRef: decision.baseRef, exitCode: 0 };

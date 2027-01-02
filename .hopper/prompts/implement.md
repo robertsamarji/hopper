@@ -33,14 +33,14 @@ For all behavior that can be verified through automated tests:
    - **No implementation-coupled tests**: Never mock internal collaborators or test private helpers; test through public interfaces and inject boundary adapters only when needed.
    - **No tautological assertions**: Expected values must come from independent known-good literals or the spec, not recomputed with the same logic as the implementation.
    - **No mock drift**: Any boundary mock must faithfully match the real dependency's types, errors, and contract.
-   - **No mid-loop refactoring**: Keep each red → green cycle focused on behavior; broader refactoring belongs in the `address-review` step.
+   - **No mid-loop refactoring**: Keep each red → green cycle focused on behavior; broader refactoring belongs in the `review-and-fix` (`shared`) / `address-review` (`isolated`) step.
 
 For changes that are genuinely non-TDDable (such as pure documentation, static configuration, prompt copy, or type-only definitions), implement them directly and record a brief rationale in your handoff summary.
 
 ## 3. Incremental Validation
 
 - Run targeted tests (`bun test <path>`, or `bun test scripts/` for root scripts) and typechecking (`bun run typecheck`, which runs `bun check --no-script .` — not `tsc`) regularly while implementing.
-- Formatting and linting use Ultracite via `bun run fix` and `bun run check`. The pipeline runs `bun run fix && bun run check`, `bun run typecheck`, and `bun run test` immediately after this step, so keep validation here targeted rather than re-running the full workspace suite.
+- Formatting and linting use Ultracite via `bun run fix` and `bun run check`. The pipeline runs `checks` (`bun run fix && bun run check && bun run typecheck && bun run test`) immediately after this step, so keep validation here targeted rather than re-running the full workspace suite.
 - If you modify `packages/core/src/hopper-config-schema.ts`, regenerate `schemas/hopper.v1.schema.json` with `bun run schema:generate` and confirm with `bun run schema:check`.
 - Before finishing this step, ensure your changes compile cleanly and the tests you added or touched pass.
 - Summarize the files changed, seams tested, commands run, and any non-TDD rationale clearly for downstream steps.
