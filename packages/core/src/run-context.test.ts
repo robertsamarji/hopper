@@ -497,4 +497,37 @@ describe("run-context", () => {
       },
     ]);
   });
+
+  it("redacts, trims, and tail-truncates prompt Run Context entries only when maxChars is exceeded", () => {
+    const redactor = createSecretRedactor({
+      literals: ["ghp_secret_response_tok"],
+    });
+
+    const truncated = createPromptRunContextEntry({
+      stepName: "Verify",
+      visit: 1,
+      summary:
+        "  Verbose preamble with ghp_secret_response_tok\n## Acceptance Criteria Verdicts\n- AC1: PASS  ",
+      maxChars: 42,
+      redactor,
+    });
+
+    // Redacted & trimmed text:
+    // "Verbose preamble with [REDACTED]\n## Acceptance Criteria Verdicts\n- AC1: PASS" (length 76)
+    // 76 - 42 = 34 chars truncated; tail 42 chars = "# Acceptance Criteria Verdicts\n- AC1: PASS"
+    expect(truncated.summary).toBe(
+      "[... truncated 34 chars ...]\n# Acceptance Criteria Verdicts\n- AC1: PASS"
+    );
+    expect(truncated.summary).not.toContain("ghp_secret_response_tok");
+
+    const untruncated = createPromptRunContextEntry({
+      stepName: "Verify",
+      visit: 1,
+      summary: "  Exact fit  ",
+      maxChars: 9,
+      redactor,
+    });
+
+    expect(untruncated.summary).toBe("Exact fit");
+  });
 });

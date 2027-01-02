@@ -2990,4 +2990,290 @@ describe("runPipeline (RunLifecycleObserver, Preloaded Context, Redaction & Canc
       "conv-shared-slash",
     ]);
   });
+
+  it("handles addToContext mode response in isolated Pipelines with zero summarization turns, redaction, tail truncation, Agent Questions, and unset summary", async () => {
+    const pipeline: IsolatedPipeline = {
+      conversation: "isolated",
+      steps: [
+        {
+          name: "Verify",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+          addToContext: { mode: "response", maxChars: 43 },
+        },
+        {
+          name: "Notes",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Summarize notes" },
+          addToContext: { mode: "response" },
+        },
+        {
+          name: "Ship",
+          type: "prompt",
+          model: "gemini-helium-low",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+          addToContext: { mode: "none" },
+        },
+      ],
+    };
+
+    const redactor = createSecretRedactor({
+      literals: [TOKEN_AUTH.token],
+    });
+
+    const lifecycleSpy = createLifecycleSpy();
+    let turnIndex = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
+
+        if (turnIndex === 1) {
+          await options.onAgentQuestion?.({
+            round: 1,
+            message: "Need confirmation",
+            precedingContext: "Need confirmation",
+            questions: [
+              {
+                index: 0,
+                prompt: "Include changelog?",
+                selectionMode: "single",
+                allowOther: false,
+                options: [
+                  { value: "yes", title: "Yes" },
+                  { value: "no", title: "No" },
+                ],
+              },
+            ],
+            signal: new AbortController().signal,
+          });
+
+          return await succeedPromptTurn(options, {
+            conversationId: "iso-resp-1",
+            response: `  Long preamble with ${TOKEN_AUTH.token}\n## Acceptance Criteria Verdicts\n- AC1: PASS  `,
+          });
+        }
+
+        if (turnIndex === 2) {
+          return await succeedPromptTurn(options, {
+            conversationId: "iso-resp-2",
+            response: "  Full note without maxChars.  ",
+          });
+        }
+
+        return await succeedPromptTurn(options, {
+          conversationId: "iso-resp-3",
+          response: "Shipped",
+        });
+      },
+    });
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      redactor,
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+      lifecycle: lifecycleSpy.observer,
+      agentQuestionPolicy: {
+        mode: "attended",
+        promptQuestions: async () =>
+          await Promise.resolve({
+            status: "completed",
+            scrollbackLines: [],
+            answers: [
+              {
+                questionIndex: 0,
+                status: "answered",
+                selectedValues: ["yes"],
+                otherText: null,
+              },
+            ],
+          }),
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fakeAgy.summarizeCalls).toHaveLength(0);
+    expect(
+      lifecycleSpy.calls.some(
+        (call) => call.method === "startPromptSummarization"
+      )
+    ).toBe(false);
+
+    if (!result.ok) {
+      return;
+    }
+
+    // Completed prompt steps leave `summary` unset for mode: "response"
+    expect(result.steps[0]?.type).toBe("prompt");
+
+    if (result.steps[0]?.type === "prompt") {
+      expect(result.steps[0].summary).toBeUndefined();
+      expect("summary" in result.steps[0]).toBe(false);
+    }
+
+    if (result.steps[1]?.type === "prompt") {
+      expect(result.steps[1].summary).toBeUndefined();
+    }
+
+    // Ship receives both Verify (tail-truncated + redacted + agent-questions) and Notes (full trimmed)
+    const shipPrompt = fakeAgy.promptCalls[2]?.promptText ?? "";
+    expect(shipPrompt).not.toContain(TOKEN_AUTH.token);
+    expect(shipPrompt).toContain(
+      [
+        "<hopper-run-context>",
+        '<step-context name="Verify" type="prompt" visit="1">',
+        "[... truncated 30 chars ...]",
+        "## Acceptance Criteria Verdicts",
+        "- AC1: PASS",
+        "<agent-questions>",
+        '<exchange round="1">',
+        '<question prompt="Include changelog?">Yes</question>',
+        "</exchange>",
+        "</agent-questions>",
+        "</step-context>",
+        '<step-context name="Notes" type="prompt" visit="1">',
+        "Full note without maxChars.",
+        "</step-context>",
+        "</hopper-run-context>",
+      ].join("\n")
+    );
+  });
+
+  it("records mode response entries in shared Pipelines and advances sharedDeliveredCursor so subsequent shared turns do not receive duplicates", async () => {
+    const pipeline: SharedPipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Verify",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+          addToContext: { mode: "response" },
+        },
+        {
+          name: "FollowUpShared",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Follow up #{{issue.number}}" },
+          addToContext: { mode: "none" },
+        },
+        {
+          name: "Check",
+          type: "command",
+          command: "bun run check",
+          timeoutSeconds: 30,
+          addToContext: { mode: "basic" },
+          onSuccess: { action: "continue" },
+          onFail: { action: "stop", outcome: "fail" },
+        },
+        {
+          name: "FinalShared",
+          type: "prompt",
+          model: "gemini-helium-low",
+          permissions: "plan",
+          timeoutSeconds: 120,
+          prompt: { source: "inline", text: "Finalize #{{issue.number}}" },
+        },
+      ],
+    };
+
+    const redactor = createSecretRedactor({
+      literals: [TOKEN_AUTH.token],
+    });
+
+    let turnIndex = 0;
+
+    const fakeAgy = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
+
+        return await succeedPromptTurn(options, {
+          conversationId: "shared-resp-conv",
+          response:
+            turnIndex === 1
+              ? `  Verdicts (${TOKEN_AUTH.token})\n- AC1: PASS  `
+              : `Shared turn ${turnIndex}`,
+        });
+      },
+    });
+
+    const result = await runPipeline({
+      pipeline,
+      issueNumber: 44,
+      repo: TEST_REPO,
+      auth: TOKEN_AUTH,
+      projectRoot: "/repo",
+      promptSnapshot: new Map(),
+      redactor,
+      fetchIssueContext: createStaticIssueContextFetcher(false),
+      agyTransport: fakeAgy.transport,
+      runCommandProcess: async () =>
+        await Promise.resolve({
+          status: "exited",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+        }),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fakeAgy.summarizeCalls).toHaveLength(0);
+
+    if (!result.ok) {
+      return;
+    }
+
+    // Run Context contains Verify's redacted response entry AND Check's command entry
+    expect(result.runContext).toEqual([
+      {
+        type: "prompt",
+        stepName: "Verify",
+        visit: 1,
+        summary: "Verdicts ([REDACTED])\n- AC1: PASS",
+      },
+      {
+        type: "command",
+        mode: "basic",
+        stepName: "Check",
+        visit: 1,
+        command: "bun run check",
+        attempts: 1,
+        outcome: { status: "succeeded", exitCode: 0 },
+      },
+    ]);
+
+    // Verify's completed step leaves summary unset
+    if (result.steps[0]?.type === "prompt") {
+      expect(result.steps[0].summary).toBeUndefined();
+    }
+
+    // FollowUpShared must NOT receive a duplicate <step-context> for Verify
+    expect(fakeAgy.promptCalls[1]?.promptText).not.toContain(
+      "<hopper-run-context>"
+    );
+    expect(fakeAgy.promptCalls[1]?.promptText).not.toContain('name="Verify"');
+
+    // FinalShared receives ONLY Check (the unseen command delta), not Verify
+    const finalPrompt = fakeAgy.promptCalls[2]?.promptText ?? "";
+    expect(finalPrompt).toContain('<step-context name="Check"');
+    expect(finalPrompt).not.toContain('name="Verify"');
+  });
 });

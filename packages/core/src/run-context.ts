@@ -99,6 +99,7 @@ export interface CreatePromptRunContextEntryInput {
   stepName: string;
   visit: number;
   summary: string;
+  maxChars?: number;
   agentQuestions?: readonly PromptRunContextAgentQuestionRoundInput[];
   redactor?: SecretRedactor;
 }
@@ -232,11 +233,18 @@ const toPromptRunContextExchanges = (
 export const createPromptRunContextEntry = (
   input: CreatePromptRunContextEntryInput
 ): PromptRunContextEntry => {
+  const redactedSummary = redactText(input.summary, input.redactor).trim();
+
+  const summary =
+    input.maxChars === undefined
+      ? redactedSummary
+      : truncateOutputTail(redactedSummary, input.maxChars);
+
   const entry: PromptRunContextEntry = {
     type: "prompt",
     stepName: input.stepName,
     visit: input.visit,
-    summary: redactText(input.summary.trim(), input.redactor),
+    summary,
   };
 
   if (input.agentQuestions !== undefined && input.agentQuestions.length > 0) {

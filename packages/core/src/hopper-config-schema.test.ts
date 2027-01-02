@@ -324,10 +324,10 @@ describe("HopperConfigSchema", () => {
     }
   });
 
-  it("requires addToContext on isolated prompt steps and disallows it on shared prompt steps", () => {
+  it("requires addToContext on isolated prompt steps and accepts optional none/response on shared prompt steps while rejecting summarize and invalid maxChars", () => {
     const base = makeValidConfig();
 
-    const isolatedPromptWithoutContext = {
+    const basePromptStep = {
       name: "Plan",
       type: "prompt" as const,
       model: "gemini-4-neon-high",
@@ -336,50 +336,137 @@ describe("HopperConfigSchema", () => {
       prompt: { source: "inline" as const, text: "Plan work." },
     };
 
-    expect(
+    const parseIsolated = (step: JsonInput) =>
       HopperConfigSchema.safeParse({
         ...base,
         defaultPipeline: "iso",
         pipelines: {
           iso: {
             conversation: "isolated",
-            steps: [isolatedPromptWithoutContext],
+            steps: [step],
           },
         },
-      }).success
-    ).toBe(false);
+      });
 
-    const sharedPromptWithContext = {
-      ...isolatedPromptWithoutContext,
-      addToContext: { mode: "none" as const },
-    };
-
-    expect(
+    const parseShared = (step: JsonInput) =>
       HopperConfigSchema.safeParse({
         ...base,
         defaultPipeline: "sh",
         pipelines: {
           sh: {
             conversation: "shared",
-            steps: [sharedPromptWithContext],
+            steps: [step],
           },
+        },
+      });
+
+    // Isolated prompt requires addToContext
+    expect(parseIsolated(basePromptStep).success).toBe(false);
+
+    // Isolated prompt accepts "none", "response", "response" + maxChars, and "summarize"
+    expect(
+      parseIsolated({
+        ...basePromptStep,
+        addToContext: { mode: "none" },
+      }).success
+    ).toBe(true);
+
+    expect(
+      parseIsolated({
+        ...basePromptStep,
+        addToContext: { mode: "response" },
+      }).success
+    ).toBe(true);
+
+    expect(
+      parseIsolated({
+        ...basePromptStep,
+        addToContext: { mode: "response", maxChars: 4000 },
+      }).success
+    ).toBe(true);
+
+    expect(
+      parseIsolated({
+        ...basePromptStep,
+        addToContext: {
+          mode: "summarize",
+          model: "gemini-helium-low",
+          timeoutSeconds: 120,
+        },
+      }).success
+    ).toBe(true);
+
+    // Shared prompt accepts omitted addToContext, "none", "response", and "response" + maxChars
+    expect(parseShared(basePromptStep).success).toBe(true);
+
+    expect(
+      parseShared({
+        ...basePromptStep,
+        addToContext: { mode: "none" },
+      }).success
+    ).toBe(true);
+
+    expect(
+      parseShared({
+        ...basePromptStep,
+        addToContext: { mode: "response" },
+      }).success
+    ).toBe(true);
+
+    expect(
+      parseShared({
+        ...basePromptStep,
+        addToContext: { mode: "response", maxChars: 2048 },
+      }).success
+    ).toBe(true);
+
+    // Shared prompt rejects "summarize"
+    expect(
+      parseShared({
+        ...basePromptStep,
+        addToContext: {
+          mode: "summarize",
+          model: "gemini-helium-low",
+          timeoutSeconds: 120,
         },
       }).success
     ).toBe(false);
 
-    // Isolated prompt with mode: "none" succeeds
+    // Rejects invalid maxChars (<= 0, non-integer, wrong type) and extra keys on both isolated and shared
+    const invalidMaxCharsValues: readonly JsonInput[] = [
+      0,
+      -1,
+      1.5,
+      "100",
+      null,
+      true,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ];
+
+    for (const badMaxChars of invalidMaxCharsValues) {
+      const badStep = {
+        ...basePromptStep,
+        addToContext: { mode: "response", maxChars: badMaxChars },
+      };
+
+      expect(parseIsolated(badStep).success).toBe(false);
+      expect(parseShared(badStep).success).toBe(false);
+    }
+
     expect(
-      HopperConfigSchema.safeParse({
-        ...base,
-        defaultPipeline: "iso",
-        pipelines: {
-          iso: {
-            conversation: "isolated",
-            steps: [sharedPromptWithContext],
-          },
-        },
+      parseIsolated({
+        ...basePromptStep,
+        addToContext: { mode: "response", maxOutputChars: 100 },
       }).success
-    ).toBe(true);
+    ).toBe(false);
+
+    expect(
+      parseShared({
+        ...basePromptStep,
+        addToContext: { mode: "response", maxOutputChars: 100 },
+      }).success
+    ).toBe(false);
   });
 
   it("enforces command Outcome Handler action rules and 1-level then nesting", () => {

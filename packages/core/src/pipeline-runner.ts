@@ -940,6 +940,160 @@ const runPipelinePromptTurn = async (
   };
 };
 
+type PromptAddToContextOutcome =
+  | {
+      ok: true;
+      summary?: string;
+      summarizationResult: PipelinePromptSummarizationResult | null;
+    }
+  | {
+      ok: false;
+      failure: RunPipelineFailure;
+    };
+
+const applyPromptStepAddToContext = async (params: {
+  ctx: PipelineExecutionContext;
+  step: IsolatedPromptStep | SharedPromptStep;
+  visit: number;
+  mainTurn: PipelinePromptMainTurn;
+  includedPreamble: boolean;
+  resolvedRounds: readonly PromptRunContextAgentQuestionRoundInput[];
+}): Promise<PromptAddToContextOutcome> => {
+  const { ctx, step, visit, mainTurn, includedPreamble, resolvedRounds } =
+    params;
+
+  if (step.addToContext?.mode === "response") {
+    ctx.runContext.push(
+      createPromptRunContextEntry({
+        stepName: step.name,
+        visit,
+        summary: mainTurn.response,
+        maxChars: step.addToContext.maxChars,
+        agentQuestions: resolvedRounds,
+        redactor: ctx.redactor,
+      })
+    );
+
+    if (ctx.options.pipeline.conversation === "shared") {
+      ctx.sharedDeliveredCursor = ctx.runContext.length;
+    }
+
+    return { ok: true, summarizationResult: null };
+  }
+
+  if (step.addToContext?.mode !== "summarize") {
+    return { ok: true, summarizationResult: null };
+  }
+
+  if (isCancelled(ctx)) {
+    ctx.lifecycle.finishPromptStep({
+      status: "interrupted",
+      includedPreamble,
+      humanWaitMs: mainTurn.humanWaitMs,
+      activeExecutionMs: mainTurn.activeExecutionMs,
+      mainTurn,
+      failure: null,
+      summarization: null,
+    });
+
+    return { ok: false, failure: buildInterruptedResult(ctx, step.name) };
+  }
+
+  ctx.lifecycle.startPromptSummarization({
+    model: step.addToContext.model,
+    mainTurn,
+  });
+
+  const summaryResult = await ctx.agyTransport.summarizeTurn({
+    conversationId: mainTurn.conversationId,
+    model: step.addToContext.model,
+    timeoutSeconds: step.addToContext.timeoutSeconds,
+    cwd: ctx.options.executionCwd ?? ctx.options.projectRoot,
+    auth: ctx.options.auth,
+    env: ctx.options.env,
+    signal: ctx.options.signal,
+    forceKillSignal: ctx.options.forceKillSignal,
+    redactor: ctx.redactor,
+    onStderr:
+      ctx.options.onAgyStderr === undefined
+        ? undefined
+        : (stderr: string) => {
+            ctx.options.onAgyStderr?.(stderr, { stepName: step.name });
+          },
+  });
+
+  if (!summaryResult.ok) {
+    const status: PipelineStepStatus =
+      summaryResult.kind === "interrupted" || isCancelled(ctx)
+        ? "interrupted"
+        : "failed";
+
+    const summarizationResult: PipelinePromptSummarizationResult = {
+      status,
+      model: step.addToContext.model,
+      failure: summaryResult,
+    };
+
+    ctx.lifecycle.finishPromptStep({
+      status,
+      includedPreamble,
+      humanWaitMs: mainTurn.humanWaitMs,
+      activeExecutionMs: mainTurn.activeExecutionMs,
+      mainTurn,
+      failure: null,
+      summarization: summarizationResult,
+    });
+
+    if (status === "interrupted") {
+      return { ok: false, failure: buildInterruptedResult(ctx, step.name) };
+    }
+
+    return {
+      ok: false,
+      failure: {
+        ok: false,
+        kind: "prompt-summarization-failed",
+        stepName: step.name,
+        conversationId: mainTurn.conversationId,
+        mainTurn,
+        message: ctx.redactor.redact(
+          `Summarization for step ${JSON.stringify(step.name)} failed: ${summaryResult.message}`
+        ),
+        failure: summaryResult,
+        issueContext: ctx.issueContext,
+        sharedConversationId: ctx.sharedConversationId,
+        completedSteps: ctx.completedSteps,
+        runContext: ctx.runContext,
+      },
+    };
+  }
+
+  const { summary } = summaryResult;
+
+  ctx.runContext.push(
+    createPromptRunContextEntry({
+      stepName: step.name,
+      visit,
+      summary,
+      agentQuestions: resolvedRounds,
+      redactor: ctx.redactor,
+    })
+  );
+
+  return {
+    ok: true,
+    summary,
+    summarizationResult: {
+      status: "succeeded",
+      model: step.addToContext.model,
+      summary,
+      stderr: summaryResult.stderr,
+      durationSeconds: summaryResult.durationSeconds,
+      numTurns: summaryResult.numTurns,
+    },
+  };
+};
+
 const executePromptStep = async (
   ctx: PipelineExecutionContext,
   step: IsolatedPromptStep | SharedPromptStep
@@ -962,8 +1116,7 @@ const executePromptStep = async (
   const resumeSummarization =
     ctx.resumeSummarizationOnly !== null &&
     ctx.resumeSummarizationOnly.stepName === step.name &&
-    "addToContext" in step &&
-    step.addToContext.mode === "summarize"
+    step.addToContext?.mode === "summarize"
       ? ctx.resumeSummarizationOnly
       : null;
 
@@ -1029,110 +1182,20 @@ const executePromptStep = async (
     ({ includedPreamble, resolvedRounds } = resumeSummarization);
   }
 
-  let summary: string | undefined;
-  let summarizationResult: PipelinePromptSummarizationResult | null = null;
+  const addToContextOutcome = await applyPromptStepAddToContext({
+    ctx,
+    step,
+    visit,
+    mainTurn,
+    includedPreamble,
+    resolvedRounds,
+  });
 
-  if ("addToContext" in step && step.addToContext.mode === "summarize") {
-    if (isCancelled(ctx)) {
-      ctx.lifecycle.finishPromptStep({
-        status: "interrupted",
-        includedPreamble,
-        humanWaitMs: mainTurn.humanWaitMs,
-        activeExecutionMs: mainTurn.activeExecutionMs,
-        mainTurn,
-        failure: null,
-        summarization: null,
-      });
-
-      return buildInterruptedResult(ctx, step.name);
-    }
-
-    ctx.lifecycle.startPromptSummarization({
-      model: step.addToContext.model,
-      mainTurn,
-    });
-
-    const summaryResult = await ctx.agyTransport.summarizeTurn({
-      conversationId: mainTurn.conversationId,
-      model: step.addToContext.model,
-      timeoutSeconds: step.addToContext.timeoutSeconds,
-      cwd: ctx.options.executionCwd ?? ctx.options.projectRoot,
-      auth: ctx.options.auth,
-      env: ctx.options.env,
-      signal: ctx.options.signal,
-      forceKillSignal: ctx.options.forceKillSignal,
-      redactor: ctx.redactor,
-      onStderr:
-        ctx.options.onAgyStderr === undefined
-          ? undefined
-          : (stderr: string) => {
-              ctx.options.onAgyStderr?.(stderr, { stepName: step.name });
-            },
-    });
-
-    if (!summaryResult.ok) {
-      const status: PipelineStepStatus =
-        summaryResult.kind === "interrupted" || isCancelled(ctx)
-          ? "interrupted"
-          : "failed";
-
-      summarizationResult = {
-        status,
-        model: step.addToContext.model,
-        failure: summaryResult,
-      };
-
-      ctx.lifecycle.finishPromptStep({
-        status,
-        includedPreamble,
-        humanWaitMs: mainTurn.humanWaitMs,
-        activeExecutionMs: mainTurn.activeExecutionMs,
-        mainTurn,
-        failure: null,
-        summarization: summarizationResult,
-      });
-
-      if (status === "interrupted") {
-        return buildInterruptedResult(ctx, step.name);
-      }
-
-      return {
-        ok: false,
-        kind: "prompt-summarization-failed",
-        stepName: step.name,
-        conversationId: mainTurn.conversationId,
-        mainTurn,
-        message: ctx.redactor.redact(
-          `Summarization for step ${JSON.stringify(step.name)} failed: ${summaryResult.message}`
-        ),
-        failure: summaryResult,
-        issueContext: ctx.issueContext,
-        sharedConversationId: ctx.sharedConversationId,
-        completedSteps: ctx.completedSteps,
-        runContext: ctx.runContext,
-      };
-    }
-
-    ({ summary } = summaryResult);
-    summarizationResult = {
-      status: "succeeded",
-      model: step.addToContext.model,
-      summary,
-      stderr: summaryResult.stderr,
-      durationSeconds: summaryResult.durationSeconds,
-      numTurns: summaryResult.numTurns,
-    };
-
-    ctx.runContext.push(
-      createPromptRunContextEntry({
-        stepName: step.name,
-        visit,
-        summary,
-        agentQuestions: resolvedRounds,
-        redactor: ctx.redactor,
-      })
-    );
+  if (!addToContextOutcome.ok) {
+    return addToContextOutcome.failure;
   }
+
+  const { summary, summarizationResult } = addToContextOutcome;
 
   const completedStep: CompletedPromptStepResult = {
     stepName: step.name,
