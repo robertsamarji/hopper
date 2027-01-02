@@ -102,6 +102,7 @@ const EXPECTED_ENTRY_ANCHORS: Record<
     "prompt-inline",
     "prompt-file",
     "addtocontext-none",
+    "addtocontext-response",
     "addtocontext-summarize",
     "addtocontext-basic",
     "addtocontext-full",
@@ -141,7 +142,7 @@ describe("hopper.json Config Reference pages", () => {
     });
   });
 
-  it("covers all 68 deduplicated entries with explicit anchors, allowlisted H2 headings, and Learn links", async () => {
+  it("covers all 69 deduplicated entries with explicit anchors, allowlisted H2 headings, and Learn links", async () => {
     const pages = await Promise.all(
       EXPECTED_CONFIG_SLUGS.map(async (slug) => ({
         mdx: await readFile(path.join(CONFIG_REF_DIR, `${slug}.mdx`), "utf-8"),
@@ -175,7 +176,7 @@ describe("hopper.json Config Reference pages", () => {
       }
     }
 
-    expect(totalEntries).toBe(68);
+    expect(totalEntries).toBe(69);
   });
 
   it("tags every fenced code block explicitly and validates all schema and hopper-config blocks", async () => {

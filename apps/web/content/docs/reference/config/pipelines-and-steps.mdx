@@ -327,7 +327,7 @@ Concept: [Step](/docs/learn/why-hopper#step), [Preflight](/docs/learn/hopper-con
 
 ### `addToContext` (`mode: "none"`) [#addtocontext-none]
 
-Records nothing in [Run Context](/docs/learn/context-and-conversations#run-context) after the **Step** finishes. Valid on `isolated` prompt **Steps** and on all command **Steps**.
+Records nothing in [Run Context](/docs/learn/context-and-conversations#run-context) after the **Step** finishes. Valid on `isolated` and `shared` prompt **Steps** (default when omitted on `shared` prompt **Steps**) and on all command **Steps**.
 
 ```json schema="PromptAddToContextSchema"
 {
@@ -340,6 +340,24 @@ Records nothing in [Run Context](/docs/learn/context-and-conversations#run-conte
 | `mode` | `"none"` | Required | Discard **Step** output from **Run Context**. |
 
 Concept: [Run Context](/docs/learn/context-and-conversations#run-context).
+
+### `addToContext` (`mode: "response"`) [#addtocontext-response]
+
+Valid on `isolated` and `shared` prompt **Steps**. Appends the prompt **Step**'s redacted, trimmed final response (optionally tail-truncated to `maxChars` using `[... truncated N chars ...]`) and any resolved [Agent Question](/docs/learn/steps-and-control-flow#agent-question) exchanges directly to [Run Context](/docs/learn/context-and-conversations#run-context) without running an extra summarization turn.
+
+```json schema="PromptAddToContextSchema"
+{
+  "mode": "response",
+  "maxChars": 4000
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | `"response"` | Required | Append the prompt **Step**'s final response directly to **Run Context** with zero extra turns. |
+| `maxChars` | `integer >= 1` | Optional | Tail-truncate the redacted, trimmed response when it exceeds this character limit; omit to keep the full response. |
+
+Concept: [Run Context](/docs/learn/context-and-conversations#run-context), [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode).
 
 ### `addToContext` (`mode: "summarize"`) [#addtocontext-summarize]
 
