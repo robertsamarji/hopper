@@ -855,7 +855,8 @@ const presentPromptSummarization = (
 const presentPromptStepDetail = (
   parentId: string,
   step: RunStep,
-  detail: RunPromptStepDetail
+  detail: RunPromptStepDetail,
+  runConversation: RunHeader["conversation"]
 ): PresentedPromptStepDetail => {
   const promptSourceLabel = formatPromptSource(detail.promptSource);
 
@@ -875,12 +876,24 @@ const presentPromptStepDetail = (
     },
   ];
 
+  const isIsolatedOverride =
+    runConversation === "shared" && detail.conversation === "isolated";
+
   if (detail.conversationId !== null) {
     metadata.push({
       key: "conversation",
       label: "Conversation",
       shortKey: "conv",
-      value: detail.conversationId,
+      value: isIsolatedOverride
+        ? `${detail.conversationId} (isolated)`
+        : detail.conversationId,
+    });
+  } else if (isIsolatedOverride) {
+    metadata.push({
+      key: "conversation",
+      label: "Conversation",
+      shortKey: "conv",
+      value: "(isolated)",
     });
   }
 
@@ -1084,7 +1097,10 @@ const presentCommandStepDetail = (
         },
 });
 
-const presentRunStep = (step: RunStep): PresentedRunStep => {
+const presentRunStep = (
+  step: RunStep,
+  runConversation: RunHeader["conversation"]
+): PresentedRunStep => {
   const nodeId = `step:${step.sequence}`;
 
   const visitLabel =
@@ -1094,7 +1110,7 @@ const presentRunStep = (step: RunStep): PresentedRunStep => {
 
   const detail: PresentedStepDetail =
     step.detail.stepType === "prompt"
-      ? presentPromptStepDetail(nodeId, step, step.detail)
+      ? presentPromptStepDetail(nodeId, step, step.detail, runConversation)
       : presentCommandStepDetail(nodeId, step.detail);
 
   return {
@@ -1132,7 +1148,7 @@ export const presentRunDetail = (run: RunWithSteps): PresentedRunDetail => ({
     humanWaitMs: run.humanWaitMs,
     failure: run.failure,
   },
-  steps: run.steps.map(presentRunStep),
+  steps: run.steps.map((step) => presentRunStep(step, run.conversation)),
 });
 
 const colorizeStatus = (status: RunStatus, useColor: boolean): string => {
