@@ -18,7 +18,7 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 **Pipeline**: A named ordered sequence of **Steps** that a project declares in its **Hopper Config** for working GitHub issues. _Avoid_: Workflow, script
 
-**Conversation Mode**: A **Pipeline** setting (`isolated` or `shared`) that determines whether each prompt **Step** starts a fresh agent conversation or shares a single conversation across the **Run**. _Avoid_: Session mode, context mode, thread mode
+**Conversation Mode**: A **Pipeline** setting (`isolated` or `shared`) that determines whether each prompt **Step** starts a fresh agent conversation or shares a single conversation across the **Run**; individual prompt **Steps** in a `shared` **Pipeline** may also override with `"conversation": "isolated"` to run in a fresh conversation. _Avoid_: Session mode, context mode, thread mode
 
 **Step**: A single unit of work within a **Pipeline** — either an agent prompt or a shell command. _Avoid_: Task, job
 
@@ -40,7 +40,7 @@ Hopper is a CLI tool (named after Grace Hopper) that runs configurable **Pipelin
 
 **Run Store**: The persisted store where Hopper records **Runs** for later inspection and deletion. _Avoid_: Run history, run log, cache
 
-**Run Context**: The ordered log of **Step** summaries, resolved **Agent Question** exchanges, and command outcomes accumulated during a **Run** and forwarded to subsequent prompt **Steps** and prompt **Outcome Handlers** (full log in `isolated` **Conversation Mode**; incremental command entries since the prior prompt turn in `shared` **Conversation Mode**). _Avoid_: History, memory, scratchpad
+**Run Context**: The ordered log of **Step** summaries, direct prompt responses (`addToContext.mode: "response"`), resolved **Agent Question** exchanges, and command outcomes accumulated during a **Run** and forwarded to subsequent prompt **Steps** and prompt **Outcome Handlers** (full log on `isolated` turns — including per-step `"isolated"` overrides in `shared` **Pipelines** — and incremental entries since the prior shared prompt turn on `shared` turns). _Avoid_: History, memory, scratchpad
 
 **Flow Filter**: The project-wide set of rules in **Hopper Config** that determines which open GitHub issues are eligible for `hopper flow` and triggers exclusion warnings on `hopper issue`. _Avoid_: Issue query, tag filter, pipeline filter
 

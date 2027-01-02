@@ -366,6 +366,9 @@
           "prompt": {
             "source": "file",
             "path": ".hopper/prompts/verify.md"
+          },
+          "addToContext": {
+            "mode": "response"
           }
         },
         {
@@ -398,6 +401,7 @@
         {
           "name": "ship",
           "type": "prompt",
+          "conversation": "isolated",
           "model": "gemini-helium-low",
           "permissions": "dangerously-skip",
           "timeoutSeconds": 600,

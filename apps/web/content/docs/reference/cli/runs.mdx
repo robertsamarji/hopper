@@ -213,7 +213,7 @@ Passing [`--format`](/docs/reference/cli/overview#--format) (`json`, `yaml`, `to
 | Command | Payload type | Key fields |
 | --- | --- | --- |
 | `hopper runs --format json` | `RunHeader[]` | Array of **Run** headers: `id`, `repo`, `repoKey`, `projectRoot`, `pipelineName`, `conversation`, `sharedConversationId`, `resumedFromRunId`, `resumedFromStep`, `workspaceMode`, `worktreePath`, `baseBranch`, `trigger`, `flowId`, `issue`, `status`, `startedAt`, `finishedAt`, `durationMs`, `humanWaitMs`, `failure`. |
-| `hopper runs show <run-id> --format json` | `RunWithSteps` | All `RunHeader` fields plus `steps[]` containing per-**Step** metadata, `detail` (prompt response/summary/agentQuestions/failure with `deniedActions`, or command `attempts[]` with `outcome` and `handler`), and timing. |
+| `hopper runs show <run-id> --format json` | `RunWithSteps` | All `RunHeader` fields plus `steps[]` containing per-**Step** metadata, `detail` (prompt `conversation` mode — surfaced with an `(isolated)` indicator in text/TUI output when overriding a `"shared"` **Run** — plus response/summary/agentQuestions/failure with `deniedActions`, or command `attempts[]` with `outcome` and `handler`), and timing. |
 | `hopper runs delete ... --format json` | `RunsDeleteOutputPayload` | `{ "deletedIds": string[], "deletedCount": number }`. |
 
 Example `hopper runs delete` JSON output:

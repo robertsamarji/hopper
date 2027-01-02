@@ -10,7 +10,7 @@ Unattended [Flows](/docs/learn/flows-and-filtering#flow) and multi-[Step](/docs/
 The **Run Store** is the local SQLite database (`runs.db`) where Hopper records every **Run** for later inspection, resume, and deletion. Each recorded **Run** captures:
 
 - **Run metadata**: unique **Run** ID, repository, [Pipeline](/docs/learn/why-hopper#pipeline) name, [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), workspace mode and path, trigger (`issue` or `flow`), optional **Flow** ID, GitHub issue metadata, timing, and terminal status (`running`, `succeeded`, `failed`, or `interrupted`).
-- **Per-Step traces**: ordered prompt **Step** responses, summaries, resolved or rejected **Agent Questions**, and per-attempt command **Step** exit codes, captured `stdout`/`stderr`, **Outcome Handlers**, and transitions.
+- **Per-Step traces**: ordered prompt **Step** effective **Conversation Modes** (surfaced with an `(isolated)` indicator in [`hopper runs`](/docs/reference/cli/runs) and [`hopper runs show`](/docs/reference/cli/runs#runs-show) when a prompt **Step** overrides a `"shared"` **Pipeline**), prompt responses, summaries, resolved or rejected **Agent Questions**, and per-attempt command **Step** exit codes, captured `stdout`/`stderr`, **Outcome Handlers**, and transitions.
 - **Structured failures**: top-level and per-turn [Failure kinds](/docs/reference/cli/overview#failure-kinds) so you can triage failures without grepping raw logs.
 
 Run [`hopper runs`](/docs/reference/cli/runs) in an interactive terminal to launch the full-screen OpenTUI viewer (a list view with a quick preview drawer and a collapsible detail accordion for every **Step** and attempt):
@@ -26,7 +26,7 @@ hopper runs --status failed --limit 10
 hopper runs show run_01js9f4k --format json
 ```
 
-When a **Run** or **Flow** fails or is interrupted, the **Run Store** also powers [`hopper issue --resume`](/docs/reference/cli/issue#--resume) and [`hopper flow --resume`](/docs/reference/cli/flow#--resume) so you can replay from the failed **Step** without repeating earlier finished work.
+When a **Run** or **Flow** fails or is interrupted, the **Run Store** also powers [`hopper issue --resume`](/docs/reference/cli/issue#--resume) and [`hopper flow --resume`](/docs/reference/cli/flow#--resume) so you can replay from the failed **Step** without repeating earlier finished work—reconstructing [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) (`"response"` and `"summarize"`) entries, shared conversation IDs, and incremental delivery cursors accurately across mixed `"shared"` and `"isolated"` **Runs**.
 
 Remove old records individually or by **Flow** ID with [`hopper runs delete`](/docs/reference/cli/runs#runs-delete) (passing [`--yes`](/docs/reference/cli/runs#runs-delete-yes) in non-interactive shells):
 

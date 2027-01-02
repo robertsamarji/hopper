@@ -67,7 +67,7 @@ Each execution of a Pipeline against a GitHub issue is a **Run**. Hopper fetches
 ```mermaid
 flowchart TD
     GH["GitHub Issue #42 + Parent Issue"] --> Prompt["Prompt Step (agy acp)"]
-    Prompt -->|"addToContext: summarize / shared session"| Ctx["Run Context"]
+    Prompt -->|"addToContext: summarize / response / shared session"| Ctx["Run Context"]
     Prompt --> Cmd["Command Step (/bin/sh)"]
     Cmd -->|"exit 0 (onSuccess)"| Next["Continue / Jump / Stop"]
     Cmd -->|"non-zero (onFail)"| Fix["Outcome Handler: Fix Prompt"]
@@ -536,8 +536,12 @@ Every Pipeline declares `"conversation": "isolated" | "shared"`:
 
 - **`isolated`**: Every prompt Step runs in a fresh `agy acp` session. Each prompt Step **must** declare `addToContext`:
   - `{ "mode": "none" }` — discard output after the Step.
+  - `{ "mode": "response", "maxChars"?: <positive int> }` — append the Step's redacted final response (optionally tail-truncated to `maxChars`) and any resolved Agent Questions directly to Run Context with zero extra turns.
   - `{ "mode": "summarize", "model": "<slug>", "timeoutSeconds": 120 }` — runs a built-in handoff summarization turn and appends the summary (plus any Agent Question Q&A) to Run Context for subsequent prompt Steps.
-- **`shared`**: Prompt Steps share one `agy acp` conversation across the Run, relying on `agy`'s built-in auto-compaction. Prompt Steps **must omit** `addToContext` (command Step `addToContext` entries since the previous prompt turn are still delivered incrementally).
+- **`shared`**: Prompt Steps share one `agy acp` conversation across the Run, relying on `agy`'s built-in auto-compaction.
+  - Inherited shared prompt Steps accept optional `addToContext` (`"none"` or `"response"`, defaulting to `"none"`), letting a shared Step forward compact output to downstream isolated overrides without duplicating it back into later shared turns (`"summarize"` is disallowed on shared turns).
+  - Any prompt Step inside a `"shared"` Pipeline may declare `"conversation": "isolated"` to run in a fresh `agy acp` conversation with the **Issue Preamble**, full accumulated **Run Context**, and optional `addToContext` (`"none"`, `"response"`, or `"summarize"`, defaulting to `"none"`), leaving the shared conversation ID and incremental delivery cursor untouched.
+  - Command Step `addToContext` entries and isolated-override handoffs since the previous shared prompt turn are delivered incrementally to later shared turns.
 
 ### Prompt Steps
 
@@ -547,12 +551,13 @@ Each prompt Step requires:
 | --- | --- |
 | `name` | Unique Step name within the Pipeline. |
 | `type` | `"prompt"`. |
+| `conversation` | Optional `"isolated"` override on prompt Steps inside `"shared"` Pipelines (runs that Step in a fresh conversation; omitted inherits `"shared"`). |
 | `model` | Exact case-sensitive slug from `agy models` (models encode their own reasoning/thinking tier). |
 | `permissions` | `"plan"`, `"accept-edits"`, `"auto"`, or `"dangerously-skip"`. |
 | `timeoutSeconds` | Positive integer (`>= 1`). Active execution time — pauses while awaiting human input on a mid-step Agent Question. |
 | `slashCommands` | Optional ordered array of `agy` **Slash Commands** (for example a local skill command like `["/tdd"]`, or `["/browser"]` for attended `hopper issue` **Runs**) activated for this turn (`[]` or omitted disables slash commands). |
 | `prompt` | `{ "source": "inline", "text": "..." }` or `{ "source": "file", "path": "relative/path.md" }` (must stay inside the project root). |
-| `addToContext` | Required on `isolated` Pipelines (`none` or `summarize`); forbidden on `shared` Pipelines. |
+| `addToContext` | Required on `isolated` Pipelines (`none`, `response`, or `summarize`); optional on `shared` Pipelines (defaults to `none`; `none` or `response` on inherited shared Steps, or `none`, `response`, or `summarize` on `"conversation": "isolated"` overrides). |
 
 Every `agy acp` prompt turn is sent unconditionally as two text `ContentBlock`s: `prompt[0]` carries `slashCommands.join(" ")` (preserving declared order, scoped strictly to that turn) or the non-slash `<hopper-turn />` sentinel when `slashCommands` is omitted or `[]`, while `prompt[1]` carries the full assembled payload completely shielded from unintended built-in or skill slash-command expansion. `isolated` summarization turns always run with `--disable-slash-commands`.
 
@@ -693,8 +698,8 @@ hopper flow --resume --flow <flow-id> --run <run-id> --from-step verify
 
 - **Immutable lineage & Run Store requirement**: Every resume creates a new **Run** record linked via `resumedFromRunId` and `resumedFromStep` (surfaced in `hopper runs show`, structured `--format` outputs, and the OpenTUI detail header). Because Hopper reads prior state from SQLite, the **Run Store** must be available to resume.
 - **Conversation Modes**:
-  - In `isolated` mode, Hopper reconstructs **Run Context** from succeeded prior **Steps** across the lineage. If a prompt **Step**'s main turn already succeeded and only `addToContext: summarize` failed or was interrupted, `--resume` (without `--from-step`) preserves the main turn and retries summarization only.
-  - In `shared` mode, Hopper reuses the latest `sharedConversationId` across the lineage and injects only undelivered command outputs since the prior prompt turn. Replaying from the first **Step** starts a fresh conversation.
+  - In `isolated` mode, Hopper reconstructs **Run Context** (both `addToContext: response` and `addToContext: summarize` entries) from succeeded prior **Steps** across the lineage. If a prompt **Step**'s main turn already succeeded and only `addToContext: summarize` failed or was interrupted, `--resume` (without `--from-step`) preserves the main turn and retries summarization only.
+  - In `shared` mode, Hopper reuses the latest `sharedConversationId` across the lineage (never mistaking a per-step `"conversation": "isolated"` override's conversation for the shared conversation), reconstructs prior `addToContext` (`response` and `summarize`) entries and the exact incremental delivery cursor, and supports retrying summarization only on failed isolated-override **Steps**. Replaying from the first **Step** starts a fresh conversation.
 - **Worktree re-attachment**: Resuming a `worktree` **Run** re-attaches directly to its preserved worktree without re-running `copyFiles` or `setup`, keeping existing branches and uncommitted edits intact. If the original **Run** failed before any **Step** executed and no worktree exists on disk, Hopper provisions a fresh one; otherwise, a missing preserved worktree fails cleanly so you can start a fresh **Run**. You cannot flip **Workspace** modes on resume (`--in-place` on a `worktree` **Run**, `--keep-worktree` on an `in-place` **Run**, or resuming a `worktree` **Run** while `hopper.json` is set to `"in-place"`).
 - **Config invariants**: You cannot switch to a different `--pipeline` when resuming, and the original **Pipeline**, its **Conversation Mode**, and the target start **Step** must still exist in `hopper.json`.
 - **Quota & rate-limit safety**: Hopper detects `agy acp` soft-error quota and usage-limit warning banners (short warning responses with no tool calls) and fails the turn cleanly instead of advancing, preserving the worktree so you can `--resume` once quota resets.

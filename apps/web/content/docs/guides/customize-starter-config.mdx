@@ -29,8 +29,8 @@ To change the default permanently, update [`defaultPipeline`](/docs/reference/co
 
 When you edit [`conversation`](/docs/reference/config/pipelines-and-steps#conversation) on a custom **Pipeline** directly, match the [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) rules for prompt [Steps](/docs/learn/why-hopper#step):
 
-- `"isolated"` requires [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) (`"none"` or `"summarize"`) on every prompt **Step**.
-- `"shared"` forbids [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) on prompt **Steps** (command **Steps** still declare [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext)).
+- `"isolated"` requires [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) (`"none"`, `"response"`, or `"summarize"`) on every prompt **Step**.
+- `"shared"` accepts optional [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext) (`"none"` or `"response"`, defaulting to `"none"`) on inherited shared prompt **Steps**, and allows individual prompt **Steps** to set `"conversation": "isolated"` with optional `"none"`, `"response"`, or `"summarize"` (command **Steps** still declare [`addToContext`](/docs/reference/config/pipelines-and-steps#addtocontext)).
 
 <Tabs items={["isolated prompt Step", "shared prompt Step"]}>
   <Tab value="isolated prompt Step">
