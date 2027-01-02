@@ -53,19 +53,18 @@ const MarketingPage = async () => {
             aria-hidden="true"
             className="size-1.5 shrink-0 rounded-full bg-emerald-500"
           />
-          <span>v1 · GitHub + Antigravity CLI · macOS &amp; Linux</span>
+          <span>Compose your own software factory</span>
         </div>
 
         <h1 className="mx-auto max-w-3xl text-4xl font-semibold tracking-tight text-balance sm:text-6xl sm:leading-[1.06]">
-          Compose your own software factory.
+          Ship GitHub issues in your sleep, literally.
         </h1>
 
-        <p className="text-muted-foreground mx-auto mt-6 max-w-2xl text-base leading-relaxed sm:text-lg">
-          Hopper is a standalone CLI that runs configurable{" "}
-          <code className="text-foreground font-mono">hopper.json</code>{" "}
-          Pipelines of shell commands and AI agent prompts — automating{" "}
-          <span className="text-foreground font-medium">Implement → Ship</span>{" "}
-          against GitHub issues while you sleep.
+        <p className="text-muted-foreground mx-auto mt-6 max-w-3xl text-base leading-relaxed sm:text-lg">
+          Hopper is an open-source CLI that runs a configurable pipeline of
+          shell commands and AI agent prompts against matching GitHub issues
+          locally. Got issues? Don&apos;t manually prompt the same workflow over
+          and over, let Hopper flow through them.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -87,6 +86,11 @@ const MarketingPage = async () => {
             View on GitHub
           </a>
         </div>
+
+        <p className="text-muted-foreground mt-4 text-xs">
+          Requires the Antigravity CLI and an active subscription — more agents
+          coming soon.
+        </p>
 
         <HeroCommandStrip />
       </section>

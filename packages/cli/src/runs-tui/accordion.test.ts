@@ -1529,4 +1529,100 @@ describe("Agent Questions and wait/active duration accordion rendering", () => {
       )
     ).toHaveLength(0);
   });
+
+  test("displays (isolated) on conv metadata only for isolated-override steps inside a shared Run", () => {
+    const sharedRun = makeRun(
+      [
+        {
+          sequence: 1,
+          stepName: "verify",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:00.000Z",
+          finishedAt: "2026-12-23T10:15:10.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            conversation: "shared",
+            model: "gemini-2.5-pro",
+            permissions: "plan",
+            promptSource: { source: "inline" },
+            slashCommands: [],
+            includedPreamble: true,
+            conversationId: "conv-shared-1",
+            response: makeText("Verified."),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+        {
+          sequence: 2,
+          stepName: "ship",
+          stepType: "prompt",
+          visit: 1,
+          status: "succeeded",
+          startedAt: "2026-12-23T10:15:10.000Z",
+          finishedAt: "2026-12-23T10:15:20.000Z",
+          durationMs: 10_000,
+          detail: {
+            stepType: "prompt",
+            conversation: "isolated",
+            model: "gemini-2.5-flash",
+            permissions: "auto",
+            promptSource: { source: "inline" },
+            slashCommands: [],
+            includedPreamble: true,
+            conversationId: "conv-iso-2",
+            response: makeText("Shipped."),
+            stderr: null,
+            humanWaitMs: 0,
+            activeExecutionMs: 10_000,
+            agentQuestions: [],
+            failure: null,
+            summarization: null,
+          },
+        },
+      ],
+      "succeeded"
+    );
+
+    const sharedRows = buildAccordionRows(
+      sharedRun,
+      buildAllExpandedNodes(sharedRun)
+    );
+
+    const verifyMeta = sharedRows.find((r) => r.id === "step:1:meta");
+    expect(verifyMeta?.label).toContain("conv=conv-shared-1");
+    expect(verifyMeta?.label).not.toContain("(isolated)");
+
+    const shipMeta = sharedRows.find((r) => r.id === "step:2:meta");
+    expect(shipMeta?.label).toContain("conv=conv-iso-2 (isolated)");
+
+    const [, isolatedStep] = sharedRun.steps;
+
+    if (isolatedStep === undefined) {
+      throw new Error("Expected isolated step");
+    }
+
+    const uniformIsolatedRun: RunWithSteps = {
+      ...sharedRun,
+      conversation: "isolated",
+      sharedConversationId: null,
+      steps: [isolatedStep],
+    };
+
+    const isoRows = buildAccordionRows(
+      uniformIsolatedRun,
+      buildAllExpandedNodes(uniformIsolatedRun)
+    );
+
+    const isoMeta = isoRows.find((r) => r.id === "step:2:meta");
+    expect(isoMeta?.label).toContain("conv=conv-iso-2");
+    expect(isoMeta?.label).not.toContain("(isolated)");
+  });
 });

@@ -24,6 +24,7 @@ import type {
 import type {
   RunAgentQuestionRound,
   RunCommandAttempt,
+  RunConversationMode,
   RunStep,
   RunWithSteps,
   RunWorkspaceMode,
@@ -523,19 +524,49 @@ const extractResolvedAgentQuestionRounds = (
 
 const reconstructPromptStepEntry = (
   step: RunStep,
+  pipeline: Pipeline,
   redactor: SecretRedactor
 ): RunContextEntry | null => {
-  if (
-    step.detail.stepType !== "prompt" ||
-    step.detail.summarization?.status !== "succeeded"
+  if (step.detail.stepType !== "prompt") {
+    return null;
+  }
+
+  const pipelineStep = pipeline.steps.find(
+    (candidate) => candidate.name === step.stepName
+  );
+
+  const addToContext =
+    pipelineStep?.type === "prompt" ? pipelineStep.addToContext : undefined;
+
+  const effectiveAddToContextMode =
+    pipelineStep?.type === "prompt"
+      ? (addToContext?.mode ?? "none")
+      : undefined;
+
+  let summary: string | null = null;
+  let maxChars: number | undefined;
+
+  if (addToContext?.mode === "response") {
+    if (step.detail.response !== null) {
+      summary = step.detail.response.text;
+      ({ maxChars } = addToContext);
+    }
+  } else if (
+    effectiveAddToContextMode !== "none" &&
+    step.detail.summarization?.status === "succeeded"
   ) {
+    summary = step.detail.summarization.summary.text;
+  }
+
+  if (summary === null) {
     return null;
   }
 
   return createPromptRunContextEntry({
     stepName: step.stepName,
     visit: step.visit,
-    summary: step.detail.summarization.summary.text,
+    summary,
+    maxChars,
     agentQuestions: extractResolvedAgentQuestionRounds(
       step.detail.agentQuestions
     ),
@@ -579,17 +610,13 @@ const resolveResumeSummarizationOnly = (
   pipeline: Pipeline,
   startStepName: string
 ): ResumeSummarizationOnlyState | null => {
-  if (pipeline.conversation !== "isolated") {
-    return null;
-  }
-
   const pipelineStep = pipeline.steps.find(
     (step) => step.name === startStepName
   );
 
   if (
     pipelineStep?.type !== "prompt" ||
-    pipelineStep.addToContext.mode !== "summarize"
+    pipelineStep.addToContext?.mode !== "summarize"
   ) {
     return null;
   }
@@ -649,6 +676,7 @@ const findLatestSharedConversationId = (
 
       if (
         step.detail.stepType === "prompt" &&
+        (step.detail.conversation ?? run.conversation) === "shared" &&
         step.detail.conversationId !== null
       ) {
         return step.detail.conversationId;
@@ -722,19 +750,24 @@ const isStepAtOrAfterCutoff = (
   );
 };
 
+interface EffectiveLineageStep {
+  step: RunStep;
+  runConversation: RunConversationMode;
+}
+
 const collectEffectiveLineageSteps = (
   lineage: readonly RunWithSteps[],
   pipeline: Pipeline,
   startStepName: string,
   truncateBeforeStartStep: boolean
-): RunStep[] => {
+): EffectiveLineageStep[] => {
   const stepIndexByName = new Map<string, number>();
 
   for (const [index, step] of pipeline.steps.entries()) {
     stepIndexByName.set(step.name, index);
   }
 
-  const collected: RunStep[] = [];
+  const collected: EffectiveLineageStep[] = [];
 
   for (const [runIndex, run] of lineage.entries()) {
     const nextRun = lineage[runIndex + 1];
@@ -770,19 +803,21 @@ const collectEffectiveLineageSteps = (
         return collected;
       }
 
-      collected.push(step);
+      collected.push({ step, runConversation: run.conversation });
     }
   }
 
   return collected;
 };
 
-const buildIsolatedResumeInitialState = (params: {
+const buildResumeInitialState = (params: {
   lineage: readonly RunWithSteps[];
   pipeline: Pipeline;
   startStepName: string;
   truncateBeforeStartStep: boolean;
   runContext: readonly RunContextEntry[];
+  sharedConversationId: string | null;
+  sharedDeliveredCursor: number;
   stepVisitCounts: ReadonlyMap<string, number>;
 }): PipelineInitialState => {
   const resumeSummarizationOnly = params.truncateBeforeStartStep
@@ -796,8 +831,8 @@ const buildIsolatedResumeInitialState = (params: {
   const state: PipelineInitialState = {
     startStepName: params.startStepName,
     runContext: params.runContext,
-    sharedConversationId: null,
-    sharedDeliveredCursor: 0,
+    sharedConversationId: params.sharedConversationId,
+    sharedDeliveredCursor: params.sharedDeliveredCursor,
     stepVisitCounts: params.stepVisitCounts,
   };
 
@@ -806,6 +841,65 @@ const buildIsolatedResumeInitialState = (params: {
   }
 
   return state;
+};
+
+interface ResumeReplayAccumulator {
+  runContext: RunContextEntry[];
+  stepVisitCounts: Map<string, number>;
+  sharedDeliveredCursor: number;
+}
+
+const applyEffectiveStepToResumeState = (
+  acc: ResumeReplayAccumulator,
+  { step, runConversation }: EffectiveLineageStep,
+  pipeline: Pipeline,
+  redactor: SecretRedactor
+): void => {
+  const isSharedPipeline = pipeline.conversation === "shared";
+
+  if (step.status !== "succeeded") {
+    if (isSharedPipeline && commandStepHadAnySucceededPromptHandler(step)) {
+      acc.sharedDeliveredCursor = acc.runContext.length;
+    }
+
+    return;
+  }
+
+  acc.stepVisitCounts.set(
+    step.stepName,
+    (acc.stepVisitCounts.get(step.stepName) ?? 0) + 1
+  );
+
+  if (step.detail.stepType === "prompt") {
+    const promptEntry = reconstructPromptStepEntry(step, pipeline, redactor);
+
+    if (promptEntry !== null) {
+      acc.runContext.push(promptEntry);
+    }
+
+    if (
+      isSharedPipeline &&
+      (step.detail.conversation ?? runConversation) === "shared"
+    ) {
+      acc.sharedDeliveredCursor = acc.runContext.length;
+    }
+
+    return;
+  }
+
+  if (isSharedPipeline && commandStepHadAnySucceededPromptHandler(step)) {
+    acc.sharedDeliveredCursor = acc.runContext.length;
+  }
+
+  const commandEntry = reconstructCommandStepEntry(step, pipeline, redactor);
+
+  if (commandEntry !== null) {
+    acc.runContext.push(commandEntry);
+  }
+
+  if (isSharedPipeline && commandStepDeliveredToShared(step)) {
+    acc.sharedDeliveredCursor = acc.runContext.length;
+  }
 };
 
 export const reconstructResumeInitialState = (
@@ -823,18 +917,23 @@ export const reconstructResumeInitialState = (
     pipeline.conversation === "shared" &&
     pipeline.steps[0]?.name === startStepName
   ) {
-    return {
+    return buildResumeInitialState({
+      lineage,
+      pipeline,
       startStepName,
+      truncateBeforeStartStep,
       runContext: [],
       sharedConversationId: null,
       sharedDeliveredCursor: 0,
       stepVisitCounts: new Map<string, number>(),
-    };
+    });
   }
 
-  const runContext: RunContextEntry[] = [];
-  const stepVisitCounts = new Map<string, number>();
-  let sharedDeliveredCursor = 0;
+  const acc: ResumeReplayAccumulator = {
+    runContext: [],
+    stepVisitCounts: new Map<string, number>(),
+    sharedDeliveredCursor: 0,
+  };
 
   const effectiveSteps = collectEffectiveLineageSteps(
     lineage,
@@ -843,75 +942,24 @@ export const reconstructResumeInitialState = (
     truncateBeforeStartStep
   );
 
-  for (const step of effectiveSteps) {
-    if (step.status !== "succeeded") {
-      if (
-        pipeline.conversation === "shared" &&
-        commandStepHadAnySucceededPromptHandler(step)
-      ) {
-        sharedDeliveredCursor = runContext.length;
-      }
-
-      continue;
-    }
-
-    stepVisitCounts.set(
-      step.stepName,
-      (stepVisitCounts.get(step.stepName) ?? 0) + 1
-    );
-
-    if (pipeline.conversation === "isolated") {
-      const entry =
-        step.detail.stepType === "prompt"
-          ? reconstructPromptStepEntry(step, redactor)
-          : reconstructCommandStepEntry(step, pipeline, redactor);
-
-      if (entry !== null) {
-        runContext.push(entry);
-      }
-
-      continue;
-    }
-
-    if (step.detail.stepType === "prompt") {
-      sharedDeliveredCursor = runContext.length;
-      continue;
-    }
-
-    if (commandStepHadAnySucceededPromptHandler(step)) {
-      sharedDeliveredCursor = runContext.length;
-    }
-
-    const commandEntry = reconstructCommandStepEntry(step, pipeline, redactor);
-
-    if (commandEntry !== null) {
-      runContext.push(commandEntry);
-    }
-
-    if (commandStepDeliveredToShared(step)) {
-      sharedDeliveredCursor = runContext.length;
-    }
+  for (const effectiveStep of effectiveSteps) {
+    applyEffectiveStepToResumeState(acc, effectiveStep, pipeline, redactor);
   }
 
-  if (pipeline.conversation === "isolated") {
-    return buildIsolatedResumeInitialState({
-      lineage,
-      pipeline,
-      startStepName,
-      truncateBeforeStartStep,
-      runContext,
-      stepVisitCounts,
-    });
-  }
+  const sharedConversationId =
+    pipeline.conversation === "shared"
+      ? findLatestSharedConversationId(lineage)
+      : null;
 
-  const sharedConversationId = findLatestSharedConversationId(lineage);
-
-  return {
+  return buildResumeInitialState({
+    lineage,
+    pipeline,
     startStepName,
-    runContext,
+    truncateBeforeStartStep,
+    runContext: acc.runContext,
     sharedConversationId,
     sharedDeliveredCursor:
-      sharedConversationId === null ? 0 : sharedDeliveredCursor,
-    stepVisitCounts,
-  };
+      sharedConversationId === null ? 0 : acc.sharedDeliveredCursor,
+    stepVisitCounts: acc.stepVisitCounts,
+  });
 };

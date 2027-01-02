@@ -553,7 +553,7 @@ const collectStepModelRefs = (
     model: step.model,
   });
 
-  if ("addToContext" in step && step.addToContext.mode === "summarize") {
+  if (step.addToContext?.mode === "summarize") {
     refs.push({
       jsonPath: formatConfigJsonPath([
         ...stepBasePath,

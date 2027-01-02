@@ -2,9 +2,9 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/robertsamarji/hopper)](https://github.com/robertsamarji/hopper/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Platforms](<https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20(glibc)-lightgrey>)](https://hopper-two-weld.vercel.app/docs/quick-start#prerequisites)
 
-**Compose your own software factory. Run configurable Pipelines of shell commands and AI agent prompts against GitHub issues — even while you sleep.**
+**Ship GitHub issues in your sleep, literally.**
 
-Hopper is a standalone CLI that turns your engineering process into explicit, repeatable **Pipelines** declared in a version-controlled **Hopper Config** (`hopper.json`). Combine focused AI agent prompt **Steps** with deterministic shell command **Steps** and self-healing **Outcome Handlers**, then execute a single **Run** (`hopper issue 42`) or an unattended **Flow** across your eligible backlog (`hopper flow`).
+Compose your own software factory — Hopper is an open-source CLI that runs configurable **Pipelines** of shell commands and AI agent prompts against matching GitHub issues locally. Declare **Steps** and self-healing **Outcome Handlers** in a version-controlled **Hopper Config** (`hopper.json`), then execute a single **Run** (`hopper issue 42`) or let Hopper **Flow** through your eligible backlog (`hopper flow`).
 
 > [!NOTE] **v1 Stack:** Hopper targets **GitHub (`github.com`)** and **Google Antigravity CLI (`agy >= 1.6.4`)** on **macOS** (`arm64`, `x64`) and **glibc Linux** (`x64`, `arm64`). Your project itself can use any language or toolchain.
 

@@ -5,6 +5,7 @@ import path from "node:path";
 import { HOPPER_CONFIG_FILENAME } from "../../core/src/hopper-config-schema.ts";
 import type {
   HopperConfig,
+  IsolatedPromptStep,
   PromptPermissions,
 } from "../../core/src/hopper-config-schema.ts";
 import {
@@ -67,10 +68,7 @@ const makeSinglePromptConfig = (options: {
   promptText: string;
   slashCommands?: string[];
 }): HopperConfig => {
-  const step: Extract<
-    HopperConfig["pipelines"][string]["steps"][number],
-    { type: "prompt" }
-  > = {
+  const step: IsolatedPromptStep = {
     name: "run-prompt",
     type: "prompt",
     model: options.model,

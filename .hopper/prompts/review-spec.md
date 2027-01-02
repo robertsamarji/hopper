@@ -9,6 +9,8 @@ Perform a read-only specification compliance review of the changes for issue `#{
 
 ## 1. Resolve Base Branch and Capture Diff
 
+If the caller already provided `<base-ref>`, changed/untracked file lists, or a captured diff in its prompt, use that directly (and inspect any listed untracked or omitted large-diff files via `read_file`) instead of re-running `git diff`. Otherwise:
+
 1. Resolve the base branch `<base>` and diff ref `<base-ref>`:
    - If `HOPPER_BASE_BRANCH` is set and non-empty, use it as `<base>`; otherwise fall back to `main`.
    - Resolve `<base-ref>`: if `git rev-parse --verify --quiet "refs/remotes/origin/<base>"` succeeds, use `origin/<base>`; otherwise fall back to `<base>` (preferring `origin/<base>` avoids false diffs against a stale local `<base>` branch).

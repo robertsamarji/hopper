@@ -38,86 +38,83 @@ export type HeroCommandId = (typeof HERO_COMMANDS)[number]["id"];
 
 export const DEFAULT_HERO_COMMAND_ID: HeroCommandId = HERO_COMMANDS[0].id;
 
+export interface SampleGithubIssue {
+  number: number;
+  repo: string;
+  author: string;
+  openedAgo: string;
+  title: string;
+  labels: readonly string[];
+}
+
+export const SAMPLE_GITHUB_ISSUE: SampleGithubIssue = {
+  author: "robertsamarji",
+  labels: ["ready-for-agent", "ui"],
+  number: 69,
+  openedAgo: "2d ago",
+  repo: "robertsamarji/hopper",
+  title: "refactor(ui): Standardise Button primitives",
+};
+
 export interface PipelineStageDetail {
   id: string;
   label: string;
   owner: "human" | "hopper";
-  kind: "decision" | "prompt" | "command" | "ship";
-  summary: string;
+  kind: "issue" | "prompt" | "command" | "ship";
   detail: string;
   configHint: string;
 }
 
 export const PIPELINE_STAGES = [
   {
-    configHint: "Human-in-the-loop",
+    configHint:
+      'includeLabels: ["ready-for-agent"],\nskipParentIssues: true,\nskipBlockedIssues: true,\nskipIssuesWithOpenPr: true',
     detail:
-      "You keep the high-leverage calls: scope, edge cases, and domain terminology before any code is written.",
-    id: "grill",
-    kind: "decision",
-    label: "Grill",
+      "Hopper matches eligible open issues and runs a pipeline of AI agent prompt and shell command steps that you've configured against them.",
+    id: "issue",
+    kind: "issue",
+    label: SAMPLE_GITHUB_ISSUE.title,
     owner: "human",
-    summary: "Resolve product & architecture tradeoffs up front.",
   },
   {
-    configHint: "skipParentIssues: true",
+    configHint:
+      '"conversation": "isolated",\n...\n"prompt": {\n  "source": "inline",\n  "text": "Implement issue #{{issue.number}} using the /tdd skill."\n}',
     detail:
-      "Parent issues stay protected from `hopper flow` when `skipParentIssues: true` is configured in your Flow Filter.",
-    id: "spec",
-    kind: "decision",
-    label: "To Spec",
-    owner: "human",
-    summary: "Capture an explicit specification on GitHub.",
-  },
-  {
-    configHint: 'includeLabels: ["ready-for-agent"]',
-    detail:
-      "Hopper injects the Issue Preamble (`<hopper-issue>` and `<hopper-parent-issue>`) automatically and skips open `blockedBy` dependencies.",
-    id: "tickets",
-    kind: "decision",
-    label: "To Tickets",
-    owner: "human",
-    summary: "Slice into sub-issues with native blockers & Labels.",
-  },
-  {
-    configHint: 'type: "prompt" · permissions: "auto"',
-    detail:
-      "Runs `agy acp` under the `auto` Permission Mode with the Issue Preamble (`<hopper-issue>` and `<hopper-parent-issue>`) injected automatically.",
+      "Runs your prompt with issue and parent issue context auto-injected. `isolated` mode summarises the run for later steps. `shared` mode keeps later prompt steps in the same conversation.",
     id: "implement",
     kind: "prompt",
     label: "Implement",
     owner: "hopper",
-    summary: "Agent prompt Step with automatic Issue Preamble injection.",
   },
   {
-    configHint: 'type: "command" · onFail → fix-checks.md → retry (2)',
+    configHint:
+      '"command": "bun run fix && bun run check && bun run test",\n"addToContext": {\n  "mode": "basic"\n},\n"onFail": {\n  "action": "prompt",\n  "prompt": {\n    "source": "file",\n    "path": ".hopper/prompts/fix-checks.md"\n  },',
     detail:
-      "Runs real lint, typecheck, and test commands. Any non-zero exit triggers an `onFail` Outcome Handler with up to 12,000 chars of redacted tail output and retries.",
+      "Runs your lint, typecheck, and test commands. Non-zero exit triggers a self-healing prompt (with retries) you've written to fix the issue.",
     id: "checks",
     kind: "command",
     label: "Checks & Tests",
     owner: "hopper",
-    summary: "Deterministic `/bin/sh` gates with self-healing retries.",
   },
   {
-    configHint: 'addToContext: { mode: "summarize" }',
+    configHint:
+      '"conversation": "isolated",\n...\n"prompt": {\n  "source": "file",\n  "path": ".hopper/prompts/review-verify.md"\n},\n"addToContext": {\n  "mode": "summarize",\n}',
     detail:
-      "In `isolated` Conversation Mode, reviewers start in a fresh agent conversation fed by summarized Run Context — preventing context drift across Steps.",
+      "Runs your review and verification prompt. `isolated` mode uses a fresh conversation with issue and step summaries. `shared` mode reuses the current conversation and auto-injects command step context.",
     id: "review",
     kind: "prompt",
     label: "Review & Verify",
     owner: "hopper",
-    summary: "Fresh unbiased review against coding standards & spec.",
   },
   {
-    configHint: '.hopper/prompts/ship.md · permissions: "dangerously-skip"',
+    configHint:
+      '"type": "prompt",\n"model": "gemini-helium-low",\n"permissions": "dangerously-skip",\n"prompt": { \n  "source": "file",  \n  "path": ".hopper/prompts/ship.md"\n}',
     detail:
-      "Opens or updates the pull request under an explicit `dangerously-skip` Permission Mode, refuses to stage secret files, checks off verified criteria, and merges only when zero criteria are BLOCKED.",
+      "Runs your ship prompt using the `gemini-helium-low` model with Antgravity's `dangerously-skip` permission mode so it doesn't ask permission to run commands.",
     id: "ship",
-    kind: "ship",
+    kind: "prompt",
     label: "Ship",
     owner: "hopper",
-    summary: "Conventional Commit, PR with `Closes #N`, checklist sync.",
   },
 ] as const satisfies readonly PipelineStageDetail[];
 

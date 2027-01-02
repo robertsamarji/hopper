@@ -10,12 +10,34 @@ import type { HopperConfig } from "./hopper-config-schema.ts";
 import { executeIssue } from "./issue.ts";
 import type { RunConfirmPrompt, RunHostOverrides } from "./run-host.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
-import type { RunStore } from "./run-store.ts";
+import type { RunStep, RunStore } from "./run-store.ts";
 import { executeRunsShow } from "./runs.ts";
 import type { TerminationSignal } from "./runtime.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
 import { createFakeRunHost } from "./testing/fake-run-host.ts";
+
+const expectPromptStepConversation = (
+  step: RunStep | undefined,
+  expected: {
+    conversation: "shared" | "isolated";
+    conversationId: string;
+    includedPreamble?: boolean;
+  }
+): void => {
+  expect(step?.detail.stepType).toBe("prompt");
+
+  if (step?.detail.stepType !== "prompt") {
+    return;
+  }
+
+  expect(step.detail.conversation).toBe(expected.conversation);
+  expect(step.detail.conversationId).toBe(expected.conversationId);
+
+  if (expected.includedPreamble !== undefined) {
+    expect(step.detail.includedPreamble).toBe(expected.includedPreamble);
+  }
+};
 
 const tempDirs: string[] = [];
 
@@ -1436,5 +1458,233 @@ describe("executeIssue", () => {
     } finally {
       store.close();
     }
+  });
+
+  it("executes mixed shared and conversation: 'isolated' steps end-to-end and persists per-step conversation mode in SQLite Run Store", async () => {
+    const mixedSharedConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "ship-shared",
+      pipelines: {
+        "ship-shared": {
+          conversation: "shared",
+          steps: [
+            {
+              name: "implement",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "auto",
+              timeoutSeconds: 120,
+              prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+            },
+            {
+              name: "checks",
+              type: "command",
+              command: "echo ok",
+              timeoutSeconds: 30,
+              addToContext: { mode: "basic" },
+              onSuccess: { action: "continue" },
+              onFail: { action: "stop", outcome: "fail" },
+            },
+            {
+              name: "verify",
+              type: "prompt",
+              model: "claude-sonnet-4",
+              permissions: "auto",
+              timeoutSeconds: 120,
+              prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+              addToContext: { mode: "response" },
+            },
+            {
+              name: "ship",
+              type: "prompt",
+              conversation: "isolated",
+              model: "claude-sonnet-4",
+              permissions: "dangerously-skip",
+              timeoutSeconds: 120,
+              prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectRoot = createTempProject(mixedSharedConfig);
+    const store = createRunStore({ dbPath: path.join(projectRoot, "runs.db") });
+
+    let turnIndex = 0;
+
+    const agyTransport = createFakeAgyTurnTransport({
+      promptTurn: async (options) => {
+        turnIndex += 1;
+
+        if (turnIndex === 1) {
+          await options.onSessionEstablished?.("conv-shared-e2e");
+
+          return await Promise.resolve({
+            ok: true,
+            conversationId: "conv-shared-e2e",
+            response: "Implemented issue #42.",
+            stderr: "",
+            humanWaitMs: 0,
+            activeExecutionMs: 10,
+          });
+        }
+
+        if (turnIndex === 2) {
+          return await Promise.resolve({
+            ok: true,
+            conversationId: "conv-shared-e2e",
+            response: "## Acceptance Criteria Verdicts\n- AC1: PASS",
+            stderr: "",
+            humanWaitMs: 0,
+            activeExecutionMs: 10,
+          });
+        }
+
+        await options.onSessionEstablished?.("conv-isolated-ship");
+
+        return await Promise.resolve({
+          ok: true,
+          conversationId: "conv-isolated-ship",
+          response: "Opened PR #420.",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 10,
+        });
+      },
+    });
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      store: { kind: "borrowed", store },
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () =>
+          await Promise.resolve({ kind: "gh-cli" as const }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true as const,
+            context: makeIssueContext(),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: agyTransport.transport,
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "ok",
+            stderr: "",
+          }),
+      },
+    });
+
+    try {
+      const result = await executeIssue(["42"], {}, fake.host);
+
+      expect(result.exitCode).toBe(0);
+      expect(agyTransport.promptCalls).toHaveLength(3);
+
+      // ship starts fresh with Issue Preamble and full accumulated Run Context
+      expect(agyTransport.promptCalls[2]?.conversationId).toBeUndefined();
+      const shipPrompt = agyTransport.promptCalls[2]?.promptText ?? "";
+      expect(shipPrompt).toContain("<hopper-issue");
+      expect(shipPrompt).toContain('<step-context name="checks"');
+      expect(shipPrompt).toContain('<step-context name="verify"');
+      expect(shipPrompt).toContain(
+        "## Acceptance Criteria Verdicts\n- AC1: PASS"
+      );
+
+      // Verify SQLite Run Store persistence
+      const runs = store.listRuns({ repo: "acme/hopper" });
+      expect(runs).toHaveLength(1);
+      const saved = store.getRun(runs[0]?.id ?? "");
+      expect(saved?.status).toBe("succeeded");
+      expect(saved?.conversation).toBe("shared");
+      expect(saved?.sharedConversationId).toBe("conv-shared-e2e");
+      expect(saved?.steps).toHaveLength(4);
+
+      const [implStep, , verifyStep, shipStep] = saved?.steps ?? [];
+
+      expectPromptStepConversation(implStep, {
+        conversation: "shared",
+        conversationId: "conv-shared-e2e",
+      });
+      expectPromptStepConversation(verifyStep, {
+        conversation: "shared",
+        conversationId: "conv-shared-e2e",
+      });
+      expectPromptStepConversation(shipStep, {
+        conversation: "isolated",
+        conversationId: "conv-isolated-ship",
+        includedPreamble: true,
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("fails Phase 5 Preflight when an isolated-override prompt step in a shared pipeline declares an unknown summarize model", async () => {
+    const invalidSummarizeConfig: HopperConfig = {
+      ...COMMAND_ONLY_CONFIG,
+      defaultPipeline: "shared-audit",
+      pipelines: {
+        "shared-audit": {
+          conversation: "shared",
+          steps: [
+            {
+              name: "audit",
+              type: "prompt",
+              conversation: "isolated",
+              model: "claude-sonnet-4",
+              permissions: "plan",
+              timeoutSeconds: 60,
+              prompt: { source: "inline", text: "Audit #{{issue.number}}" },
+              addToContext: {
+                mode: "summarize",
+                model: "unknown-summarizer-model",
+                timeoutSeconds: 60,
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const projectRoot = createTempProject(invalidSummarizeConfig);
+    const agyTransport = createFakeAgyTurnTransport();
+
+    const fake = createFakeRunHost({
+      cwd: projectRoot,
+      github: {
+        detectOriginRepo: async () =>
+          await Promise.resolve({ owner: "acme", repo: "hopper" }),
+        resolveAuth: async () =>
+          await Promise.resolve({ kind: "gh-cli" as const }),
+        fetchIssueContext: async () =>
+          await Promise.resolve({
+            ok: true as const,
+            context: makeIssueContext(),
+          }),
+      },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: agyTransport.transport,
+      },
+    });
+
+    const result = await executeIssue(["42"], {}, fake.host);
+
+    expect(result.exitCode).toBe(1);
+    expect(agyTransport.promptCalls).toHaveLength(0);
+    const stderrOutput = fake.stderrLines.join("\n");
+    expect(stderrOutput).toContain(
+      'pipelines["shared-audit"].steps[0].addToContext.model'
+    );
+    expect(stderrOutput).toContain("unknown-summarizer-model");
   });
 });

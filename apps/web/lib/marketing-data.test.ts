@@ -10,6 +10,7 @@ import {
   MARKETING_NAV_LINKS,
   PIPELINE_STAGES,
   SAFETY_GUARANTEES,
+  SAMPLE_GITHUB_ISSUE,
 } from "./marketing-data";
 
 const FORBIDDEN_DRIFT_PATTERNS = [
@@ -24,7 +25,6 @@ const collectAllMarketingText = (): string[] => [
   ...HERO_COMMANDS.flatMap((item) => [item.label, item.command]),
   ...PIPELINE_STAGES.flatMap((stage) => [
     stage.label,
-    stage.summary,
     stage.detail,
     stage.configHint,
   ]),
@@ -81,7 +81,7 @@ describe("marketing data contract", () => {
     ]);
   });
 
-  it("splits Pipeline stages into You Decide and Automated by Hopper with Checks & Tests selected by default", () => {
+  it("splits Pipeline stages into a GitHub Issue and Automated by Hopper with Checks & Tests selected by default", () => {
     const humanStages = PIPELINE_STAGES.filter(
       (stage) => stage.owner === "human"
     );
@@ -91,9 +91,7 @@ describe("marketing data contract", () => {
     );
 
     expect(humanStages.map((stage) => stage.label)).toEqual([
-      "Grill",
-      "To Spec",
-      "To Tickets",
+      SAMPLE_GITHUB_ISSUE.title,
     ]);
     expect(hopperStages.map((stage) => stage.label)).toEqual([
       "Implement",
@@ -104,10 +102,7 @@ describe("marketing data contract", () => {
     expect(DEFAULT_PIPELINE_STAGE_ID).toBe("checks");
 
     const allStageCopy = PIPELINE_STAGES.map((stage) => stage.detail).join(" ");
-    expect(allStageCopy).toContain("Permission Mode");
-    expect(allStageCopy).toContain("Issue Preamble");
-    expect(allStageCopy).toContain("Conversation Mode");
-    expect(allStageCopy).toContain("Run Context");
+    expect(allStageCopy).toContain("permission mode");
   });
 
   it("defines 4 hopper.json slices using model slug placeholders", () => {

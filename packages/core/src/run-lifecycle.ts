@@ -82,6 +82,7 @@ export interface RunAgentQuestionResolvedItem extends RunAgentQuestionItemBase {
 export interface StartPromptStepInput {
   stepName: string;
   visit: number;
+  conversation?: RunConversationMode;
   model: string;
   permissions: PromptPermissions;
   promptSource: PipelinePromptSourceRef;
@@ -975,6 +976,7 @@ export const createRunLifecycleSession = (
         summarizationStartedAt: null,
         detail: {
           stepType: "prompt",
+          conversation: stepInput.conversation ?? options.conversation,
           model: stepInput.model,
           permissions: stepInput.permissions,
           promptSource: stepInput.promptSource,

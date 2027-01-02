@@ -53,10 +53,10 @@
           }
         },
         {
-          "name": "check",
+          "name": "checks",
           "type": "command",
-          "command": "bun run fix && bun run check",
-          "timeoutSeconds": 120,
+          "command": "bun run fix && bun run check && bun run typecheck && bun run test",
+          "timeoutSeconds": 480,
           "addToContext": {
             "mode": "basic"
           },
@@ -65,61 +65,7 @@
           },
           "onFail": {
             "action": "prompt",
-            "model": "gemini-4-neon-medium",
-            "permissions": "auto",
-            "timeoutSeconds": 300,
-            "prompt": {
-              "source": "file",
-              "path": ".hopper/prompts/fix-checks.md"
-            },
-            "maxOutputChars": 12000,
-            "then": {
-              "action": "retry",
-              "maxRetries": 2
-            }
-          }
-        },
-        {
-          "name": "typecheck",
-          "type": "command",
-          "command": "bun run typecheck",
-          "timeoutSeconds": 180,
-          "addToContext": {
-            "mode": "basic"
-          },
-          "onSuccess": {
-            "action": "continue"
-          },
-          "onFail": {
-            "action": "prompt",
-            "model": "gemini-4-neon-medium",
-            "permissions": "auto",
-            "timeoutSeconds": 300,
-            "prompt": {
-              "source": "file",
-              "path": ".hopper/prompts/fix-checks.md"
-            },
-            "maxOutputChars": 12000,
-            "then": {
-              "action": "retry",
-              "maxRetries": 2
-            }
-          }
-        },
-        {
-          "name": "test",
-          "type": "command",
-          "command": "bun run test",
-          "timeoutSeconds": 300,
-          "addToContext": {
-            "mode": "basic"
-          },
-          "onSuccess": {
-            "action": "continue"
-          },
-          "onFail": {
-            "action": "prompt",
-            "model": "gemini-4-neon-medium",
+            "model": "gemini-helium-high",
             "permissions": "auto",
             "timeoutSeconds": 600,
             "prompt": {
@@ -129,7 +75,7 @@
             "maxOutputChars": 12000,
             "then": {
               "action": "retry",
-              "maxRetries": 2
+              "maxRetries": 3
             }
           }
         },
@@ -187,15 +133,14 @@
           "command": "bun run build:web:changed",
           "timeoutSeconds": 300,
           "addToContext": {
-            "mode": "full",
-            "maxOutputChars": 8000
+            "mode": "basic"
           },
           "onSuccess": {
             "action": "continue"
           },
           "onFail": {
             "action": "prompt",
-            "model": "gemini-4-neon-medium",
+            "model": "gemini-helium-medium",
             "permissions": "auto",
             "timeoutSeconds": 300,
             "prompt": {
@@ -231,7 +176,7 @@
         {
           "name": "verify-web",
           "type": "prompt",
-          "model": "gemini-4-neon-medium",
+          "model": "gemini-helium-medium",
           "permissions": "auto",
           "timeoutSeconds": 600,
           "prompt": {
@@ -247,7 +192,7 @@
         {
           "name": "verify",
           "type": "prompt",
-          "model": "gemini-4-neon-medium",
+          "model": "gemini-helium-medium",
           "permissions": "auto",
           "timeoutSeconds": 600,
           "prompt": {
@@ -273,7 +218,7 @@
           },
           "onFail": {
             "action": "prompt",
-            "model": "gemini-4-neon-medium",
+            "model": "gemini-helium-high",
             "permissions": "auto",
             "timeoutSeconds": 600,
             "prompt": {
@@ -290,7 +235,7 @@
         {
           "name": "ship",
           "type": "prompt",
-          "model": "gemini-4-neon-medium",
+          "model": "gemini-helium-low",
           "permissions": "dangerously-skip",
           "timeoutSeconds": 600,
           "prompt": {
@@ -318,10 +263,10 @@
           }
         },
         {
-          "name": "check",
+          "name": "checks",
           "type": "command",
-          "command": "bun run fix && bun run check",
-          "timeoutSeconds": 120,
+          "command": "bun run fix && bun run check && bun run typecheck && bun run test",
+          "timeoutSeconds": 480,
           "addToContext": {
             "mode": "basic"
           },
@@ -330,61 +275,7 @@
           },
           "onFail": {
             "action": "prompt",
-            "model": "gemini-4-neon-medium",
-            "permissions": "auto",
-            "timeoutSeconds": 300,
-            "prompt": {
-              "source": "file",
-              "path": ".hopper/prompts/fix-checks.md"
-            },
-            "maxOutputChars": 12000,
-            "then": {
-              "action": "retry",
-              "maxRetries": 2
-            }
-          }
-        },
-        {
-          "name": "typecheck",
-          "type": "command",
-          "command": "bun run typecheck",
-          "timeoutSeconds": 180,
-          "addToContext": {
-            "mode": "basic"
-          },
-          "onSuccess": {
-            "action": "continue"
-          },
-          "onFail": {
-            "action": "prompt",
-            "model": "gemini-4-neon-medium",
-            "permissions": "auto",
-            "timeoutSeconds": 300,
-            "prompt": {
-              "source": "file",
-              "path": ".hopper/prompts/fix-checks.md"
-            },
-            "maxOutputChars": 12000,
-            "then": {
-              "action": "retry",
-              "maxRetries": 2
-            }
-          }
-        },
-        {
-          "name": "test",
-          "type": "command",
-          "command": "bun run test",
-          "timeoutSeconds": 300,
-          "addToContext": {
-            "mode": "basic"
-          },
-          "onSuccess": {
-            "action": "continue"
-          },
-          "onFail": {
-            "action": "prompt",
-            "model": "gemini-4-neon-medium",
+            "model": "gemini-helium-high",
             "permissions": "auto",
             "timeoutSeconds": 600,
             "prompt": {
@@ -394,30 +285,19 @@
             "maxOutputChars": 12000,
             "then": {
               "action": "retry",
-              "maxRetries": 2
+              "maxRetries": 3
             }
           }
         },
         {
-          "name": "code-review",
+          "name": "review-and-fix",
           "type": "prompt",
           "model": "gemini-4-neon-medium",
           "permissions": "auto",
-          "timeoutSeconds": 600,
+          "timeoutSeconds": 900,
           "prompt": {
             "source": "file",
-            "path": ".hopper/prompts/code-review-shared.md"
-          }
-        },
-        {
-          "name": "address-review",
-          "type": "prompt",
-          "model": "gemini-4-neon-medium",
-          "permissions": "auto",
-          "timeoutSeconds": 600,
-          "prompt": {
-            "source": "file",
-            "path": ".hopper/prompts/address-review.md"
+            "path": ".hopper/prompts/review-and-fix-shared.md"
           }
         },
         {
@@ -426,15 +306,14 @@
           "command": "bun run build:web:changed",
           "timeoutSeconds": 300,
           "addToContext": {
-            "mode": "full",
-            "maxOutputChars": 8000
+            "mode": "basic"
           },
           "onSuccess": {
             "action": "continue"
           },
           "onFail": {
             "action": "prompt",
-            "model": "gemini-4-neon-medium",
+            "model": "gemini-helium-medium",
             "permissions": "auto",
             "timeoutSeconds": 300,
             "prompt": {
@@ -470,7 +349,7 @@
         {
           "name": "verify-web",
           "type": "prompt",
-          "model": "gemini-4-neon-medium",
+          "model": "gemini-helium-medium",
           "permissions": "auto",
           "timeoutSeconds": 600,
           "prompt": {
@@ -481,12 +360,15 @@
         {
           "name": "verify",
           "type": "prompt",
-          "model": "gemini-4-neon-medium",
+          "model": "gemini-helium-medium",
           "permissions": "auto",
           "timeoutSeconds": 600,
           "prompt": {
             "source": "file",
-            "path": ".hopper/prompts/verify-shared.md"
+            "path": ".hopper/prompts/verify.md"
+          },
+          "addToContext": {
+            "mode": "response"
           }
         },
         {
@@ -502,7 +384,7 @@
           },
           "onFail": {
             "action": "prompt",
-            "model": "gemini-4-neon-medium",
+            "model": "gemini-helium-high",
             "permissions": "auto",
             "timeoutSeconds": 600,
             "prompt": {
@@ -519,6 +401,7 @@
         {
           "name": "ship",
           "type": "prompt",
+          "conversation": "isolated",
           "model": "gemini-helium-low",
           "permissions": "dangerously-skip",
           "timeoutSeconds": 600,
