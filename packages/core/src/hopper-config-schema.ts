@@ -281,10 +281,29 @@ export const IsolatedPromptStepSchema = z.strictObject({
 
 export type IsolatedPromptStep = z.infer<typeof IsolatedPromptStepSchema>;
 
-export const SharedPromptStepSchema = z.strictObject({
+export const SharedInheritedPromptStepSchema = z.strictObject({
   ...PromptStepBaseFields,
   addToContext: SharedPromptAddToContextSchema.optional(),
 });
+
+export type SharedInheritedPromptStep = z.infer<
+  typeof SharedInheritedPromptStepSchema
+>;
+
+export const SharedIsolatedPromptStepSchema = z.strictObject({
+  ...PromptStepBaseFields,
+  conversation: z.literal("isolated"),
+  addToContext: PromptAddToContextSchema.optional(),
+});
+
+export type SharedIsolatedPromptStep = z.infer<
+  typeof SharedIsolatedPromptStepSchema
+>;
+
+export const SharedPromptStepSchema = z.union([
+  SharedInheritedPromptStepSchema,
+  SharedIsolatedPromptStepSchema,
+]);
 
 export type SharedPromptStep = z.infer<typeof SharedPromptStepSchema>;
 
@@ -295,8 +314,9 @@ export const IsolatedStepSchema = z.discriminatedUnion("type", [
 
 export type IsolatedStep = z.infer<typeof IsolatedStepSchema>;
 
-export const SharedStepSchema = z.discriminatedUnion("type", [
-  SharedPromptStepSchema,
+export const SharedStepSchema = z.union([
+  SharedInheritedPromptStepSchema,
+  SharedIsolatedPromptStepSchema,
   CommandStepSchema,
 ]);
 

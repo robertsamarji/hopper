@@ -1761,4 +1761,57 @@ describe("Phase 5: Conditional Slash-Command and /browser Preflight", () => {
       expect(timeoutResult.issues[0].message).toContain("timed out");
     }
   });
+
+  it("validates addToContext.model against live agy models for isolated-override prompt steps in shared pipelines", async () => {
+    const pipeline: Pipeline = {
+      conversation: "shared",
+      steps: [
+        {
+          name: "Implement",
+          type: "prompt",
+          model: "gemini-4-neon-high",
+          permissions: "auto",
+          timeoutSeconds: 600,
+          prompt: { source: "inline", text: "Implement #{{issue.number}}" },
+        },
+        {
+          name: "Audit",
+          type: "prompt",
+          conversation: "isolated",
+          model: "gemini-4-neon-high",
+          permissions: "plan",
+          timeoutSeconds: 300,
+          prompt: { source: "inline", text: "Audit #{{issue.number}}" },
+          addToContext: {
+            mode: "summarize",
+            model: "nonexistent-summarizer-slug",
+            timeoutSeconds: 60,
+          },
+        },
+      ],
+    };
+
+    const fakeAgy = createFakeAgyReadiness({
+      discoverModels: makeModelsReadyResult(),
+    });
+
+    const result = await runAgyPreflight(
+      "implement",
+      pipeline,
+      DEFAULT_LOCATION,
+      {
+        agyReadiness: fakeAgy.readiness,
+      }
+    );
+
+    expect(result.ok).toBe(false);
+
+    if (!result.ok && !("interrupted" in result)) {
+      expect(result.phase).toBe("agy");
+      expect(result.issues.map((issue) => issue.path)).toEqual([
+        "pipelines.implement.steps[1].addToContext.model",
+      ]);
+      expect(result.issues[0].message).toContain("nonexistent-summarizer-slug");
+    }
+  });
 });

@@ -10,7 +10,7 @@ import type {
   IsolatedStep,
   OnFailHandler,
   PromptPermissions,
-  SharedPromptStep,
+  SharedInheritedPromptStep,
   SharedStep,
   WorkspaceSetup,
 } from "../hopper-config-schema.ts";
@@ -198,7 +198,7 @@ const createSharedPromptStep = (input: {
   permissions: PromptPermissions;
   timeoutSeconds: number;
   promptPath: string;
-}): SharedPromptStep => ({
+}): SharedInheritedPromptStep => ({
   name: input.name,
   type: "prompt",
   model: input.primaryModel,

@@ -21,6 +21,8 @@ import {
   RunPromptFailureSchema,
   RunStepDetailSchema,
   RunStoreError,
+  truncateHead,
+  truncateTail,
 } from "./run-store.ts";
 import type {
   CreateRunInput,
@@ -2235,6 +2237,138 @@ describe("createRunStore", () => {
     });
 
     expect(store.findLatestIncompleteFlowId("acme/hopper")).toBeNull();
+  });
+
+  it("persists optional per-step conversation on prompt step details without bumping schema version and parses legacy rows omitting it", async () => {
+    const dir = await createTempDir();
+    const dbPath = path.join(dir, "runs.db");
+
+    using store = createRunStore({ dbPath });
+
+    const run = store.createRun(
+      makeCreateRunInput({
+        conversation: "shared",
+        startedAt: "2026-05-01T15:00:00.000Z",
+      })
+    );
+
+    store.upsertRunStep(run.id, {
+      sequence: 1,
+      stepName: "implement",
+      stepType: "prompt",
+      visit: 1,
+      status: "succeeded",
+      startedAt: "2026-05-01T15:00:01.000Z",
+      finishedAt: "2026-05-01T15:00:10.000Z",
+      durationMs: 9000,
+      detail: {
+        stepType: "prompt",
+        conversation: "shared",
+        model: "gemini-4-neon-high",
+        permissions: "auto",
+        promptSource: { source: "inline" },
+        slashCommands: [],
+        includedPreamble: true,
+        conversationId: "shared-conv-1",
+        response: truncateHead("Implemented"),
+        stderr: truncateTail(""),
+        humanWaitMs: 0,
+        activeExecutionMs: 9000,
+        agentQuestions: [],
+        failure: null,
+        summarization: null,
+      },
+    });
+
+    store.upsertRunStep(run.id, {
+      sequence: 2,
+      stepName: "ship",
+      stepType: "prompt",
+      visit: 1,
+      status: "succeeded",
+      startedAt: "2026-05-01T15:00:11.000Z",
+      finishedAt: "2026-05-01T15:00:20.000Z",
+      durationMs: 9000,
+      detail: {
+        stepType: "prompt",
+        conversation: "isolated",
+        model: "gemini-4-carbon-low",
+        permissions: "dangerously-skip",
+        promptSource: { source: "inline" },
+        slashCommands: [],
+        includedPreamble: true,
+        conversationId: "isolated-ship-conv",
+        response: truncateHead("Shipped"),
+        stderr: truncateTail(""),
+        humanWaitMs: 0,
+        activeExecutionMs: 9000,
+        agentQuestions: [],
+        failure: null,
+        summarization: null,
+      },
+    });
+
+    // Legacy row omitting conversation in detail_json
+    store.upsertRunStep(run.id, {
+      sequence: 3,
+      stepName: "legacy-step",
+      stepType: "prompt",
+      visit: 1,
+      status: "succeeded",
+      startedAt: "2026-05-01T15:00:21.000Z",
+      finishedAt: "2026-05-01T15:00:25.000Z",
+      durationMs: 4000,
+      detail: {
+        stepType: "prompt",
+        model: "gemini-4-neon-high",
+        permissions: "plan",
+        promptSource: { source: "inline" },
+        slashCommands: [],
+        includedPreamble: false,
+        conversationId: "shared-conv-1",
+        response: truncateHead("Legacy"),
+        stderr: truncateTail(""),
+        humanWaitMs: 0,
+        activeExecutionMs: 4000,
+        agentQuestions: [],
+        failure: null,
+        summarization: null,
+      },
+    });
+
+    const persisted = store.getRun(run.id);
+    expect(persisted?.steps).toHaveLength(3);
+
+    const [step1, step2, step3] = persisted?.steps ?? [];
+
+    expect(step1?.detail.stepType).toBe("prompt");
+
+    if (step1?.detail.stepType === "prompt") {
+      expect(step1.detail.conversation).toBe("shared");
+    }
+
+    expect(step2?.detail.stepType).toBe("prompt");
+
+    if (step2?.detail.stepType === "prompt") {
+      expect(step2.detail.conversation).toBe("isolated");
+    }
+
+    expect(step3?.detail.stepType).toBe("prompt");
+
+    if (step3?.detail.stepType === "prompt") {
+      expect(step3.detail.conversation).toBeUndefined();
+    }
+
+    // Confirm SQLite user_version remains 3 (no schema bump)
+    const db = new Database(dbPath, { readonly: true });
+
+    try {
+      expect(db.query("PRAGMA user_version").get()).toEqual({
+        user_version: 3,
+      });
+    } finally {
+      db.close();
+    }
   });
 });
 
