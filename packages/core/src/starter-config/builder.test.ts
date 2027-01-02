@@ -657,30 +657,37 @@ describe("buildStarterConfig", () => {
       ])
     );
 
-    const reviewPromptPaths = [
+    const starterReviewPromptPaths = [
       ".hopper/prompts/review-standards.md",
       ".hopper/prompts/review-spec.md",
       ".hopper/prompts/code-review-shared.md",
     ];
 
-    await Promise.all(
-      reviewPromptPaths.map(async (relativePath) => {
-        const starterContent = assetsByPath.get(relativePath);
+    const repoReviewPromptPaths = [
+      ".hopper/prompts/review-standards.md",
+      ".hopper/prompts/review-spec.md",
+      ".hopper/prompts/review-and-fix-shared.md",
+    ];
 
-        const repoContent = await readFile(
-          path.join(repoRoot, relativePath),
-          "utf-8"
-        );
+    const reviewContents = [
+      ...starterReviewPromptPaths.map((relativePath) =>
+        assetsByPath.get(relativePath)
+      ),
+      ...(await Promise.all(
+        repoReviewPromptPaths.map(
+          async (relativePath) =>
+            await readFile(path.join(repoRoot, relativePath), "utf-8")
+        )
+      )),
+    ];
 
-        for (const content of [starterContent, repoContent]) {
-          expect(content).toBeDefined();
-          expect(content).toContain("HOPPER_BASE_BRANCH");
-          expect(content).toContain("refs/remotes/origin/<base>");
-          expect(content).toContain("origin/<base>");
-          expect(content).toContain("<base-ref>");
-        }
-      })
-    );
+    for (const content of reviewContents) {
+      expect(content).toBeDefined();
+      expect(content).toContain("HOPPER_BASE_BRANCH");
+      expect(content).toContain("refs/remotes/origin/<base>");
+      expect(content).toContain("origin/<base>");
+      expect(content).toContain("<base-ref>");
+    }
 
     const starterShip = assetsByPath.get(".hopper/prompts/ship.md");
 

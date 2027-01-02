@@ -61,9 +61,10 @@ const MarketingPage = async () => {
         </h1>
 
         <p className="text-muted-foreground mx-auto mt-6 max-w-3xl text-base leading-relaxed sm:text-lg">
-          Hopper is an open-source CLI that runs a configurable pipeline of shell commands and
-          AI agent prompts against matching GitHub issues locally. Got issues? Don't manually prompt the same workflow over and over, let
-          Hopper flow through them.
+          Hopper is an open-source CLI that runs a configurable pipeline of
+          shell commands and AI agent prompts against matching GitHub issues
+          locally. Got issues? Don&apos;t manually prompt the same workflow over
+          and over, let Hopper flow through them.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">

@@ -48,9 +48,12 @@ export const ConfigExplorer = ({ slices }: ConfigExplorerProps) => {
           <code className="font-mono text-[0.92em]">JSON</code>
         </h2>
         <p className="text-muted-foreground mt-4 text-sm leading-relaxed sm:text-base">
-          Write custom pipelines of prompt and command steps tailored to your project in a <code className="text-foreground font-mono text-[0.92em]">
+          Write custom pipelines of prompt and command steps tailored to your
+          project in a{" "}
+          <code className="text-foreground font-mono text-[0.92em]">
             hopper.json
-          </code>, version-controlled in your repo root.
+          </code>
+          , version-controlled in your repo root.
         </p>
 
         <TabsList className="mt-6 flex h-auto w-full flex-col items-stretch gap-1.5 bg-transparent p-0">

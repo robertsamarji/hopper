@@ -1433,7 +1433,7 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
             // Simulate GitHub squash merge on origin/main + remote branch deletion
             `git clone "${fixture.bareOriginDir}" "${squashDir}"`,
             `git -C "${squashDir}" checkout main`,
-            `git -C "${squashDir}" merge --squash origin/feat/ticket-102`,
+            `git -C "${squashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" merge --squash origin/feat/ticket-102`,
             `git -C "${squashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 102"`,
             `git -C "${squashDir}" push origin main`,
             `git push origin --delete feat/ticket-102`,
@@ -1502,7 +1502,7 @@ describe("post-Run worktree hygiene gate, cleanup policies, and local branch cle
             `git -C "${advancedSquashDir}" add concurrent-main.txt shared-106.txt`,
             `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "concurrent commit on main"`,
             // Squash-merge feat/ticket-106 onto the moved main and delete the remote branch
-            `git -C "${advancedSquashDir}" merge --squash origin/feat/ticket-106`,
+            `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" merge --squash origin/feat/ticket-106`,
             `git -C "${advancedSquashDir}" -c user.name="Hopper" -c user.email="hopper@example.com" commit -m "squash: ticket 106"`,
             `git -C "${advancedSquashDir}" push origin main`,
             `git push origin --delete feat/ticket-106`,

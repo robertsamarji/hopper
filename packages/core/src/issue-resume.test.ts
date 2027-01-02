@@ -20,6 +20,8 @@ import type { GitHubIssueContext } from "./github-issue-preamble.ts";
 import { HOPPER_CONFIG_VERSION } from "./hopper-config-schema.ts";
 import type { HopperConfig } from "./hopper-config-schema.ts";
 import { executeIssue } from "./issue.ts";
+import { createSecretRedactor } from "./redaction.ts";
+import { reconstructResumeInitialState } from "./run-resume.ts";
 import { createRunStore, RunStoreError } from "./run-store.ts";
 import { createFakeAgyReadiness } from "./testing/fake-agy-readiness.ts";
 import { createFakeAgyTurnTransport } from "./testing/fake-agy-transport.ts";
@@ -3327,5 +3329,412 @@ describe("hopper issue --resume --from-step — flag validation, selection, and 
     expect(fromStepTransport.promptCalls[1]?.promptText).toContain(
       "summary-for-conv-from-step-1"
     );
+  });
+
+  it("reconstructs isolated addToContext mode response entries on --resume with redaction, maxChars tail truncation, and Agent Questions", async () => {
+    const projectRoot = makeTempDir("hopper-resume-iso-response-");
+    const dbPath = path.join(projectRoot, "runs.sqlite");
+    const secretToken = "ghp_resume_iso_secret_12345";
+
+    const config = createInPlaceConfig({
+      iso: {
+        conversation: "isolated",
+        steps: [
+          {
+            name: "verify",
+            type: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+            addToContext: { mode: "response", maxChars: 43 },
+          },
+          {
+            name: "check",
+            type: "command",
+            command: "echo check-ok",
+            timeoutSeconds: 30,
+            addToContext: { mode: "basic" },
+            onSuccess: { action: "continue" },
+            onFail: { action: "stop", outcome: "fail" },
+          },
+          {
+            name: "ship",
+            type: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Ship #{{issue.number}}" },
+            addToContext: { mode: "none" },
+          },
+        ],
+      },
+    });
+
+    writeHopperConfig(projectRoot, config);
+
+    using store = createRunStore({ dbPath });
+
+    const authWithSecret: ResolvedGitHubAuth = {
+      kind: "token",
+      token: secretToken,
+      source: "gh-token-env",
+    };
+
+    const run1Transport = createFakeAgyTurnTransport({
+      promptTurn: async (opts) => {
+        await opts.onAgentQuestion?.({
+          round: 1,
+          message: "Confirm target",
+          precedingContext: "Confirm target",
+          signal: new AbortController().signal,
+          questions: [
+            {
+              index: 0,
+              prompt: "Target environment?",
+              selectionMode: "single",
+              options: [{ value: "prod", title: "Production" }],
+              allowOther: false,
+            },
+          ],
+        });
+
+        return {
+          ok: true,
+          conversationId: "conv-iso-verify",
+          response: `  Verbose preamble ${secretToken}\n## Acceptance Criteria Verdicts\n- AC1: PASS  `,
+          stderr: "",
+          humanWaitMs: 5,
+          activeExecutionMs: 25,
+        };
+      },
+    });
+
+    const host1 = createFakeRunHost({
+      cwd: projectRoot,
+      clock: { now: () => new Date("2026-05-02T10:00:00.000Z") },
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async () =>
+          await Promise.resolve({
+            status: "completed",
+            scrollbackLines: [],
+            answers: [
+              {
+                questionIndex: 0,
+                status: "answered",
+                selectedValues: ["prod"],
+                otherText: null,
+              },
+            ],
+          }),
+      },
+      store: { kind: "borrowed", store },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: run1Transport.transport,
+      },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(authWithSecret),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(75) }),
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            stdout: "",
+            stderr: "check failed",
+          }),
+      },
+    });
+
+    const run1Res = await executeIssue(["75"], {}, host1.host);
+    expect(run1Res.exitCode).toBe(1);
+    expect(run1Transport.summarizeCalls).toHaveLength(0);
+
+    const run2Transport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-iso-ship",
+          response: "Shipped",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 15,
+        }),
+    });
+
+    const host2 = createFakeRunHost({
+      cwd: projectRoot,
+      clock: { now: () => new Date("2026-05-02T10:05:00.000Z") },
+      store: { kind: "borrowed", store },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: run2Transport.transport,
+      },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(authWithSecret),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(75) }),
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "check-ok",
+            stderr: "",
+          }),
+      },
+    });
+
+    const run2Res = await executeIssue(["75"], { resume: true }, host2.host);
+    expect(run2Res.exitCode).toBe(0);
+    expect(run2Transport.summarizeCalls).toHaveLength(0);
+    expect(run2Transport.promptCalls).toHaveLength(1);
+
+    const shipPrompt = run2Transport.promptCalls[0]?.promptText ?? "";
+    expect(shipPrompt).not.toContain(secretToken);
+    expect(shipPrompt).toContain(
+      [
+        "<hopper-run-context>",
+        '<step-context name="verify" type="prompt" visit="1">',
+        "[... truncated 28 chars ...]",
+        "## Acceptance Criteria Verdicts",
+        "- AC1: PASS",
+        "<agent-questions>",
+        '<exchange round="1">',
+        '<question prompt="Target environment?">Production</question>',
+        "</exchange>",
+        "</agent-questions>",
+        "</step-context>",
+        '<step-context name="check" type="command" visit="1" attempts="1" status="succeeded" exit-code="0">',
+      ].join("\n")
+    );
+  });
+
+  it("reconstructs shared addToContext mode response entries on --resume and advances sharedDeliveredCursor past them", async () => {
+    const projectRoot = makeTempDir("hopper-resume-shared-response-");
+    const dbPath = path.join(projectRoot, "runs.sqlite");
+    const secretToken = "ghp_resume_shared_secret_67890";
+
+    const config = createInPlaceConfig({
+      sh: {
+        conversation: "shared",
+        steps: [
+          {
+            name: "verify",
+            type: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Verify #{{issue.number}}" },
+            addToContext: { mode: "response", maxChars: 13 },
+          },
+          {
+            name: "check",
+            type: "command",
+            command: "echo check-ok",
+            timeoutSeconds: 30,
+            addToContext: { mode: "basic" },
+            onSuccess: { action: "continue" },
+            onFail: { action: "stop", outcome: "fail" },
+          },
+          {
+            name: "followUp",
+            type: "prompt",
+            model: "claude-sonnet-4",
+            permissions: "plan",
+            timeoutSeconds: 60,
+            prompt: { source: "inline", text: "Follow up #{{issue.number}}" },
+          },
+        ],
+      },
+    });
+
+    writeHopperConfig(projectRoot, config);
+
+    using store = createRunStore({ dbPath });
+
+    const authWithSecret: ResolvedGitHubAuth = {
+      kind: "token",
+      token: secretToken,
+      source: "gh-token-env",
+    };
+
+    const run1Transport = createFakeAgyTurnTransport({
+      promptTurn: async (opts) => {
+        await opts.onAgentQuestion?.({
+          round: 1,
+          message: "Confirm scope",
+          precedingContext: "Confirm scope",
+          signal: new AbortController().signal,
+          questions: [
+            {
+              index: 0,
+              prompt: "Ship docs too?",
+              selectionMode: "single",
+              options: [{ value: "no", title: "No" }],
+              allowOther: false,
+            },
+          ],
+        });
+
+        return {
+          ok: true,
+          conversationId: "conv-shared-76",
+          response: `  Prefix ${secretToken}\nVERDICT: PASS  `,
+          stderr: "",
+          humanWaitMs: 5,
+          activeExecutionMs: 25,
+        };
+      },
+    });
+
+    const host1 = createFakeRunHost({
+      cwd: projectRoot,
+      clock: { now: () => new Date("2026-05-03T10:00:00.000Z") },
+      tty: {
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        isCI: false,
+        promptAgentQuestions: async () =>
+          await Promise.resolve({
+            status: "completed",
+            scrollbackLines: [],
+            answers: [
+              {
+                questionIndex: 0,
+                status: "answered",
+                selectedValues: ["no"],
+                otherText: null,
+              },
+            ],
+          }),
+      },
+      store: { kind: "borrowed", store },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: run1Transport.transport,
+      },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(authWithSecret),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(76) }),
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 1,
+            stdout: "",
+            stderr: "check failed",
+          }),
+      },
+    });
+
+    const run1Res = await executeIssue(["76"], {}, host1.host);
+    expect(run1Res.exitCode).toBe(1);
+
+    // Inspect reconstructed initialState directly from the persisted Run Store lineage
+    const [r1Header] = store.listRuns({
+      repo: "acme/widgets",
+      issueNumber: 76,
+    });
+
+    const r1Full = r1Header === undefined ? null : store.getRun(r1Header.id);
+
+    if (r1Full === null) {
+      throw new Error("Expected persisted Run 1 for issue #76");
+    }
+
+    const pipeline = config.pipelines.sh;
+
+    if (pipeline === undefined) {
+      throw new Error("Expected shared pipeline");
+    }
+
+    const reconstructed = reconstructResumeInitialState({
+      lineage: [r1Full],
+      pipeline,
+      startStepName: "check",
+      redactor: createSecretRedactor({ literals: [secretToken] }),
+    });
+
+    expect(reconstructed.sharedConversationId).toBe("conv-shared-76");
+    expect(reconstructed.runContext).toEqual([
+      {
+        type: "prompt",
+        stepName: "verify",
+        visit: 1,
+        summary: "[... truncated 18 chars ...]\nVERDICT: PASS",
+        agentQuestions: [
+          {
+            round: 1,
+            questions: [
+              {
+                prompt: "Ship docs too?",
+                answer: { status: "answered", value: "No" },
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(reconstructed.sharedDeliveredCursor).toBe(1);
+
+    // Now execute --resume end-to-end: followUp resumes conv-shared-76 and gets ONLY check (not duplicate verify)
+    const run2Transport = createFakeAgyTurnTransport({
+      promptTurn: async () =>
+        await Promise.resolve({
+          ok: true,
+          conversationId: "conv-shared-76",
+          response: "Followed up",
+          stderr: "",
+          humanWaitMs: 0,
+          activeExecutionMs: 15,
+        }),
+    });
+
+    const host2 = createFakeRunHost({
+      cwd: projectRoot,
+      clock: { now: () => new Date("2026-05-03T10:05:00.000Z") },
+      store: { kind: "borrowed", store },
+      agy: {
+        readiness: createReadyAgyReadiness(),
+        transport: run2Transport.transport,
+      },
+      github: {
+        detectOriginRepo: async () => await Promise.resolve(TEST_REPO),
+        resolveAuth: async () => await Promise.resolve(authWithSecret),
+        fetchIssueContext: async () =>
+          await Promise.resolve({ ok: true, context: makeIssueContext(76) }),
+      },
+      shell: {
+        runCommandProcess: async () =>
+          await Promise.resolve({
+            status: "exited",
+            exitCode: 0,
+            stdout: "check-ok",
+            stderr: "",
+          }),
+      },
+    });
+
+    const run2Res = await executeIssue(["76"], { resume: true }, host2.host);
+    expect(run2Res.exitCode).toBe(0);
+    expect(run2Transport.promptCalls).toHaveLength(1);
+    expect(run2Transport.promptCalls[0]?.conversationId).toBe("conv-shared-76");
+
+    const followUpPrompt = run2Transport.promptCalls[0]?.promptText ?? "";
+    expect(followUpPrompt).toContain('<step-context name="check"');
+    expect(followUpPrompt).not.toContain('name="verify"');
   });
 });

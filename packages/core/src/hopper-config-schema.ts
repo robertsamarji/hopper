@@ -102,18 +102,37 @@ const PromptTimeoutSecondsSchema = PositiveIntSchema.describe(
 
 export type PromptPermissions = z.infer<typeof PromptPermissionsSchema>;
 
+const PromptAddToContextNoneSchema = z.strictObject({
+  mode: z.literal("none"),
+});
+
+const PromptAddToContextResponseSchema = z.strictObject({
+  mode: z.literal("response"),
+  maxChars: PositiveIntSchema.optional(),
+});
+
+const PromptAddToContextSummarizeSchema = z.strictObject({
+  mode: z.literal("summarize"),
+  model: TrimmedNonEmptyStringSchema,
+  timeoutSeconds: PositiveIntSchema,
+});
+
 export const PromptAddToContextSchema = z.discriminatedUnion("mode", [
-  z.strictObject({
-    mode: z.literal("none"),
-  }),
-  z.strictObject({
-    mode: z.literal("summarize"),
-    model: TrimmedNonEmptyStringSchema,
-    timeoutSeconds: PositiveIntSchema,
-  }),
+  PromptAddToContextNoneSchema,
+  PromptAddToContextResponseSchema,
+  PromptAddToContextSummarizeSchema,
 ]);
 
 export type PromptAddToContext = z.infer<typeof PromptAddToContextSchema>;
+
+export const SharedPromptAddToContextSchema = z.discriminatedUnion("mode", [
+  PromptAddToContextNoneSchema,
+  PromptAddToContextResponseSchema,
+]);
+
+export type SharedPromptAddToContext = z.infer<
+  typeof SharedPromptAddToContextSchema
+>;
 
 export const CommandAddToContextSchema = z.discriminatedUnion("mode", [
   z.strictObject({
@@ -262,7 +281,10 @@ export const IsolatedPromptStepSchema = z.strictObject({
 
 export type IsolatedPromptStep = z.infer<typeof IsolatedPromptStepSchema>;
 
-export const SharedPromptStepSchema = z.strictObject(PromptStepBaseFields);
+export const SharedPromptStepSchema = z.strictObject({
+  ...PromptStepBaseFields,
+  addToContext: SharedPromptAddToContextSchema.optional(),
+});
 
 export type SharedPromptStep = z.infer<typeof SharedPromptStepSchema>;
 

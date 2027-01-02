@@ -523,19 +523,44 @@ const extractResolvedAgentQuestionRounds = (
 
 const reconstructPromptStepEntry = (
   step: RunStep,
+  pipeline: Pipeline,
   redactor: SecretRedactor
 ): RunContextEntry | null => {
-  if (
-    step.detail.stepType !== "prompt" ||
-    step.detail.summarization?.status !== "succeeded"
+  if (step.detail.stepType !== "prompt") {
+    return null;
+  }
+
+  const pipelineStep = pipeline.steps.find(
+    (candidate) => candidate.name === step.stepName
+  );
+
+  const addToContext =
+    pipelineStep?.type === "prompt" ? pipelineStep.addToContext : undefined;
+
+  let summary: string | null = null;
+  let maxChars: number | undefined;
+
+  if (addToContext?.mode === "response") {
+    if (step.detail.response !== null) {
+      summary = step.detail.response.text;
+      ({ maxChars } = addToContext);
+    }
+  } else if (
+    addToContext?.mode !== "none" &&
+    step.detail.summarization?.status === "succeeded"
   ) {
+    summary = step.detail.summarization.summary.text;
+  }
+
+  if (summary === null) {
     return null;
   }
 
   return createPromptRunContextEntry({
     stepName: step.stepName,
     visit: step.visit,
-    summary: step.detail.summarization.summary.text,
+    summary,
+    maxChars,
     agentQuestions: extractResolvedAgentQuestionRounds(
       step.detail.agentQuestions
     ),
@@ -863,7 +888,7 @@ export const reconstructResumeInitialState = (
     if (pipeline.conversation === "isolated") {
       const entry =
         step.detail.stepType === "prompt"
-          ? reconstructPromptStepEntry(step, redactor)
+          ? reconstructPromptStepEntry(step, pipeline, redactor)
           : reconstructCommandStepEntry(step, pipeline, redactor);
 
       if (entry !== null) {
@@ -874,6 +899,12 @@ export const reconstructResumeInitialState = (
     }
 
     if (step.detail.stepType === "prompt") {
+      const promptEntry = reconstructPromptStepEntry(step, pipeline, redactor);
+
+      if (promptEntry !== null) {
+        runContext.push(promptEntry);
+      }
+
       sharedDeliveredCursor = runContext.length;
       continue;
     }

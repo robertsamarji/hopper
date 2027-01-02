@@ -77,7 +77,8 @@ export const PIPELINE_STAGES = [
     owner: "human",
   },
   {
-    configHint: '"conversation": "isolated",\n...\n"prompt": {\n  "source": "inline",\n  "text": "Implement issue #{{issue.number}} using the /tdd skill."\n}',
+    configHint:
+      '"conversation": "isolated",\n...\n"prompt": {\n  "source": "inline",\n  "text": "Implement issue #{{issue.number}} using the /tdd skill."\n}',
     detail:
       "Runs your prompt with issue and parent issue context auto-injected. `isolated` mode summarises the run for later steps. `shared` mode keeps later prompt steps in the same conversation.",
     id: "implement",
@@ -86,7 +87,8 @@ export const PIPELINE_STAGES = [
     owner: "hopper",
   },
   {
-    configHint: '"command": "bun run fix && bun run check && bun run test",\n"addToContext": {\n  "mode": "basic"\n},\n"onFail": {\n  "action": "prompt",\n  "prompt": {\n    "source": "file",\n    "path": ".hopper/prompts/fix-checks.md"\n  },',
+    configHint:
+      '"command": "bun run fix && bun run check && bun run test",\n"addToContext": {\n  "mode": "basic"\n},\n"onFail": {\n  "action": "prompt",\n  "prompt": {\n    "source": "file",\n    "path": ".hopper/prompts/fix-checks.md"\n  },',
     detail:
       "Runs your lint, typecheck, and test commands. Non-zero exit triggers a self-healing prompt (with retries) you've written to fix the issue.",
     id: "checks",
@@ -95,7 +97,8 @@ export const PIPELINE_STAGES = [
     owner: "hopper",
   },
   {
-    configHint: '"conversation": "isolated",\n...\n"prompt": {\n  "source": "file",\n  "path": ".hopper/prompts/review-verify.md"\n},\n"addToContext": {\n  "mode": "summarize",\n}',
+    configHint:
+      '"conversation": "isolated",\n...\n"prompt": {\n  "source": "file",\n  "path": ".hopper/prompts/review-verify.md"\n},\n"addToContext": {\n  "mode": "summarize",\n}',
     detail:
       "Runs your review and verification prompt. `isolated` mode uses a fresh conversation with issue and step summaries. `shared` mode reuses the current conversation and auto-injects command step context.",
     id: "review",
@@ -104,7 +107,8 @@ export const PIPELINE_STAGES = [
     owner: "hopper",
   },
   {
-    configHint: '"type": "prompt",\n"model": "gemini-helium-low",\n"permissions": "dangerously-skip",\n"prompt": { \n  "source": "file",  \n  "path": ".hopper/prompts/ship.md"\n}',
+    configHint:
+      '"type": "prompt",\n"model": "gemini-helium-low",\n"permissions": "dangerously-skip",\n"prompt": { \n  "source": "file",  \n  "path": ".hopper/prompts/ship.md"\n}',
     detail:
       "Runs your ship prompt using the `gemini-helium-low` model with Antgravity's `dangerously-skip` permission mode so it doesn't ask permission to run commands.",
     id: "ship",
