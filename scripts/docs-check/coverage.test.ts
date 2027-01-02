@@ -84,6 +84,10 @@ describe("Bidirectional Reference Coverage validator", () => {
       "pipelines",
     ]);
 
+    expect(surface.get("config/pipelines-and-steps")).toContain(
+      "addtocontext-response"
+    );
+
     const outcomeAnchors = [...(surface.get("config/outcome-handlers") ?? [])];
 
     outcomeAnchors.sort();

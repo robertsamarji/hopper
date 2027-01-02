@@ -100,7 +100,7 @@ Recorded **Runs** expose structured failure kinds at two levels: top-level `run.
 | --- | --- |
 | `issue-fetch-failed` | Fetching the target GitHub issue or parent-issue metadata failed before **Step** execution. |
 | `prompt-step-failed` | A prompt **Step** failed (inspect `steps[].detail.failure.kind` for the underlying turn failure kind). |
-| `prompt-summarization-failed` | Post-turn summarization in `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) failed. |
+| `prompt-summarization-failed` | Post-turn summarization (`addToContext.mode: "summarize"`) in an `isolated` **Pipeline** or on a per-step `"conversation": "isolated"` override in a `shared` **Pipeline** failed. |
 | `command-step-stopped` | A command **Step** stopped with `outcome: "fail"` via an [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). |
 | `retry-exhausted` | A command **Step** exhausted its `onFail` `retry` `maxRetries` budget without succeeding. |
 | `jump-limit-exceeded` | An **Outcome Handler** `jump` exceeded its `maxJumps` bound on a `(sourceStep, branch, target)` edge. |

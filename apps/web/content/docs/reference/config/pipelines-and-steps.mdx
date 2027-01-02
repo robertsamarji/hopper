@@ -9,7 +9,7 @@ Each entry in [`pipelines`](/docs/reference/config/hopper-json#pipelines) declar
 
 | Property | Applies to | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| [`conversation`](#conversation) | Pipeline | `"isolated" \| "shared"` | Required | Controls whether prompt **Steps** use fresh or shared `agy` conversations. |
+| [`conversation`](#conversation) | Pipeline; prompt **Steps** in `"shared"` **Pipelines** | `"isolated" \| "shared"` (Pipeline); `"isolated"` (prompt **Step** override) | Required on **Pipeline**; optional on `"shared"` prompt **Steps** | Controls whether prompt **Steps** use fresh or shared `agy` conversations, or opts an individual `"shared"` prompt **Step** into a fresh conversation. |
 | [`steps`](#steps) | Pipeline | `Step[]` | Required | Non-empty ordered list of prompt and command **Steps**. |
 | [`name`](#name) | All **Steps** | `string` | Required | Unique case-sensitive **Step** identifier within the **Pipeline**. |
 | [`type`](#type) | All **Steps** | `"prompt" \| "command"` | Required | Discriminator selecting a prompt **Step** or shell command **Step**. |
@@ -18,24 +18,26 @@ Each entry in [`pipelines`](/docs/reference/config/hopper-json#pipelines) declar
 | [`timeoutSeconds`](#timeoutseconds) | All **Steps** | `integer >= 1` | Required | Active execution timeout for prompt **Steps**; wall-clock timeout for command **Steps**. |
 | [`slashCommands`](#slashcommands) | Prompt **Steps** | `string[]` | Optional | Ordered list of opted-in `agy` [Slash Commands](/docs/learn/steps-and-control-flow#slash-command) activated for this turn (`[]` or omitted disables **Slash Commands**). |
 | [`prompt`](#prompt) | Prompt **Steps** | `PromptSource` | Required | Inline prompt text or project-relative prompt file reference. |
-| [`addToContext`](#addtocontext) | Isolated prompt **Steps**, all command **Steps** | `object` (`mode` union) | Conditional | Controls what the **Step** appends to [Run Context](/docs/learn/context-and-conversations#run-context). Forbidden on `shared` prompt **Steps**. |
+| [`addToContext`](#addtocontext) | All prompt **Steps**, all command **Steps** | `object` (`mode` union) | Conditional | Controls what the **Step** appends to [Run Context](/docs/learn/context-and-conversations#run-context). Required on `"isolated"` prompt **Steps** and all command **Steps**; optional (defaults to `"none"`) on prompt **Steps** in `"shared"` **Pipelines**. |
 | [`command`](#command) | Command **Steps** | `string` | Required | Shell command executed via `/bin/sh -c`. |
 | [`onSuccess`](#onsuccess) | Command **Steps** | `OnSuccessHandler` | Required | [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) executed when the command exits `0`. |
 | [`onFail`](#onfail) | Command **Steps** | `OnFailHandler` | Required | **Outcome Handler** executed when the command exits non-zero or times out. |
 
 ### `conversation` [#conversation]
 
-Required string on every [Pipeline](/docs/learn/why-hopper#pipeline) selecting its [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode). Supported variants: [`"isolated"`](#conversation-isolated) and [`"shared"`](#conversation-shared).
+Required string on every [Pipeline](/docs/learn/why-hopper#pipeline) selecting its [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) (`"isolated"` or `"shared"`). Inside a `"shared"` **Pipeline**, individual prompt **Steps** may also declare `"conversation": "isolated"` to run that **Step** in a fresh `agy acp` conversation while leaving the **Pipeline**'s shared conversation and incremental delivery cursor untouched. Supported variants: [`"isolated"`](#conversation-isolated) and [`"shared"`](#conversation-shared).
+
+Phase 3 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) rejects `"conversation": "shared"` and `"conversation": "fresh"` on prompt **Steps**, rejects per-step `conversation` inside `"isolated"` **Pipelines**, and does not allow `conversation` overrides on command **Steps** or prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler).
 
 | Rule | Value |
 | --- | --- |
-| Type | `"isolated" \| "shared"` |
-| Required | Yes |
+| Type | `"isolated" \| "shared"` on **Pipeline**; `"isolated"` on prompt **Steps** inside `"shared"` **Pipelines** |
+| Required | Yes on **Pipeline**; optional on prompt **Steps** in `"shared"` **Pipelines** (omitting inherits `"shared"`) |
 | Concept | [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) |
 
 ### `steps` [#steps]
 
-Required non-empty array of [Steps](/docs/learn/why-hopper#step) executed sequentially during a [Run](/docs/learn/why-hopper#run). Each element is either a prompt **Step** (`type: "prompt"`) or a command **Step** (`type: "command"`). In `"isolated"` **Pipelines**, every prompt **Step** must declare [`addToContext`](#addtocontext); in `"shared"` **Pipelines**, prompt **Steps** must omit [`addToContext`](#addtocontext).
+Required non-empty array of [Steps](/docs/learn/why-hopper#step) executed sequentially during a [Run](/docs/learn/why-hopper#run). Each element is either a prompt **Step** (`type: "prompt"`) or a command **Step** (`type: "command"`). In `"isolated"` **Pipelines**, every prompt **Step** must declare [`addToContext`](#addtocontext) (`"none"`, `"response"`, or `"summarize"`); in `"shared"` **Pipelines**, prompt **Steps** accept optional [`addToContext`](#addtocontext) (`"none"` or `"response"` on inherited shared steps; `"none"`, `"response"`, or `"summarize"` on per-step `"conversation": "isolated"` overrides, defaulting to `"none"`).
 
 | Rule | Value |
 | --- | --- |
@@ -73,7 +75,7 @@ Concept: [Step](/docs/learn/why-hopper#step).
 
 ### `model` [#model]
 
-Required trimmed non-empty string specifying the exact case-sensitive `agy` model slug from `agy models`. Used on prompt **Steps**, `isolated` [`addToContext` (`mode: "summarize"`)](#addtocontext-summarize) blocks, and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler). Phase 5 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) verifies every `model` in the selected **Pipeline** against live `agy models`.
+Required trimmed non-empty string specifying the exact case-sensitive `agy` model slug from `agy models`. Used on prompt **Steps**, [`addToContext` (`mode: "summarize"`)](#addtocontext-summarize) blocks (in `"isolated"` **Pipelines** and per-step `"conversation": "isolated"` overrides), and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler). Phase 5 [Preflight](/docs/learn/hopper-config-and-preflight#preflight) verifies every `model` in the selected **Pipeline** against live `agy models`.
 
 ```json not-checked
 "model": "<primary-model-slug>"
@@ -145,8 +147,9 @@ Discriminated union on `mode` controlling what a **Step** appends to [Run Contex
 
 | Step kind | Requirement | Allowed modes |
 | --- | --- | --- |
-| Prompt **Step** in `"isolated"` **Pipeline** | Required | [`"none"`](#addtocontext-none), [`"summarize"`](#addtocontext-summarize) |
-| Prompt **Step** in `"shared"` **Pipeline** | Forbidden (must be omitted) | None |
+| Prompt **Step** in `"isolated"` **Pipeline** | Required | [`"none"`](#addtocontext-none), [`"response"`](#addtocontext-response), [`"summarize"`](#addtocontext-summarize) |
+| Inherited prompt **Step** in `"shared"` **Pipeline** | Optional (default `"none"`) | [`"none"`](#addtocontext-none), [`"response"`](#addtocontext-response) |
+| Isolated-override prompt **Step** (`conversation: "isolated"`) in `"shared"` **Pipeline** | Optional (default `"none"`) | [`"none"`](#addtocontext-none), [`"response"`](#addtocontext-response), [`"summarize"`](#addtocontext-summarize) |
 | Command **Step** (either **Conversation Mode**) | Required | [`"none"`](#addtocontext-none), [`"basic"`](#addtocontext-basic), [`"full"`](#addtocontext-full) |
 
 Concept: [Run Context](/docs/learn/context-and-conversations#run-context), [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode).
@@ -189,7 +192,9 @@ Required [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) e
 
 ### `conversation: "isolated"` [#conversation-isolated]
 
-Starts a fresh `agy acp` conversation for every prompt **Step** and every prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler). Each prompt turn receives the [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) and the full accumulated [Run Context](/docs/learn/context-and-conversations#run-context). Every prompt **Step** in an `"isolated"` **Pipeline** must declare [`addToContext`](#addtocontext) (`"none"` or `"summarize"`).
+Starts a fresh `agy acp` conversation for every prompt **Step** and every prompt [Outcome Handler](/docs/learn/steps-and-control-flow#outcome-handler) when set at the **Pipeline** level. Each prompt turn receives the [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) and the full accumulated [Run Context](/docs/learn/context-and-conversations#run-context). Every prompt **Step** in an `"isolated"` **Pipeline** must declare [`addToContext`](#addtocontext) (`"none"`, `"response"`, or `"summarize"`).
+
+`"conversation": "isolated"` may also be declared on an individual prompt **Step** inside a [`"shared"`](#conversation-shared) **Pipeline** to opt that **Step** out of the shared conversation (with optional `addToContext`, defaulting to `"none"`).
 
 ```json schema="IsolatedPipelineSchema"
 {
@@ -219,21 +224,38 @@ Concept: [Conversation Mode](/docs/learn/context-and-conversations#conversation-
 
 ### `conversation: "shared"` [#conversation-shared]
 
-Reuses a single `agy acp` conversation across all prompt **Steps** and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) in the [Run](/docs/learn/why-hopper#run). The [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) is injected on the first prompt turn, and subsequent prompt turns receive incremental command **Step** [Run Context](/docs/learn/context-and-conversations#run-context) entries since the prior prompt turn. Prompt **Steps** in a `"shared"` **Pipeline** must omit [`addToContext`](#addtocontext).
+Reuses a single `agy acp` conversation across prompt **Steps** and prompt [Outcome Handlers](/docs/learn/steps-and-control-flow#outcome-handler) in the [Run](/docs/learn/why-hopper#run). The [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) is injected on the first shared prompt turn, and subsequent shared prompt turns receive incremental [Run Context](/docs/learn/context-and-conversations#run-context) entries (command outcomes and isolated-override handoffs) recorded since the prior shared prompt turn.
+
+Inherited shared prompt **Steps** accept optional [`addToContext`](#addtocontext) (`"none"` or `"response"`, defaulting to `"none"`), letting a shared **Step** forward its redacted final response to downstream isolated overrides without duplicating it into later shared turns. Any prompt **Step** inside a `"shared"` **Pipeline** may also declare `"conversation": "isolated"` to run in a fresh conversation with the **Issue Preamble**, full accumulated **Run Context**, and optional `addToContext` (`"none"`, `"response"`, or `"summarize"`), without mutating the shared conversation ID or incremental delivery cursor.
 
 ```json schema="SharedPipelineSchema"
 {
   "conversation": "shared",
   "steps": [
     {
-      "name": "implement",
+      "name": "verify",
       "type": "prompt",
       "model": "<primary-model-slug>",
       "permissions": "auto",
-      "timeoutSeconds": 1200,
+      "timeoutSeconds": 600,
       "prompt": {
         "source": "file",
-        "path": ".hopper/prompts/implement.md"
+        "path": ".hopper/prompts/verify.md"
+      },
+      "addToContext": {
+        "mode": "response"
+      }
+    },
+    {
+      "name": "ship",
+      "type": "prompt",
+      "conversation": "isolated",
+      "model": "<primary-model-slug>",
+      "permissions": "dangerously-skip",
+      "timeoutSeconds": 600,
+      "prompt": {
+        "source": "file",
+        "path": ".hopper/prompts/ship.md"
       }
     }
   ]
@@ -361,7 +383,7 @@ Concept: [Run Context](/docs/learn/context-and-conversations#run-context), [Conv
 
 ### `addToContext` (`mode: "summarize"`) [#addtocontext-summarize]
 
-Valid on `isolated` prompt **Steps** only. Runs a built-in summarization follow-up turn in the same `agy` conversation using the configured `model` and `timeoutSeconds`, then appends the redacted summary (and any resolved [Agent Question](/docs/learn/steps-and-control-flow#agent-question) exchanges) to [Run Context](/docs/learn/context-and-conversations#run-context).
+Valid on prompt **Steps** in `"isolated"` **Pipelines** and on per-step `"conversation": "isolated"` overrides in `"shared"` **Pipelines** (disallowed on inherited shared prompt **Steps**). Runs a built-in summarization follow-up turn in the same `agy` conversation using the configured `model` and `timeoutSeconds`, then appends the redacted summary (and any resolved [Agent Question](/docs/learn/steps-and-control-flow#agent-question) exchanges) to [Run Context](/docs/learn/context-and-conversations#run-context).
 
 ```json schema="PromptAddToContextSchema"
 {

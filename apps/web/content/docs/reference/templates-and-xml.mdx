@@ -39,16 +39,16 @@ Exact literal token replaced with the target GitHub issue's positive integer num
 
 | Tag | Injected when | Purpose |
 | --- | --- | --- |
-| [`<hopper-issue>`](#hopper-issue) | Every prompt turn (`isolated`) or first prompt turn (`shared`) | Full target GitHub issue metadata, labels, body, and comments. |
+| [`<hopper-issue>`](#hopper-issue) | Every prompt turn (`isolated` **Pipeline** or per-step `"conversation": "isolated"` override) or first shared prompt turn (`shared` **Pipeline**) | Full target GitHub issue metadata, labels, body, and comments. |
 | [`<hopper-parent-issue>`](#hopper-parent-issue) | Same as `<hopper-issue>`, when the target issue has a native parent issue | Full parent GitHub issue metadata, labels, body, and comments. |
-| [`<hopper-run-context>`](#hopper-run-context) | One or more `<step-context>` entries are due for the turn | Ordered handoff summaries, **Agent Question** exchanges, and command outcomes. |
+| [`<hopper-run-context>`](#hopper-run-context) | One or more `<step-context>` entries are due for the turn | Ordered handoff summaries, direct prompt responses, **Agent Question** exchanges, and command outcomes. |
 | [`<step-context>`](#step-context) | Inside `<hopper-run-context>` | Individual prompt or command **Step** visit record. |
 | [`<hopper-trigger-command>`](#hopper-trigger-command) | Prompt **Outcome Handlers** (`onSuccess` / `onFail` with `action: "prompt"`) | Triggering command status, command line, and redacted tail output. |
 | [`<hopper-turn />`](#hopper-turn) | ACP `prompt[0]` when `slashCommands` is omitted or `[]` | Non-slash sentinel block that shields `prompt[1]` from unintended `agy` slash-command expansion. |
 
 ### `<hopper-issue>` [#hopper-issue]
 
-Top-level [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) element containing the target GitHub issue fetched via GraphQL (including all paginated [Labels](/docs/learn/flows-and-filtering#label) and comments). Injected on every prompt turn in `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) and on the first prompt turn only in `shared` **Conversation Mode**.
+Top-level [Issue Preamble](/docs/learn/context-and-conversations#issue-preamble) element containing the target GitHub issue fetched via GraphQL (including all paginated [Labels](/docs/learn/flows-and-filtering#label) and comments). Injected on every prompt turn in `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode), on the first shared prompt turn in `shared` **Conversation Mode**, and on every per-step `"conversation": "isolated"` override inside a `"shared"` **Pipeline** (without consuming the shared conversation's first-turn preamble).
 
 ```xml not-checked
 <hopper-issue number="42" url="https://github.com/owner/repo/issues/42" state="OPEN" issue-type="Task">
@@ -106,8 +106,8 @@ Parent specification body...
 
 Container element wrapping one or more ordered [`<step-context>`](#step-context) children representing prior [Step](/docs/learn/why-hopper#step) results in the current **Run**. Omitted entirely when no entries are queued for the turn.
 
-- In `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode): includes every accumulated **Run Context** entry from the start of the **Run**.
-- In `shared` **Conversation Mode**: includes only incremental command **Step** entries recorded since the previous prompt turn (tracked via a delivery cursor).
+- In `isolated` [Conversation Mode](/docs/learn/context-and-conversations#conversation-mode) — and on per-step `"conversation": "isolated"` overrides inside a `"shared"` **Pipeline**: includes every accumulated **Run Context** entry from the start of the **Run**.
+- On inherited `shared` prompt turns: includes only incremental **Run Context** entries (command **Step** outcomes and isolated-override handoffs) recorded since the previous shared prompt turn (tracked via a delivery cursor; an inherited shared step's own `addToContext.mode: "response"` entry advances the cursor so later shared turns do not receive a duplicate copy).
 
 ```xml not-checked
 <hopper-run-context>
@@ -130,7 +130,7 @@ Implemented retry backoff in src/webhooks.ts and added unit tests.
 
 Child element of [`<hopper-run-context>`](#hopper-run-context) describing a single completed prompt or command **Step** visit.
 
-**Prompt Step (`type="prompt"`)**: emitted when an `isolated` prompt **Step** uses [`addToContext.mode: "summarize"`](/docs/reference/config/pipelines-and-steps#addtocontext-summarize). Contains the redacted handoff summary and, when mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) occurred, an `<agent-questions>` block of `<exchange round="...">` and `<question prompt="...">` elements (using `skipped="true"` for skipped questions).
+**Prompt Step (`type="prompt"`)**: emitted when a prompt **Step** uses [`addToContext.mode: "summarize"`](/docs/reference/config/pipelines-and-steps#addtocontext-summarize) or [`addToContext.mode: "response"`](/docs/reference/config/pipelines-and-steps#addtocontext-response), using the exact same `<step-context name="..." type="prompt" visit="...">` structure with no extra attributes. Contains the redacted handoff summary (or redacted, trimmed final response, optionally tail-truncated to `maxChars`) and, when mid-step [Agent Questions](/docs/learn/steps-and-control-flow#agent-question) occurred, an `<agent-questions>` block of `<exchange round="...">` and `<question prompt="...">` elements (using `skipped="true"` for skipped questions).
 
 ```xml not-checked
 <step-context name="implement" type="prompt" visit="1">
@@ -222,7 +222,7 @@ Within `prompt[1]`, Hopper joins present sections with `\n\n` in this exact orde
 
 | Position | Section | Included when |
 | --- | --- | --- |
-| 1 | [`<hopper-issue>`](#hopper-issue) | Every prompt turn in `isolated` **Conversation Mode**; first prompt turn only in `shared` **Conversation Mode**. |
+| 1 | [`<hopper-issue>`](#hopper-issue) | Every prompt turn in `isolated` **Conversation Mode** or on per-step `"conversation": "isolated"` overrides; first shared prompt turn only in `shared` **Conversation Mode**. |
 | 2 | [`<hopper-parent-issue>`](#hopper-parent-issue) | Same as position 1, when the target issue is a native GitHub sub-issue. |
 | 3 | [`<hopper-run-context>`](#hopper-run-context) | At least one [`<step-context>`](#step-context) entry is queued for the turn. |
 | 4 | [`<hopper-trigger-command>`](#hopper-trigger-command) | Prompt **Outcome Handlers** (`onSuccess` / `onFail` with `action: "prompt"`) only. |
@@ -232,7 +232,7 @@ Within `prompt[1]`, Hopper joins present sections with `\n\n` in this exact orde
 
 **Secret redaction**
 
-Hopper applies a two-stage secret redactor (replacing matches with `[REDACTED]`) to command strings, `stdout`, `stderr`, command error messages, prompt handoff summaries, resolved **Agent Question** exchanges, and [Run Store](/docs/learn/run-store#run-store) captures:
+Hopper applies a two-stage secret redactor (replacing matches with `[REDACTED]`) to command strings, `stdout`, `stderr`, command error messages, prompt handoff summaries, prompt `addToContext.mode: "response"` entries, resolved **Agent Question** exchanges, and [Run Store](/docs/learn/run-store#run-store) captures:
 
 1. **Exact known literals**: Any non-empty secret of at least `8` characters collected from the resolved GitHub auth token, `HOPPER_GH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, and all tokens stored in the [Credentials Store](/docs/learn/environment-and-starter-config#credentials-store) (`github.token` and `providers.*.*`), applied longest-first.
 2. **Pattern matching**: Built-in patterns matching common credential formats:
@@ -246,7 +246,7 @@ Hopper applies a two-stage secret redactor (replacing matches with `[REDACTED]`)
 
 **Output truncation**
 
-- **Prompt XML tail truncation**: Both `<step-context>` (`addToContext.mode: "full"`) and [`<hopper-trigger-command>`](#hopper-trigger-command) cap `stdout` and `stderr` independently to the configured `maxOutputChars` after redaction. When a stream exceeds `maxOutputChars`, Hopper keeps the trailing `maxOutputChars` characters prefixed by a single marker line:
+- **Prompt XML tail truncation**: `<step-context>` for prompt `addToContext.mode: "response"` (when `maxChars` is configured), `<step-context>` for command `addToContext.mode: "full"`, and [`<hopper-trigger-command>`](#hopper-trigger-command) cap text (`maxChars` for prompt responses; `maxOutputChars` independently for `stdout` and `stderr`) after redaction. When text exceeds its limit, Hopper keeps the trailing characters prefixed by a single marker line:
 
 ```text output
 [... truncated 4120 chars ...]
