@@ -17,8 +17,8 @@ Commit, push, open or update a pull request, update issue checklists, and merge 
    - If all fail, fall back to `main`.
    - Resolve `<base-ref>`: if `git rev-parse --verify --quiet "refs/remotes/origin/<base>"` succeeds, use `origin/<base>`; otherwise fall back to `<base>`.
 2. Resolve the issue and parent spec `#<spec>` when applicable:
-   - Use `<hopper-issue>` and `<hopper-parent-issue>` from the current turn's input when present; otherwise use them from earlier in the current conversation (or re-fetch `#{{issue.number}}` via `gh issue view {{issue.number}}` if Turn 1 was auto-compacted).
-   - If `<hopper-parent-issue>` is present, use its issue number as `<spec>`.
+   - Use `<hopper-issue>` and `<hopper-parent-issue>` from the current turn's input when present; otherwise use them from earlier in the current conversation (or re-fetch `#{{issue.number}}` via `gh issue view {{issue.number}} --json number,title,state,parent,body,labels,comments` if Turn 1 was auto-compacted).
+   - If `<hopper-parent-issue>` is present (or the fetched issue has a native `parent.number`), use that issue number as `<spec>`.
    - Otherwise, inspect the issue body for the first `Part of #<digits>` line and fetch that issue via `gh issue view <n>`.
 3. Evaluate the native sub-issue parent-closing guard (`closeSpec`):
    - Default `closeSpec = false`.

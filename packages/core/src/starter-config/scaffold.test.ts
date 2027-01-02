@@ -104,7 +104,7 @@ afterEach(async () => {
 });
 
 describe("scaffoldStarterConfig", () => {
-  it("prompts for default Pipeline before auto-selecting 1 model and writes all 10 files with Pipelines summary", async () => {
+  it("prompts for default Pipeline before auto-selecting 1 model and writes all 9 files with Pipelines summary", async () => {
     const projectRoot = await createTempProjectDir();
     await writeFile(
       path.join(projectRoot, "package.json"),
@@ -1151,5 +1151,72 @@ describe("scaffoldStarterConfig", () => {
       cleanup: "on-success",
       requireCleanExit: true,
     });
+  });
+
+  it("overwrites the 8-prompt manifest and hopper.json with --force while leaving legacy shared prompt files untouched", async () => {
+    const projectRoot = await createTempProjectDir();
+
+    await mkdir(path.join(projectRoot, ".hopper", "prompts"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(projectRoot, "hopper.json"),
+      '{"legacy":true}\n',
+      "utf-8"
+    );
+    await writeFile(
+      path.join(projectRoot, ".hopper", "prompts", "code-review-shared.md"),
+      "# Legacy code-review-shared\n",
+      "utf-8"
+    );
+    await writeFile(
+      path.join(projectRoot, ".hopper", "prompts", "verify-shared.md"),
+      "# Legacy verify-shared\n",
+      "utf-8"
+    );
+
+    const agy = createReadyAgyReadiness("gemini-3-pro\tGemini 3 Pro\n");
+    const output = createOutputCapture();
+
+    const result = await scaffoldStarterConfig({
+      cwd: projectRoot,
+      resolveConfigLocation: resolveFixedLocation(projectRoot),
+      interactive: false,
+      force: true,
+      agyReadiness: agy.readiness,
+      stdout: output.stdout,
+      stderr: output.stderr,
+    });
+
+    expect(result.ok).toBe(true);
+
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.plan).toHaveLength(9);
+    expect(
+      await readFile(
+        path.join(projectRoot, ".hopper", "prompts", "code-review-shared.md"),
+        "utf-8"
+      )
+    ).toBe("# Legacy code-review-shared\n");
+    expect(
+      await readFile(
+        path.join(projectRoot, ".hopper", "prompts", "verify-shared.md"),
+        "utf-8"
+      )
+    ).toBe("# Legacy verify-shared\n");
+    expect(
+      await readFile(
+        path.join(
+          projectRoot,
+          ".hopper",
+          "prompts",
+          "review-and-fix-shared.md"
+        ),
+        "utf-8"
+      )
+    ).toContain("# Review and Address Findings (Shared)");
   });
 });

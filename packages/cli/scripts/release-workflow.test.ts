@@ -95,10 +95,9 @@ const EXPECTED_STARTER_PROMPT_FILES = [
   "fix-checks.md",
   "review-standards.md",
   "review-spec.md",
-  "code-review-shared.md",
+  "review-and-fix-shared.md",
   "address-review.md",
   "verify.md",
-  "verify-shared.md",
   "ship.md",
 ] as const;
 

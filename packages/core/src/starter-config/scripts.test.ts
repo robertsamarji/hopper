@@ -320,6 +320,8 @@ describe("detectStarterConfigScripts", () => {
       });
       expect(result.warnings).toHaveLength(1);
       expect(result.warnings[0]).toContain("package.json");
+      expect(result.warnings[0]).toContain("`checks`");
+      expect(result.warnings[0]).toContain("`final-checks`");
     });
   });
 
@@ -378,5 +380,11 @@ describe("detectStarterConfigScripts", () => {
       "bun run check && bun run typecheck && bun test"
     );
     expect(result.warnings).toHaveLength(2);
+    expect(result.warnings[0]).toContain("`checks`");
+    expect(result.warnings[0]).toContain("`final-checks`");
+    expect(result.warnings[0]).not.toContain("`check` step");
+    expect(result.warnings[1]).toContain("`checks`");
+    expect(result.warnings[1]).toContain("`final-checks`");
+    expect(result.warnings[1]).not.toContain("`typecheck` step");
   });
 });

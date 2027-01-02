@@ -11,17 +11,18 @@ import type {
   OnFailHandler,
   PromptPermissions,
   SharedInheritedPromptStep,
+  SharedIsolatedPromptStep,
+  SharedPromptAddToContext,
   SharedStep,
   WorkspaceSetup,
 } from "../hopper-config-schema.ts";
 import addressReviewPrompt from "./prompts/address-review.md" with { type: "text" };
-import codeReviewSharedPrompt from "./prompts/code-review-shared.md" with { type: "text" };
 import fixChecksPrompt from "./prompts/fix-checks.md" with { type: "text" };
 import implementPrompt from "./prompts/implement.md" with { type: "text" };
+import reviewAndFixSharedPrompt from "./prompts/review-and-fix-shared.md" with { type: "text" };
 import reviewSpecPrompt from "./prompts/review-spec.md" with { type: "text" };
 import reviewStandardsPrompt from "./prompts/review-standards.md" with { type: "text" };
 import shipPrompt from "./prompts/ship.md" with { type: "text" };
-import verifySharedPrompt from "./prompts/verify-shared.md" with { type: "text" };
 import verifyPrompt from "./prompts/verify.md" with { type: "text" };
 import { composeStarterFinalChecksCommand } from "./scripts.ts";
 import type { StarterConfigCommandSlots } from "./scripts.ts";
@@ -116,27 +117,28 @@ const IMPLEMENT_PROMPT_PATH = ".hopper/prompts/implement.md";
 const FIX_CHECKS_PROMPT_PATH = ".hopper/prompts/fix-checks.md";
 const REVIEW_STANDARDS_PROMPT_PATH = ".hopper/prompts/review-standards.md";
 const REVIEW_SPEC_PROMPT_PATH = ".hopper/prompts/review-spec.md";
-const CODE_REVIEW_SHARED_PROMPT_PATH = ".hopper/prompts/code-review-shared.md";
+
+const REVIEW_AND_FIX_SHARED_PROMPT_PATH =
+  ".hopper/prompts/review-and-fix-shared.md";
+
 const ADDRESS_REVIEW_PROMPT_PATH = ".hopper/prompts/address-review.md";
 const VERIFY_PROMPT_PATH = ".hopper/prompts/verify.md";
-const VERIFY_SHARED_PROMPT_PATH = ".hopper/prompts/verify-shared.md";
 const SHIP_PROMPT_PATH = ".hopper/prompts/ship.md";
 
 const IMPLEMENT_TIMEOUT_SECONDS = 1200;
-const CHECK_TIMEOUT_SECONDS = 120;
-const TYPECHECK_TIMEOUT_SECONDS = 180;
-const TEST_TIMEOUT_SECONDS = 300;
+const CHECKS_TIMEOUT_SECONDS = 480;
 const REVIEW_TIMEOUT_SECONDS = 300;
-const CODE_REVIEW_SHARED_TIMEOUT_SECONDS = 600;
+const REVIEW_AND_FIX_SHARED_TIMEOUT_SECONDS = 900;
 const ADDRESS_REVIEW_TIMEOUT_SECONDS = 600;
 const VERIFY_TIMEOUT_SECONDS = 600;
 const FINAL_CHECKS_TIMEOUT_SECONDS = 480;
 const SHIP_TIMEOUT_SECONDS = 600;
 
 const SUMMARIZER_TIMEOUT_SECONDS = 120;
-const FIX_CHECKS_TIMEOUT_SECONDS = 300;
+const FIX_CHECKS_TIMEOUT_SECONDS = 600;
 const FIX_CHECKS_MAX_OUTPUT_CHARS = 12_000;
-const FIX_CHECKS_MAX_RETRIES = 2;
+const CHECKS_FIX_MAX_RETRIES = 3;
+const FINAL_CHECKS_FIX_MAX_RETRIES = 2;
 
 const STARTER_CONFIG_PROMPT_ASSETS: readonly StarterConfigPromptAsset[] = [
   { relativePath: IMPLEMENT_PROMPT_PATH, content: implementPrompt },
@@ -147,12 +149,11 @@ const STARTER_CONFIG_PROMPT_ASSETS: readonly StarterConfigPromptAsset[] = [
   },
   { relativePath: REVIEW_SPEC_PROMPT_PATH, content: reviewSpecPrompt },
   {
-    relativePath: CODE_REVIEW_SHARED_PROMPT_PATH,
-    content: codeReviewSharedPrompt,
+    relativePath: REVIEW_AND_FIX_SHARED_PROMPT_PATH,
+    content: reviewAndFixSharedPrompt,
   },
   { relativePath: ADDRESS_REVIEW_PROMPT_PATH, content: addressReviewPrompt },
   { relativePath: VERIFY_PROMPT_PATH, content: verifyPrompt },
-  { relativePath: VERIFY_SHARED_PROMPT_PATH, content: verifySharedPrompt },
   { relativePath: SHIP_PROMPT_PATH, content: shipPrompt },
 ];
 
@@ -160,7 +161,10 @@ export const getStarterConfigPromptAssets =
   (): readonly StarterConfigPromptAsset[] =>
     STARTER_CONFIG_PROMPT_ASSETS.map((asset) => ({ ...asset }));
 
-const createFixChecksOnFailHandler = (primaryModel: string): OnFailHandler => ({
+const createFixChecksOnFailHandler = (
+  primaryModel: string,
+  maxRetries: number
+): OnFailHandler => ({
   action: "prompt",
   model: primaryModel,
   permissions: "auto",
@@ -173,7 +177,7 @@ const createFixChecksOnFailHandler = (primaryModel: string): OnFailHandler => ({
   // oxlint-disable-next-line unicorn/no-thenable -- Hopper Config Outcome Handler schema requires the "then" continuation key.
   then: {
     action: "retry",
-    maxRetries: FIX_CHECKS_MAX_RETRIES,
+    maxRetries,
   },
 });
 
@@ -182,6 +186,7 @@ const createStarterCommandStep = (input: {
   command: string;
   timeoutSeconds: number;
   primaryModel: string;
+  maxRetries: number;
 }): CommandStep => ({
   name: input.name,
   type: "command",
@@ -189,16 +194,20 @@ const createStarterCommandStep = (input: {
   timeoutSeconds: input.timeoutSeconds,
   addToContext: { mode: "basic" },
   onSuccess: { action: "continue" },
-  onFail: createFixChecksOnFailHandler(input.primaryModel),
+  onFail: createFixChecksOnFailHandler(input.primaryModel, input.maxRetries),
 });
 
-const createSharedPromptStep = (input: {
+interface StarterPromptStepBaseInput {
   name: string;
   primaryModel: string;
   permissions: PromptPermissions;
   timeoutSeconds: number;
   promptPath: string;
-}): SharedInheritedPromptStep => ({
+}
+
+const createBasePromptStep = (
+  input: StarterPromptStepBaseInput
+): SharedInheritedPromptStep => ({
   name: input.name,
   type: "prompt",
   model: input.primaryModel,
@@ -210,15 +219,33 @@ const createSharedPromptStep = (input: {
   },
 });
 
-const createIsolatedPromptStep = (input: {
-  name: string;
-  primaryModel: string;
-  permissions: PromptPermissions;
-  timeoutSeconds: number;
-  promptPath: string;
-  summarizerModel?: string;
-}): IsolatedPromptStep => ({
-  ...createSharedPromptStep(input),
+const createSharedPromptStep = (
+  input: StarterPromptStepBaseInput & {
+    addToContext?: SharedPromptAddToContext;
+  }
+): SharedInheritedPromptStep => {
+  const step = createBasePromptStep(input);
+
+  if (input.addToContext !== undefined) {
+    step.addToContext = input.addToContext;
+  }
+
+  return step;
+};
+
+const createSharedIsolatedPromptStep = (
+  input: StarterPromptStepBaseInput
+): SharedIsolatedPromptStep => ({
+  ...createBasePromptStep(input),
+  conversation: "isolated",
+});
+
+const createIsolatedPromptStep = (
+  input: StarterPromptStepBaseInput & {
+    summarizerModel?: string;
+  }
+): IsolatedPromptStep => ({
+  ...createBasePromptStep(input),
   addToContext:
     input.summarizerModel === undefined
       ? { mode: "none" }
@@ -229,29 +256,17 @@ const createIsolatedPromptStep = (input: {
         },
 });
 
-const createStarterVerificationCommandSteps = (input: {
-  scripts: BuildStarterConfigScriptsInput;
+const createChecksCommandStep = (input: {
+  checksCommand: string;
   primaryModel: string;
-}): [CommandStep, CommandStep, CommandStep] => [
+}): CommandStep =>
   createStarterCommandStep({
-    name: "check",
-    command: input.scripts.check,
-    timeoutSeconds: CHECK_TIMEOUT_SECONDS,
+    name: "checks",
+    command: input.checksCommand,
+    timeoutSeconds: CHECKS_TIMEOUT_SECONDS,
     primaryModel: input.primaryModel,
-  }),
-  createStarterCommandStep({
-    name: "typecheck",
-    command: input.scripts.typecheck,
-    timeoutSeconds: TYPECHECK_TIMEOUT_SECONDS,
-    primaryModel: input.primaryModel,
-  }),
-  createStarterCommandStep({
-    name: "test",
-    command: input.scripts.test,
-    timeoutSeconds: TEST_TIMEOUT_SECONDS,
-    primaryModel: input.primaryModel,
-  }),
-];
+    maxRetries: CHECKS_FIX_MAX_RETRIES,
+  });
 
 const createFinalChecksCommandStep = (input: {
   finalChecksCommand: string;
@@ -262,6 +277,7 @@ const createFinalChecksCommandStep = (input: {
     command: input.finalChecksCommand,
     timeoutSeconds: FINAL_CHECKS_TIMEOUT_SECONDS,
     primaryModel: input.primaryModel,
+    maxRetries: FINAL_CHECKS_FIX_MAX_RETRIES,
   });
 
 export const serializeStarterConfig = (config: HopperConfig): string =>
@@ -278,7 +294,7 @@ export const buildStarterConfig = (
     workspaceSetup = { mode: "none" },
   } = input;
 
-  const finalChecksCommand = composeStarterFinalChecksCommand(scripts);
+  const checksCommand = composeStarterFinalChecksCommand(scripts);
 
   const isolatedSteps: IsolatedStep[] = [
     createIsolatedPromptStep({
@@ -289,7 +305,7 @@ export const buildStarterConfig = (
       promptPath: IMPLEMENT_PROMPT_PATH,
       summarizerModel,
     }),
-    ...createStarterVerificationCommandSteps({ scripts, primaryModel }),
+    createChecksCommandStep({ checksCommand, primaryModel }),
     createIsolatedPromptStep({
       name: "review-standards",
       primaryModel,
@@ -322,7 +338,10 @@ export const buildStarterConfig = (
       promptPath: VERIFY_PROMPT_PATH,
       summarizerModel,
     }),
-    createFinalChecksCommandStep({ finalChecksCommand, primaryModel }),
+    createFinalChecksCommandStep({
+      finalChecksCommand: checksCommand,
+      primaryModel,
+    }),
     createIsolatedPromptStep({
       name: "ship",
       primaryModel,
@@ -340,30 +359,27 @@ export const buildStarterConfig = (
       timeoutSeconds: IMPLEMENT_TIMEOUT_SECONDS,
       promptPath: IMPLEMENT_PROMPT_PATH,
     }),
-    ...createStarterVerificationCommandSteps({ scripts, primaryModel }),
+    createChecksCommandStep({ checksCommand, primaryModel }),
     createSharedPromptStep({
-      name: "code-review",
+      name: "review-and-fix",
       primaryModel,
       permissions: "auto",
-      timeoutSeconds: CODE_REVIEW_SHARED_TIMEOUT_SECONDS,
-      promptPath: CODE_REVIEW_SHARED_PROMPT_PATH,
-    }),
-    createSharedPromptStep({
-      name: "address-review",
-      primaryModel,
-      permissions: "auto",
-      timeoutSeconds: ADDRESS_REVIEW_TIMEOUT_SECONDS,
-      promptPath: ADDRESS_REVIEW_PROMPT_PATH,
+      timeoutSeconds: REVIEW_AND_FIX_SHARED_TIMEOUT_SECONDS,
+      promptPath: REVIEW_AND_FIX_SHARED_PROMPT_PATH,
     }),
     createSharedPromptStep({
       name: "verify",
       primaryModel,
       permissions: "auto",
       timeoutSeconds: VERIFY_TIMEOUT_SECONDS,
-      promptPath: VERIFY_SHARED_PROMPT_PATH,
+      promptPath: VERIFY_PROMPT_PATH,
+      addToContext: { mode: "response" },
     }),
-    createFinalChecksCommandStep({ finalChecksCommand, primaryModel }),
-    createSharedPromptStep({
+    createFinalChecksCommandStep({
+      finalChecksCommand: checksCommand,
+      primaryModel,
+    }),
+    createSharedIsolatedPromptStep({
       name: "ship",
       primaryModel,
       permissions: "dangerously-skip",

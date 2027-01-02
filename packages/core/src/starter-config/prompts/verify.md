@@ -4,16 +4,17 @@ Verify every acceptance criterion for issue `#{{issue.number}}` against the fina
 
 ## Rules
 
+- **Verify independently**: Inspect the final code and fresh test/runtime output yourself — never trust prior claims from earlier turns in the conversation.
 - Do not invoke slash commands.
 - Do not edit `hopper.json` or anything under `.hopper/` unless `<hopper-issue>` explicitly requests it.
 - Do not edit GitHub issues, and do not run git branch, commit, push, or PR commands — shipping is handled exclusively by the `ship` step.
 
 ## 1. Resolve Requirements
 
-1. Read `<hopper-issue>` and extract every acceptance criterion (`- [ ]` checklist items, or concrete prose requirements when no checklist is present).
+1. Read `<hopper-issue>` and extract every acceptance criterion (`- [ ]` checklist items, or concrete prose requirements when no checklist is present). If Turn 1 was auto-compacted and `<hopper-issue>` is no longer available verbatim in context, re-fetch `#{{issue.number}}` via `gh issue view {{issue.number}} --json number,title,state,parent,body,labels,comments`.
 2. Resolve the parent spec when applicable:
-   - If `<hopper-parent-issue>` is present, cross-check against it.
-   - Otherwise, inspect `<hopper-issue><body>` for the first `Part of #<digits>` line and fetch that issue via `gh issue view <n>`.
+   - If `<hopper-parent-issue>` is present verbatim, cross-check against it.
+   - Otherwise, if the issue has a native `parent.number` or a `Part of #<digits>` line in its body, fetch that parent issue via `gh issue view <n> --json number,title,state,body,labels,comments`.
 
 ## 2. Verify Each Criterion
 
